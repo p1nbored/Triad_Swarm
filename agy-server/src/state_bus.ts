@@ -658,12 +658,20 @@ function normalizeProposals(raw: unknown): ProposalsSection | null {
   let stress_test: ProposalsSection["stress_test"] = null;
   if (obj.stress_test && typeof obj.stress_test === "object") {
     const st = obj.stress_test as Record<string, unknown>;
+    const formatCritique = (item: unknown): string => {
+      if (typeof item === "string") return item;
+      if (item && typeof item === "object") {
+        const c = item as Record<string, unknown>;
+        return [c.target ? `[${String(c.target)}]` : "", String(c.issue ?? c.summary ?? "")].filter(Boolean).join(" ");
+      }
+      return String(item);
+    };
     stress_test = {
       reviewer: typeof st.reviewer === "string" ? st.reviewer : "GPT-6.2 Astra (-s read-only)",
       critiques: Array.isArray(st.critiques)
-        ? st.critiques.map(String)
+        ? st.critiques.map(formatCritique)
         : Array.isArray(st.findings)
-          ? st.findings.map(String)
+          ? st.findings.map(formatCritique)
           : typeof st.summary === "string"
             ? [st.summary]
             : [],
@@ -1357,8 +1365,9 @@ export function loadSafeMediaDataUrl(params: {
   }
 
   const allowedRoots: string[] = [
-    resolve(homedir(), ".gemini", "antigravity", "brain"),
-    resolve(homedir(), ".gemini", "antigravity", "triad-swarm-data"),
+    resolve(homedir(), ".gemini", "antigravity"),
+    "/tmp",
+    "/private/tmp",
   ];
   if (params.workspace && existsSync(params.workspace)) {
     allowedRoots.push(realpathSync(params.workspace));

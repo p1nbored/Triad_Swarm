@@ -288,7 +288,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           "Verify Claude 20x and Codex 5x OAuth subscription readiness, API key isolation, Git version, and triad-engine availability.",
         inputSchema: {
           type: "object",
-          properties: {},
+          properties: {
+            probe: {
+              type: "boolean",
+              description: "Set false for fast local OAuth/CLI check (--no-probe), or true (default) to also ping live models.",
+            },
+          },
         },
         _meta: {
           ui: {
@@ -398,27 +403,29 @@ async function executeIntervention(params: {
 
   const engineRes = await invokeEngineCli(paths.engineBinPath, cliArgs, 15000);
 
-  // Mirror state locally onto control.json & board.jsonl if engine hasn't handled it or is offline
   const controlPath = resolve(ctx.runDir, "control.json");
   const prevCtrl = safeReadJson<Record<string, unknown>>(controlPath) ?? {};
   const nextStatus =
-    params.action === "pause"
-      ? "paused"
-      : params.action === "resume"
-        ? "running"
-        : params.action === "abort"
-          ? "aborted"
-          : (prevCtrl.status as string | undefined) ?? "running";
+    typeof engineRes.parsed?.status === "string"
+      ? engineRes.parsed.status
+      : params.action === "pause"
+        ? "paused"
+        : params.action === "resume"
+          ? "running"
+          : params.action === "abort"
+            ? "aborted"
+            : (prevCtrl.status as string | undefined) ?? "running";
 
-  atomicWriteJson(controlPath, {
-    ...prevCtrl,
-    status: nextStatus,
-    last_action: params.action,
-    last_note: params.note ?? null,
-    updated_at: new Date().toISOString(),
-  });
-
+  // Only mirror locally when triad-engine was not invoked; triad-engine updates control.json & board.jsonl itself.
   if (!engineRes.engine_invoked) {
+    atomicWriteJson(controlPath, {
+      ...prevCtrl,
+      status: nextStatus,
+      last_action: params.action,
+      last_note: params.note ?? null,
+      updated_at: new Date().toISOString(),
+    });
+
     const label =
       params.action === "inject"
         ? `@fable-master ${params.note || "(steering note)"}`
@@ -713,7 +720,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
 
     if (name === "triad_doctor") {
-      const doc = await runTriadDoctor(paths.engineBinPath);
+      const probe = typeof args.probe === "boolean" ? args.probe : true;
+      const doc = await runTriadDoctor(paths.engineBinPath, { probe });
       return {
         content: [{ type: "text", text: JSON.stringify(doc, null, 2) }],
         structuredContent: doc,

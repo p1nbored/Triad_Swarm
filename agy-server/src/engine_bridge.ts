@@ -23,7 +23,9 @@ export interface EngineInvokeResult {
 export function buildSubscriptionCleanEnv(): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = { ...process.env };
   delete clean.ANTHROPIC_API_KEY;
+  delete clean.ANTHROPIC_AUTH_TOKEN;
   delete clean.OPENAI_API_KEY;
+  delete clean.CODEX_API_KEY;
   delete clean.CLAUDE_API_KEY;
   delete clean.CLAUDE_CODE_API_KEY;
 
@@ -180,8 +182,12 @@ async function probeBinaryVersion(bin: string, flag = "--version"): Promise<{ fo
   }
 }
 
-export async function runTriadDoctor(engineBinPath: string): Promise<Record<string, unknown>> {
-  const res = await invokeEngineCli(engineBinPath, ["doctor", "--json"], 15000);
+export async function runTriadDoctor(
+  engineBinPath: string,
+  opts: { probe?: boolean } = {}
+): Promise<Record<string, unknown>> {
+  const cliArgs = opts.probe === false ? ["doctor", "--json", "--no-probe"] : ["doctor", "--json"];
+  const res = await invokeEngineCli(engineBinPath, cliArgs, 60000);
   if (res.engine_invoked && res.parsed) {
     return {
       source: "triad-engine",

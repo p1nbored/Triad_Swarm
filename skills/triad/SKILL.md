@@ -86,17 +86,17 @@ node <watcher_script> --run-dir <run_dir>
 When woken up by `watch_outbox.mjs`, inspect each `pending_events[]` entry by `type`:
 
 ### 1. `NEED_GEMINI_PROPOSAL` (`Tier L / XL` Blind Parallel RFC)
-Author Proposal A independently (without reading Claude or GPT proposals) optimizing for architectural simplicity, clean Wave 0 contracts, and blast-radius safety. Call `triad_submit_event_result` with:
+Author Proposal A independently (without reading Claude or GPT proposals) optimizing for architectural simplicity, clean Wave 0 contracts, and blast-radius safety. Call `triad_submit_event_result` with `result` conforming to `schemas/proposal.schema.json`:
 ```json
 {
-  "author": "Gemini 4 Carbon",
-  "model": "gemini-4-carbon",
   "summary": "High-level design summary",
   "architecture": "Core data flow and module boundaries",
   "key_decisions": ["Decision 1", "Decision 2"],
   "touched_files": ["src/..."],
+  "wave0_contracts": ["Shared interface / stub to freeze in Wave 0"],
   "risks": ["Edge case & mitigation"],
-  "estimated_slices": 3
+  "estimated_slices": 3,
+  "test_strategy": "Key unit/integration verification plan"
 }
 ```
 Then re-arm `watch_outbox.mjs` (Step 3).
@@ -105,22 +105,33 @@ Then re-arm `watch_outbox.mjs` (Step 3).
 1. Immediately delegate to `invoke_subagent` with `TypeName: "browser"` and `Model: "flash"` (unless user specified another model), passing the target `localhost` URL, user flows to click/verify, and completion criteria from `payload`.
 2. Wait for the `browser` subagent to finish (do not poll).
 3. Verify its claims and screenshot paths against the host-provided `BROWSER_HOST_FACTS` message.
-4. Submit verified QA findings and screenshot paths via `triad_submit_event_result`, then re-arm `watch_outbox.mjs`.
+4. Submit verified QA findings and screenshot paths via `triad_submit_event_result`:
+```json
+{
+  "verdict": "APPROVED_WITH_NOTES",
+  "summary": "Verified localhost flows and responsive layout",
+  "findings": [],
+  "screenshots": [
+    { "path": "/absolute/path/from/BROWSER_HOST_FACTS.png", "caption": "Flow verified", "route": "/" }
+  ]
+}
+```
+Then re-arm `watch_outbox.mjs`.
 
 ### 3. `NEED_IMAGE_GEN` (Photorealistic / Texture / Hero Raster Assets)
 1. Verify the request legitimately requires raster art (icons, logos, geometric backgrounds, and diagrams must use inline SVG/CSS code instead).
 2. Delegate to `invoke_subagent` with `TypeName: "image-generator"` and the asset brief from `payload`.
-3. Submit the generated file paths via `triad_submit_event_result`, then re-arm `watch_outbox.mjs`.
+3. Submit `{ "paths": ["/absolute/path/to/generated_asset.png"] }` via `triad_submit_event_result` (`triad-engine` copies it into `payload.output_path`), then re-arm `watch_outbox.mjs`.
 
 ### 4. `NEED_SECURITY_AUDIT` (1M-Context Security & Memory Red-Team)
-1. Read the diff bundle and surrounding workspace files in full context.
+1. Read `payload.bundle_path` and surrounding sensitive workspace files in full context.
 2. Audit for auth/permission bypasses, injection vectors, concurrency/lock races, resource/memory leaks, and contract violations.
 3. Enforce the **Concrete Repro Threshold**: classify an issue as `P0_CRITICAL` or `P1_BLOCKING` **only** if you provide a concrete `repro_scenario`; all stylistic or speculative suggestions must be `P2_ADVISORY` or `P3_NIT`.
-4. Submit `{ "reviewer": "gemini-carbon-redteam", "model": "gemini-4-carbon", "verdict": "APPROVED_WITH_NOTES | CHANGES_REQUESTED", "findings": [...] }` via `triad_submit_event_result`, then re-arm `watch_outbox.mjs`.
+4. Submit `{ "verdict": "APPROVED_WITH_NOTES", "summary": "Security audit summary", "findings": [...] }` via `triad_submit_event_result`, then re-arm `watch_outbox.mjs`.
 
 ### 5. `USER_ESCALATION` (2-Round Circuit Breaker or Spec Ambiguity)
-1. Present the unresolved `P0/P1` conflict or requirement decision clearly to the user (use `ask_question` when discrete options exist).
-2. Once the user responds, submit their decision via `triad_submit_event_result` (and/or `triad_intervene`), then re-arm `watch_outbox.mjs`.
+1. Present `payload.title`, `payload.reason`, and `payload.options` (`approve` / `retry` / `abort`) clearly to the user (use `ask_question` when discrete options apply).
+2. Once the user responds, submit `{ "decision": "approve | retry | abort", "note": "user guidance" }` via `triad_submit_event_result` (which automatically wakes/respawns the parked `triad-engine` supervisor), then re-arm `watch_outbox.mjs`.
 
 ### 6. `MISSION_COMPLETE` (Final Walkthrough & Harness Ratchet)
 1. Call `triad_get_report` with `run_dir` and `release_lock: true` (clears `<workspace>/.triad/active.lock`).

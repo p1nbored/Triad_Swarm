@@ -26,7 +26,7 @@ function runHookSync(hookScriptPath, stdinPayload, env = {}) {
  * Minimal newline-delimited JSON-RPC stdio client matching @modelcontextprotocol/sdk StdioServerTransport.
  */
 class StdioMcpClient {
-  constructor(dataDir) {
+  constructor(dataDir, extraEnv = {}) {
     this.proc = spawn(
       process.execPath,
       [serverDist, `--plugin-root=${pluginRoot}`, `--data-dir=${dataDir}`],
@@ -36,6 +36,7 @@ class StdioMcpClient {
           ...process.env,
           ANTHROPIC_API_KEY: "sk-ant-should-be-stripped",
           OPENAI_API_KEY: "sk-openai-should-be-stripped",
+          ...extraEnv,
         },
       }
     );
@@ -234,10 +235,38 @@ test("watch_outbox.mjs wakes immediately on unanswered outbox events", async () 
   }
 });
 
-test("agy-server MCP tools, MCP App resource, ETag delta polling, media loader, and Ratchet adoption", async () => {
+test("Joint A+B integration: agy-server <-> triad-engine CLI, ETag polling, watch_outbox wakeup, media loader, and Ratchet adoption", async () => {
   const ws = mkdtempSync(resolve(tmpdir(), "triad-mcp-ws-"));
   const dataDir = mkdtempSync(resolve(tmpdir(), "triad-mcp-data-"));
-  const client = new StdioMcpClient(dataDir);
+  const fixturesBin = resolve(pluginRoot, "engine", "test", "fixtures", "bin");
+  const scenarioFile = resolve(dataDir, "scenario.json");
+
+  // Initialize a real temporary Git repo for triad-engine worktrees
+  execFileSync("git", ["init", "-b", "main"], { cwd: ws });
+  execFileSync("git", ["config", "user.email", "test@triad.local"], { cwd: ws });
+  execFileSync("git", ["config", "user.name", "Triad Test"], { cwd: ws });
+  mkdirSync(resolve(ws, "src"), { recursive: true });
+  writeFileSync(resolve(ws, "src", "hello.ts"), "export const greeting = 'old';\n");
+  execFileSync("git", ["add", "."], { cwd: ws });
+  execFileSync("git", ["commit", "-m", "chore: initial commit"], { cwd: ws });
+
+  // Scripted mock claude/codex responses for Tier-S fast-track slice
+  writeFileSync(
+    scenarioFile,
+    JSON.stringify({
+      roles: {
+        worker: {
+          text: "Updated greeting constant cleanly.",
+          edits: [{ path: "src/hello.ts", content: "export const greeting = 'hello triad';\n" }],
+        },
+      },
+    })
+  );
+
+  const client = new StdioMcpClient(dataDir, {
+    PATH: `${fixturesBin}:${process.env.PATH || ""}`,
+    TRIAD_MOCK_SCENARIO: scenarioFile,
+  });
 
   try {
     const initRes = await client.request("initialize", {
@@ -261,34 +290,53 @@ test("agy-server MCP tools, MCP App resource, ETag delta polling, media loader, 
     const appPoll = tools.find((t) => t.name === "app_poll_board");
     assert.deepEqual(appPoll._meta.ui.visibility, ["app"]);
 
-    // 2. Verify UI resource serves single-file HTML with profile=mcp-app
+    // 2. Verify UI resource serves real single-file Vite bundle with profile=mcp-app
     const resRead = await client.request("resources/read", {
       uri: "ui://triad-swarm/board.html",
     });
     assert.equal(resRead.contents[0].mimeType, "text/html;profile=mcp-app");
     assert.match(resRead.contents[0].text, /<!DOCTYPE html>/i);
+    assert.ok(resRead.contents[0].text.length > 50000);
 
-    // 3. Verify subscription auth isolation in triad_doctor
+    // 3. Verify real triad-engine doctor --json with API key stripping
     const doc = await client.request("tools/call", { name: "triad_doctor", arguments: {} });
-    assert.equal(doc.structuredContent.auth_isolation.anthropic_api_key_stripped, true);
-    assert.equal(doc.structuredContent.auth_isolation.openai_api_key_stripped, true);
+    assert.equal(doc.structuredContent.source, "triad-engine");
+    assert.equal(doc.structuredContent.ok, true);
 
-    // 4. Start mission & verify state bus bootstrap + delta ETag polling + Ratchet adoption
+    // 4. Start real Tier-S mission via triad-engine & engage active.lock
     const started = await client.request("tools/call", {
       name: "triad_start_mission",
       arguments: {
         workspace: ws,
-        title: "Full-Stack Billing Upgrade",
-        objective: "Add idempotent webhook handler and dashboard tab",
-        tier: "L",
+        title: "Typo fix in greeting",
+        objective: "Update greeting constant in src/hello.ts",
+        tier: "S",
       },
     });
+    assert.equal(started.structuredContent.ok, true);
+    assert.equal(started.structuredContent.lock_engaged, true);
     const runDir = started.structuredContent.run_dir;
-    assert.ok(existsSync(resolve(runDir, "board.jsonl")));
-    assert.ok(existsSync(resolve(runDir, "members.json")));
-    assert.ok(existsSync(resolve(runDir, "view.json")));
+    assert.ok(existsSync(resolve(ws, ".triad", "active.lock")));
 
-    // Write rich Tier-L view.json with proposals, blind review, screenshot, and ratchet
+    // 5. Wait for watch_outbox.mjs to wake up on triad-engine's MISSION_COMPLETE event!
+    const watchChild = spawn(process.execPath, [
+      watcherScript,
+      "--run-dir",
+      runDir,
+      "--timeout-sec",
+      "20",
+    ]);
+    let watchOut = "";
+    watchChild.stdout.on("data", (c) => {
+      watchOut += c.toString("utf8");
+    });
+    const watchCode = await new Promise((r) => watchChild.on("close", r));
+    assert.equal(watchCode, 0);
+    const wake = JSON.parse(watchOut);
+    assert.equal(wake.status, "events_ready");
+    assert.ok(wake.pending_events.some((e) => e.type === "MISSION_COMPLETE"));
+
+    // 6. Add screenshot & ratchet to view.json to verify UI app-only tools
     const onePxPng = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
       "base64"
@@ -296,51 +344,15 @@ test("agy-server MCP tools, MCP App resource, ETag delta polling, media loader, 
     const shotPath = resolve(runDir, "shot.png");
     writeFileSync(shotPath, onePxPng);
 
+    const existingView = JSON.parse(readFileSync(resolve(runDir, "view.json"), "utf8"));
     writeFileSync(
       resolve(runDir, "view.json"),
       JSON.stringify({
-        version: 2,
-        as_of_seq: 1,
-        headline: "Full-Stack Billing Upgrade",
-        tier: "L",
-        phase: { index: 3, total: 4, label: "Holistic Blind Review" },
-        attention: [{ kind: "429", title: "Codex 429 cooldown", detail: "Auto-resuming in 12s" }],
-        workstreams: [
-          {
-            id: "be-1",
-            title: "Webhook Idempotency Engine",
-            squad: "BE Squad",
-            model: "codex-astra",
-            status: "done",
-            files: ["src/webhooks.ts"],
-            refs: [1],
-          },
-        ],
-        screenshots: [{ path: shotPath, caption: "Billing tab verified", route: "/billing" }],
-        proposals: {
-          gemini: { author: "Gemini", model: "gemini-4-carbon", summary: "Idempotency table" },
-          claude: { author: "Claude", model: "claude-fable", summary: "Event ledger", is_base_winner: true },
-          gpt: { author: "Astra", model: "codex-astra", summary: "Advisory lock" },
-          synthesis: { base_winner: "claude", summary: "Merged Fable ledger with Astra advisory lock" },
-        },
-        reviews: {
-          round: 2,
-          max_rounds: 2,
-          status: "APPROVED_WITH_NOTES",
-          locked_r1_issues: [
-            {
-              id: "R1-1",
-              severity: "P1_BLOCKING",
-              title: "Duplicate replay race",
-              repro_scenario: "Send two concurrent POST /webhook with identical event_id",
-              status: "fixed",
-            },
-          ],
-          verdicts: [{ reviewer: "astra-blind", model: "codex-astra", verdict: "APPROVED_WITH_NOTES" }],
-        },
+        ...existingView,
+        screenshots: [{ id: "s1", path: shotPath, caption: "Greeting verified", route: "/" }],
         ratchet: {
-          title: "Webhook Idempotency Key Constraint",
-          rule: "All Stripe/Billing webhook handlers MUST wrap event_id insertion inside a UNIQUE DB transaction before side effects.",
+          title: "Constant Export Check",
+          rule: "Always export typed greeting constants from src/hello.ts.",
           target_file: "AGENTS.md",
         },
       })
@@ -354,40 +366,33 @@ test("agy-server MCP tools, MCP App resource, ETag delta polling, media loader, 
     assert.equal(poll1.structuredContent.not_modified, false);
     const etag1 = poll1.structuredContent.etag;
 
-    // Poll again with matching ETag -> not_modified
     const poll2 = await client.request("tools/call", {
       name: "app_poll_board",
       arguments: { etag: etag1 },
     });
     assert.equal(poll2.structuredContent.not_modified, true);
 
-    // Load screenshot media as safe data URL
     const mediaRes = await client.request("tools/call", {
       name: "app_load_media",
       arguments: { run_dir: runDir, path: shotPath },
     });
     assert.match(mediaRes.structuredContent.data_url, /^data:image\/png;base64,/);
 
-    // Adopt Harness Ratchet into workspace AGENTS.md
     const adoptRes = await client.request("tools/call", {
       name: "app_control_mission",
       arguments: { run_dir: runDir, action: "adopt_ratchet" },
     });
     assert.equal(adoptRes.structuredContent.ok, true);
-    const agentsMd = readFileSync(resolve(ws, "AGENTS.md"), "utf8");
-    assert.match(agentsMd, /Webhook Idempotency Key Constraint/);
+    assert.match(readFileSync(resolve(ws, "AGENTS.md"), "utf8"), /Constant Export Check/);
 
-    // Submit async outbox event result
-    const evSub = await client.request("tools/call", {
-      name: "triad_submit_event_result",
-      arguments: {
-        run_dir: runDir,
-        event_id: "ev-prop-1",
-        result: { author: "Gemini 4 Carbon", summary: "Clean RFC" },
-      },
+    // 7. Call triad_get_report -> invokes triad-engine report --json & clears active.lock!
+    const reportRes = await client.request("tools/call", {
+      name: "triad_get_report",
+      arguments: { run_dir: runDir, release_lock: true },
     });
-    assert.equal(evSub.structuredContent.ok, true);
-    assert.ok(existsSync(resolve(runDir, "events", "inbox", "ev-prop-1.res.json")));
+    assert.equal(reportRes.structuredContent.source, "triad-engine");
+    assert.equal(reportRes.structuredContent.lock_released, true);
+    assert.equal(existsSync(resolve(ws, ".triad", "active.lock")), false);
   } finally {
     await client.close();
     rmSync(ws, { recursive: true, force: true });

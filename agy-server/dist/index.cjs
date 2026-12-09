@@ -14382,7 +14382,9 @@ var execFileAsync = (0, import_node_util.promisify)(import_node_child_process.ex
 function buildSubscriptionCleanEnv() {
   const clean = { ...process.env };
   delete clean.ANTHROPIC_API_KEY;
+  delete clean.ANTHROPIC_AUTH_TOKEN;
   delete clean.OPENAI_API_KEY;
+  delete clean.CODEX_API_KEY;
   delete clean.CLAUDE_API_KEY;
   delete clean.CLAUDE_CODE_API_KEY;
   const home = (0, import_node_os.homedir)();
@@ -14512,8 +14514,9 @@ async function probeBinaryVersion(bin, flag = "--version") {
     return { found: false, version: "not found in PATH" };
   }
 }
-async function runTriadDoctor(engineBinPath) {
-  const res = await invokeEngineCli(engineBinPath, ["doctor", "--json"], 15e3);
+async function runTriadDoctor(engineBinPath, opts = {}) {
+  const cliArgs = opts.probe === false ? ["doctor", "--json", "--no-probe"] : ["doctor", "--json"];
+  const res = await invokeEngineCli(engineBinPath, cliArgs, 6e4);
   if (res.engine_invoked && res.parsed) {
     return {
       source: "triad-engine",
@@ -15013,9 +15016,17 @@ function normalizeProposals(raw) {
   let stress_test = null;
   if (obj.stress_test && typeof obj.stress_test === "object") {
     const st = obj.stress_test;
+    const formatCritique = (item) => {
+      if (typeof item === "string") return item;
+      if (item && typeof item === "object") {
+        const c = item;
+        return [c.target ? `[${String(c.target)}]` : "", String(c.issue ?? c.summary ?? "")].filter(Boolean).join(" ");
+      }
+      return String(item);
+    };
     stress_test = {
       reviewer: typeof st.reviewer === "string" ? st.reviewer : "GPT-6.2 Astra (-s read-only)",
-      critiques: Array.isArray(st.critiques) ? st.critiques.map(String) : Array.isArray(st.findings) ? st.findings.map(String) : typeof st.summary === "string" ? [st.summary] : [],
+      critiques: Array.isArray(st.critiques) ? st.critiques.map(formatCritique) : Array.isArray(st.findings) ? st.findings.map(formatCritique) : typeof st.summary === "string" ? [st.summary] : [],
       pruned_complexity: Array.isArray(st.pruned_complexity) ? st.pruned_complexity.map(String) : void 0,
       recommended_base: typeof st.recommended_base === "string" ? st.recommended_base : void 0
     };
@@ -15520,8 +15531,9 @@ function loadSafeMediaDataUrl(params) {
     throw new Error(`Unsupported image extension: ${ext}`);
   }
   const allowedRoots = [
-    (0, import_node_path2.resolve)((0, import_node_os2.homedir)(), ".gemini", "antigravity", "brain"),
-    (0, import_node_path2.resolve)((0, import_node_os2.homedir)(), ".gemini", "antigravity", "triad-swarm-data")
+    (0, import_node_path2.resolve)((0, import_node_os2.homedir)(), ".gemini", "antigravity"),
+    "/tmp",
+    "/private/tmp"
   ];
   if (params.workspace && (0, import_node_fs2.existsSync)(params.workspace)) {
     allowedRoots.push((0, import_node_fs2.realpathSync)(params.workspace));
@@ -15796,7 +15808,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Verify Claude 20x and Codex 5x OAuth subscription readiness, API key isolation, Git version, and triad-engine availability.",
         inputSchema: {
           type: "object",
-          properties: {}
+          properties: {
+            probe: {
+              type: "boolean",
+              description: "Set false for fast local OAuth/CLI check (--no-probe), or true (default) to also ping live models."
+            }
+          }
         },
         _meta: {
           ui: {
@@ -15896,15 +15913,15 @@ async function executeIntervention(params) {
   const engineRes = await invokeEngineCli(paths.engineBinPath, cliArgs, 15e3);
   const controlPath = (0, import_node_path3.resolve)(ctx.runDir, "control.json");
   const prevCtrl = safeReadJson(controlPath) ?? {};
-  const nextStatus = params.action === "pause" ? "paused" : params.action === "resume" ? "running" : params.action === "abort" ? "aborted" : prevCtrl.status ?? "running";
-  atomicWriteJson(controlPath, {
-    ...prevCtrl,
-    status: nextStatus,
-    last_action: params.action,
-    last_note: params.note ?? null,
-    updated_at: (/* @__PURE__ */ new Date()).toISOString()
-  });
+  const nextStatus = typeof engineRes.parsed?.status === "string" ? engineRes.parsed.status : params.action === "pause" ? "paused" : params.action === "resume" ? "running" : params.action === "abort" ? "aborted" : prevCtrl.status ?? "running";
   if (!engineRes.engine_invoked) {
+    atomicWriteJson(controlPath, {
+      ...prevCtrl,
+      status: nextStatus,
+      last_action: params.action,
+      last_note: params.note ?? null,
+      updated_at: (/* @__PURE__ */ new Date()).toISOString()
+    });
     const label = params.action === "inject" ? `@fable-master ${params.note || "(steering note)"}` : `Mission **${params.action}** requested${params.note ? `: ${params.note}` : ""}.`;
     appendBoardMessage(ctx.runDir, {
       agent: "user",
@@ -16141,7 +16158,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       };
     }
     if (name === "triad_doctor") {
-      const doc = await runTriadDoctor(paths.engineBinPath);
+      const probe = typeof args.probe === "boolean" ? args.probe : true;
+      const doc = await runTriadDoctor(paths.engineBinPath, { probe });
       return {
         content: [{ type: "text", text: JSON.stringify(doc, null, 2) }],
         structuredContent: doc
