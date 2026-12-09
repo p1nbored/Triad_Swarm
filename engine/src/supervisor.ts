@@ -3,6 +3,7 @@ import { ENGINE_VERSION, loadConfig } from "./config";
 import { MissionAborted } from "./control";
 import { atomicWriteJson, nowIso, readJson, truncate } from "./fsx";
 import { Mission, StepFailure, roleTag } from "./mission";
+import { ReactiveSwarm } from "./reactive_swarm";
 import { buildReport } from "./report";
 import { extractRatchet, projectReviews, runBlindReview, runLocalGate, runMasterJudge } from "./review_ratchet";
 import { freezeWave0, runWaves } from "./squad_runners";
@@ -347,7 +348,7 @@ const deltaFix: StepHandler = async (mission) => {
   const before = git.integrationTip();
   const model = cfg.models.routing.squads.hardest.primary;
   const agent = "fix-fable";
-  mission.ensureMember(agent, "delta-fixer", model);
+  mission.ensureMember(agent, "delta-fixer", model, "working");
   mission.setPhase(3, `Delta Fix · repair round ${used + 1}`);
   git.removeWorktree("_fix");
   const worktree = git.provisionWorktree("_fix");
@@ -531,6 +532,15 @@ const ratchetAndReport: StepHandler = async (mission) => {
   }
   mission.saveState({ status: "completed", next_decision_required: "done" }, "complete");
   mission.control.write({ status: "completed", last_action: "complete" });
+  const finalSeq = mission.board.headSeq();
+  for (const [memberName, rec] of Object.entries(mission.members.snapshot().members)) {
+    if (rec.provider === "antigravity" || memberName === "gemini-liaison") continue;
+    if ((rec.last_read_seq ?? 0) < finalSeq) {
+      mission.members.upsert(memberName, { last_read_seq: finalSeq });
+      mission.cursors.markRead(memberName, finalSeq);
+    }
+  }
+  mission.flush();
   return "continue";
 };
 
@@ -584,14 +594,18 @@ export async function runSupervisor(runDir: string, workspace: string): Promise<
   record({ state: "running", stats: carried });
 
   const initial = mission.control.read().status;
-  if (initial === "aborted" || initial === "completed") {
+  const postCompleteWake = initial === "completed" && mission.state.next_decision_required === "done";
+  if (initial === "aborted" || (initial === "completed" && !postCompleteWake)) {
     record({ state: "exited", exit_reason: initial, exited_at: nowIso(), stats: carried });
     return 0;
   }
-  if (initial !== "paused") mission.control.write({ status: "running", mission_id: mission.missionId, pid: process.pid });
-  else mission.control.write({ mission_id: mission.missionId, pid: process.pid });
+  if (!postCompleteWake && initial !== "paused") {
+    mission.control.write({ status: "running", mission_id: mission.missionId, pid: process.pid });
+  } else {
+    mission.control.write({ mission_id: mission.missionId, pid: process.pid });
+  }
 
-  mission.ensureMember("fable-master", "coordinator", cfg.models.routing.master, "working");
+  mission.ensureMember("fable-master", "coordinator", cfg.models.routing.master, postCompleteWake ? "done" : "working");
   mission.control.onChange((status) => {
     if (status === "paused" && mission.state.status === "running") {
       mission.members.upsert("fable-master", { status: "paused", activity: "Paused by the operator · in-flight work is finishing" });
@@ -602,12 +616,15 @@ export async function runSupervisor(runDir: string, workspace: string): Promise<
     }
   });
   mission.control.startPolling();
+  const reactive = new ReactiveSwarm(mission);
+  reactive.start();
 
   let exitReason = "completed";
   let finished = false;
   const finish = (code: number): number => {
     if (finished) return code;
     finished = true;
+    reactive.stop();
     mission.control.stopPolling();
     try {
       mission.flush();
@@ -641,7 +658,13 @@ export async function runSupervisor(runDir: string, workspace: string): Promise<
       await mission.control.gate();
       mission.ingestBoard();
       const step = mission.state.next_decision_required;
-      if (step === "done") break;
+      if (step === "done") {
+        await reactive.drainUntilSettled();
+        break;
+      }
+      if (step === "await_user_decision" || step === "ratchet_and_report") {
+        await reactive.drainUntilSettled();
+      }
       const handler = STEPS[step];
       if (!handler) {
         throw new Error(`Unknown step "${step}" in beads/mission_state.json`);

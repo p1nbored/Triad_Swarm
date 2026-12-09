@@ -42,12 +42,11 @@ export function fmtTime(iso?: string): string {
 }
 
 /**
- * Lightweight safe Markdown + @mention + #seq formatter for Board messages.
+ * Lightweight safe Markdown + @mention + @#channel + #seq formatter for Board messages.
  */
 export function renderSafeMarkdown(text: string): string {
   if (!text) return "";
 
-  // Extract fenced code blocks first
   const codeBlocks: string[] = [];
   const withPlaceholders = text.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
     const idx = codeBlocks.length;
@@ -57,7 +56,6 @@ export function renderSafeMarkdown(text: string): string {
 
   let html = esc(withPlaceholders);
 
-  // Inline code
   const inlineCodes: string[] = [];
   html = html.replace(/`([^`\n]+)`/g, (_m, code) => {
     const idx = inlineCodes.length;
@@ -65,16 +63,26 @@ export function renderSafeMarkdown(text: string): string {
     return `\u0000INLINECODE_${idx}\u0000`;
   });
 
-  // Bold
   html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
 
-  // @mentions
-  html = html.replace(/(^|[^\w-])@([a-zA-Z0-9_-]{2,32})/g, '$1<span class="mention">@$2</span>');
+  // @#channel broadcast mentions
+  html = html.replace(
+    /(^|[^\w-])@#([a-zA-Z0-9_-]{1,32})/g,
+    '$1<span class="mention chan">@#$2</span>'
+  );
+
+  // @member and @all mentions
+  html = html.replace(/(^|[^\w-])@([a-zA-Z0-9_-]{2,32})/g, (_m, pre, target) => {
+    const cls = target === "all" ? "mention all" : "mention";
+    return `${pre}<span class="${cls}">@${target}</span>`;
+  });
 
   // #seq references (#1, #24)
-  html = html.replace(/(^|[^\w&#])#(\d{1,5})\b/g, '$1<button type="button" class="seq-pill" data-jump-seq="$2">#$2</button>');
+  html = html.replace(
+    /(^|[^\w&#@])#(\d{1,5})\b/g,
+    '$1<button type="button" class="seq-pill" data-jump-seq="$2">#$2</button>'
+  );
 
-  // Simple bullet lines & paragraphs
   const lines = html.split("\n");
   const out: string[] = [];
   let inList = false;

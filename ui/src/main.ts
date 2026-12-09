@@ -4,11 +4,12 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod";
+import { renderSwarmReplayGif } from "./gif_encoder.js";
 import { ICONS } from "./icons.js";
 import { renderArenaHtml } from "./render_arena.js";
 import { type BoardFilterState, renderBoardHtml } from "./render_board.js";
 import { type GraphUiState, renderGraphHtml } from "./render_graph.js";
-import { renderMembersHtml } from "./render_members.js";
+import { type MembersUiState, renderMembersHtml } from "./render_members.js";
 import { renderOverviewHtml } from "./render_overview.js";
 import type { BoardMessage, BoardPollSnapshot, TabId } from "./types.js";
 import { esc, toFileUri } from "./utils.js";
@@ -23,7 +24,8 @@ interface AppState {
   selectedRunDir: string;
   tab: TabId;
   tabChosenByUser: boolean;
-  membersSearch: string;
+  composeDraft: string;
+  members: MembersUiState;
   showAdvisoryNotes: boolean;
   reelIndex: number;
   lightboxIdx: number | null;
@@ -42,7 +44,13 @@ const state: AppState = {
   selectedRunDir: "",
   tab: "overview",
   tabChosenByUser: false,
-  membersSearch: "",
+  composeDraft: "",
+  members: {
+    search: "",
+    addOpen: false,
+    retiredOpen: false,
+    armedKill: null,
+  },
   showAdvisoryNotes: false,
   reelIndex: 0,
   lightboxIdx: null,
@@ -53,19 +61,29 @@ const state: AppState = {
     filtersOpen: false,
     fromAgent: "",
     toMention: "",
-    channel: "",
+    activeChannel: "main",
+    newChannelOpen: false,
     follow: true,
     hiddenAgents: new Set(),
     expandedSeqs: new Set(),
     showJumpLatest: false,
+    channelReadSeq: new Map(),
+    unreadFloorSeq: 0,
   },
   graph: {
+    mode: "hive",
     live: true,
     cursor: 0,
     playing: false,
     speed: 1,
+    pacing: "even",
     hideInactive: false,
     expandAll: false,
+    hive: {
+      zoom: 1,
+      selectedCellId: null,
+    },
+    gifPreview: null,
   },
   toastText: "",
   toastTimer: null,
@@ -75,6 +93,7 @@ const app = new App({ name: "Triad Swarm", version: "2.0.0" }, {});
 let pollTimer: number | null = null;
 let replayTimer: number | null = null;
 let pollInFlight = false;
+let hiveDragged = false;
 
 function syncFallbackColorScheme(explicitTheme?: string): void {
   if (explicitTheme === "dark" || explicitTheme === "light") {
@@ -103,7 +122,7 @@ function showToast(msg: string): void {
   state.toastTimer = window.setTimeout(() => {
     state.toastText = "";
     renderToastOnly();
-  }, 3200);
+  }, 3400);
 }
 
 function renderToastOnly(): void {
@@ -122,7 +141,45 @@ function renderToastOnly(): void {
   el.classList.remove("hidden");
 }
 
+function maxSeqForChannel(messages: BoardMessage[], channel: string): number {
+  let max = 0;
+  for (const m of messages) {
+    const ch = m.channel || "main";
+    if (channel === "*" || ch === channel) {
+      if (m.seq > max) max = m.seq;
+    }
+  }
+  return max;
+}
+
+function syncChannelCursorsOnSnapshot(prevRunDir: string | null, snap: BoardPollSnapshot): void {
+  if (prevRunDir !== snap.run_dir || state.boardFilter.channelReadSeq.size === 0) {
+    state.boardFilter.channelReadSeq.clear();
+    state.boardFilter.unreadFloorSeq = 0;
+    for (const m of snap.messages) {
+      const ch = m.channel || "main";
+      const cur = state.boardFilter.channelReadSeq.get(ch) ?? 0;
+      if (m.seq > cur) state.boardFilter.channelReadSeq.set(ch, m.seq);
+    }
+    return;
+  }
+
+  if (state.tab === "board") {
+    const ch = state.boardFilter.activeChannel || "main";
+    if (ch !== "*") {
+      const prevSeen = state.boardFilter.channelReadSeq.get(ch) ?? 0;
+      const nowMax = maxSeqForChannel(snap.messages, ch);
+      if (nowMax > prevSeen && state.boardFilter.unreadFloorSeq === 0) {
+        state.boardFilter.unreadFloorSeq = prevSeen;
+      }
+      state.boardFilter.channelReadSeq.set(ch, nowMax);
+    }
+  }
+}
+
 function mergeIncomingSnapshot(incoming: BoardPollSnapshot): void {
+  const prevRunDir = state.snap?.run_dir ?? null;
+
   if (incoming.not_modified && state.snap) {
     state.snap.mission_status = incoming.mission_status;
     state.snap.lock_active = incoming.lock_active;
@@ -142,6 +199,10 @@ function mergeIncomingSnapshot(incoming: BoardPollSnapshot): void {
     };
   } else {
     state.snap = incoming;
+  }
+
+  if (state.snap) {
+    syncChannelCursorsOnSnapshot(prevRunDir, state.snap);
   }
 
   if (incoming.run_dir) {
@@ -278,7 +339,63 @@ async function sendControlAction(
   }
 }
 
+async function postBoardMessage(channel: string, text: string): Promise<void> {
+  try {
+    const res = await app.callServerTool({
+      name: "app_board_post",
+      arguments: {
+        ...(state.snap?.run_dir ? { run_dir: state.snap.run_dir } : {}),
+        ...(state.snap?.workspace ? { workspace: state.snap.workspace } : {}),
+        channel,
+        text,
+      },
+    });
+    const sc = res.structuredContent as { woke_members?: string[] } | undefined;
+    const woke = Array.isArray(sc?.woke_members) && sc.woke_members.length > 0
+      ? ` · Woke ${sc.woke_members.map((m) => `@${m}`).join(", ")}`
+      : "";
+    state.boardFilter.unreadFloorSeq = 0;
+    showToast(`Posted to #${channel}${woke}`);
+    await pollServer(true);
+  } catch (err) {
+    showToast(`Post failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function callManageSwarm(
+  params: Record<string, unknown>,
+  successToast: string
+): Promise<boolean> {
+  try {
+    const res = await app.callServerTool({
+      name: "app_manage_swarm",
+      arguments: {
+        ...(state.snap?.run_dir ? { run_dir: state.snap.run_dir } : {}),
+        ...(state.snap?.workspace ? { workspace: state.snap.workspace } : {}),
+        ...params,
+      },
+    });
+    if (res.isError) {
+      const txt = res.content?.find((c) => c.type === "text") as { text?: string } | undefined;
+      throw new Error(txt?.text || "Swarm management action failed");
+    }
+    showToast(successToast);
+    await pollServer(true);
+    return true;
+  } catch (err) {
+    showToast(`Swarm action failed: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
 function jumpToBoardSeq(seq: number): void {
+  const targetMsg = state.snap?.messages.find((m) => m.seq === seq);
+  if (targetMsg) {
+    const msgCh = targetMsg.channel || "main";
+    if (state.boardFilter.activeChannel !== "*" && state.boardFilter.activeChannel !== msgCh) {
+      state.boardFilter.activeChannel = msgCh;
+    }
+  }
   state.tab = "board";
   state.tabChosenByUser = true;
   state.boardFilter.expandedSeqs.add(seq);
@@ -329,12 +446,40 @@ function exportGraphSvg(): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `triad-swarm-${state.snap?.mission_id || "graph"}.svg`;
+  a.download = `triad-swarm-${state.snap?.mission_id || state.graph.mode}.svg`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-  showToast("Exported @mention topology SVG.");
+  showToast(`Exported ${state.graph.mode} SVG snapshot.`);
+}
+
+function buildGifReplay(pacing: "even" | "realtime"): void {
+  if (!state.snap) return;
+  try {
+    if (state.graph.gifPreview?.blobUrl) {
+      URL.revokeObjectURL(state.graph.gifPreview.blobUrl);
+    }
+    const darkTheme = document.documentElement.dataset.theme === "dark";
+    const gif = renderSwarmReplayGif(state.snap, {
+      pacing,
+      hideInactive: state.graph.hideInactive,
+      expandAll: state.graph.expandAll,
+      darkTheme,
+    });
+    state.graph.pacing = pacing;
+    state.graph.gifPreview = {
+      blobUrl: gif.blobUrl,
+      fileName: gif.fileName,
+      frameCount: gif.frameCount,
+      byteSize: gif.bytes.byteLength,
+      pacing: gif.pacing,
+    };
+    renderApp();
+    showToast(`Encoded ${gif.frameCount}-frame GIF89a replay.`);
+  } catch (err) {
+    showToast(`GIF export failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 function renderEmptyState(snap: BoardPollSnapshot | null): string {
@@ -346,7 +491,7 @@ function renderEmptyState(snap: BoardPollSnapshot | null): string {
       ${ICONS.triadHero}
       <h2 class="empty-title">No swarm in this workspace</h2>
       <p class="empty-body">
-        Start a swarm with <code>/triad</code> in chat to coordinate parallel worktrees and blind review from your configured models.
+        Start a swarm with <code>/triad</code> in chat to coordinate parallel worktrees, peer <code>@mention</code> channels, and blind review from your configured models.
       </p>
       ${
         canMsg
@@ -367,11 +512,22 @@ function renderApp(): void {
   const root = document.getElementById("app");
   if (!root) return;
 
-  // Preserve active input focus & cursor when live polling re-renders
-  const activeEl = document.activeElement as HTMLInputElement | null;
+  // Snapshot all active form values + focus before re-rendering
+  const savedValues = new Map<string, string>();
+  root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[id], textarea[id]").forEach((el) => {
+    if (el.type !== "checkbox" && el.type !== "range") {
+      savedValues.set(el.id, el.value);
+    }
+  });
+  const activeEl = document.activeElement as (HTMLInputElement | HTMLTextAreaElement) | null;
   const activeId = activeEl?.id || "";
-  const activeVal = activeEl && "value" in activeEl ? activeEl.value : "";
-  const selStart = activeEl?.selectionStart ?? null;
+  const selStart =
+    activeEl && "selectionStart" in activeEl ? activeEl.selectionStart : null;
+
+  const hiveVpPrev = document.getElementById("hive-viewport");
+  const prevHiveScroll = hiveVpPrev
+    ? { left: hiveVpPrev.scrollLeft, top: hiveVpPrev.scrollTop }
+    : null;
 
   if (state.loading && !state.snap) {
     return;
@@ -409,7 +565,9 @@ function renderApp(): void {
             : status;
 
   const alertCount = (snap.view?.attention.length ?? 0) + snap.pending_events.length;
-  const memberCount = snap.members_state?.members.length ?? 0;
+  const activeMemberCount =
+    snap.members_state?.members.filter((m) => !m.killed && m.status !== "killed" && m.name !== "user")
+      .length ?? 0;
   const blockingCount =
     (snap.view?.reviews?.locked_r1_issues.length ?? 0) +
     (snap.view?.reviews?.findings.filter(
@@ -426,7 +584,7 @@ function renderApp(): void {
   } else if (state.tab === "board") {
     bodyHtml = renderBoardHtml(snap, state.boardFilter);
   } else if (state.tab === "members") {
-    bodyHtml = renderMembersHtml(snap, state.membersSearch);
+    bodyHtml = renderMembersHtml(snap, state.members);
   } else if (state.tab === "graph") {
     bodyHtml = renderGraphHtml(snap, state.graph);
   } else if (state.tab === "arena") {
@@ -506,7 +664,7 @@ function renderApp(): void {
         </button>
         <button type="button" role="tab" class="tab ${state.tab === "members" ? "active" : ""}" data-tab="members">
           <span>Members</span>
-          ${memberCount > 0 ? `<span class="tab-count">${memberCount}</span>` : ""}
+          ${activeMemberCount > 0 ? `<span class="tab-count">${activeMemberCount}</span>` : ""}
         </button>
         <button type="button" role="tab" class="tab ${state.tab === "graph" ? "active" : ""}" data-tab="graph">
           <span>Graph</span>
@@ -522,17 +680,36 @@ function renderApp(): void {
     ${lightboxHtml}
   `;
 
+  // Restore composeDraft & unsaved form inputs
+  const composeInp = document.getElementById("board-compose-input") as HTMLInputElement | null;
+  if (composeInp && state.composeDraft && !composeInp.disabled) {
+    composeInp.value = state.composeDraft;
+  }
+  for (const [id, val] of savedValues.entries()) {
+    if (id === "board-compose-input" || id === "board-search" || id === "members-search") continue;
+    const el = document.getElementById(id) as (HTMLInputElement | HTMLTextAreaElement) | null;
+    if (el && !el.value) el.value = val;
+  }
+
+  if (prevHiveScroll) {
+    const hiveVpNext = document.getElementById("hive-viewport");
+    if (hiveVpNext) {
+      hiveVpNext.scrollLeft = prevHiveScroll.left;
+      hiveVpNext.scrollTop = prevHiveScroll.top;
+    }
+  }
+
   bindEvents();
   renderToastOnly();
 
   if (activeId) {
-    const restored = document.getElementById(activeId) as HTMLInputElement | null;
+    const restored = document.getElementById(activeId) as
+      | HTMLInputElement
+      | HTMLTextAreaElement
+      | null;
     if (restored) {
       restored.focus();
-      if (activeId === "board-steer-input") {
-        restored.value = activeVal;
-      }
-      if (selStart !== null && (restored.type === "search" || restored.type === "text")) {
+      if (selStart !== null && "setSelectionRange" in restored) {
         try {
           restored.setSelectionRange(selStart, selStart);
         } catch {
@@ -551,6 +728,16 @@ function bindEvents(): void {
       if (!next) return;
       state.tab = next;
       state.tabChosenByUser = true;
+      state.members.armedKill = null;
+      if (next === "board" && state.snap) {
+        const ch = state.boardFilter.activeChannel || "main";
+        if (ch !== "*") {
+          const prevSeen = state.boardFilter.channelReadSeq.get(ch) ?? 0;
+          const maxS = maxSeqForChannel(state.snap.messages, ch);
+          state.boardFilter.unreadFloorSeq = maxS > prevSeen ? prevSeen : 0;
+          state.boardFilter.channelReadSeq.set(ch, maxS);
+        }
+      }
       renderApp();
     };
   });
@@ -561,6 +748,8 @@ function bindEvents(): void {
     runSel.onchange = () => {
       state.selectedRunDir = runSel.value;
       state.reelIndex = 0;
+      state.boardFilter.activeChannel = "main";
+      state.boardFilter.channelReadSeq.clear();
       void pollServer(true);
     };
   }
@@ -580,7 +769,7 @@ function bindEvents(): void {
       try {
         await app.sendMessage({
           role: "user",
-          content: [{ type: "text", text: "/triad Run readiness doctor check across Claude and Codex subscriptions" }],
+          content: [{ type: "text", text: "/triad Run readiness doctor check across configured CLI subscriptions" }],
         });
         showToast("Sent /triad readiness check to conversation.");
       } catch {
@@ -614,7 +803,7 @@ function bindEvents(): void {
       if (!txt) return;
       try {
         await app.sendMessage({ role: "user", content: [{ type: "text", text: txt }] });
-        showToast("Sent escalation decision to Gemini liaison.");
+        showToast("Sent escalation decision to liaison.");
       } catch {
         showToast("Could not send message on this surface.");
       }
@@ -652,7 +841,83 @@ function bindEvents(): void {
     };
   }
 
-  // Board filters & composer
+  // Board channel tabs & creator
+  document.querySelectorAll<HTMLElement>("[data-select-channel]").forEach((btn) => {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      const ch = btn.dataset.selectChannel || "main";
+      if (state.snap && ch !== "*") {
+        const prevSeen = state.boardFilter.channelReadSeq.get(ch) ?? 0;
+        const maxS = maxSeqForChannel(state.snap.messages, ch);
+        state.boardFilter.unreadFloorSeq = maxS > prevSeen ? prevSeen : 0;
+        state.boardFilter.channelReadSeq.set(ch, maxS);
+      } else {
+        state.boardFilter.unreadFloorSeq = 0;
+      }
+      state.boardFilter.activeChannel = ch;
+      renderApp();
+    };
+  });
+
+  const toggleNewChan = document.getElementById("board-toggle-new-chan");
+  if (toggleNewChan) {
+    toggleNewChan.onclick = () => {
+      state.boardFilter.newChannelOpen = !state.boardFilter.newChannelOpen;
+      renderApp();
+      if (state.boardFilter.newChannelOpen) {
+        document.getElementById("new-chan-name")?.focus();
+      }
+    };
+  }
+  const cancelNewChan = document.getElementById("new-chan-cancel");
+  if (cancelNewChan) {
+    cancelNewChan.onclick = () => {
+      state.boardFilter.newChannelOpen = false;
+      renderApp();
+    };
+  }
+  const newChanForm = document.getElementById("board-new-chan-form") as HTMLFormElement | null;
+  if (newChanForm) {
+    newChanForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const nameInp = document.getElementById("new-chan-name") as HTMLInputElement | null;
+      const topicInp = document.getElementById("new-chan-topic") as HTMLInputElement | null;
+      const chName = (nameInp?.value || "").trim().replace(/^#/, "").toLowerCase();
+      const topic = (topicInp?.value || "").trim();
+      if (!chName) return;
+      const ok = await callManageSwarm(
+        {
+          action: "channel",
+          channel_op: "create",
+          channel: chName,
+          ...(topic ? { topic } : {}),
+        },
+        `Created channel #${chName}`
+      );
+      if (ok) {
+        state.boardFilter.newChannelOpen = false;
+        state.boardFilter.activeChannel = chName;
+        renderApp();
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLButtonElement>("[data-archive-channel]").forEach((btn) => {
+    btn.onclick = () => {
+      const ch = btn.dataset.archiveChannel;
+      if (!ch || ch === "main") return;
+      void callManageSwarm(
+        {
+          action: "channel",
+          channel_op: "archive",
+          channel: ch,
+        },
+        `Archived channel #${ch}`
+      );
+    };
+  });
+
+  // Board filters & direct P2P composer
   const bSearch = document.getElementById("board-search") as HTMLInputElement | null;
   if (bSearch) {
     bSearch.oninput = () => {
@@ -678,13 +943,6 @@ function bindEvents(): void {
   if (fTo) {
     fTo.onchange = () => {
       state.boardFilter.toMention = fTo.value;
-      renderApp();
-    };
-  }
-  const fChan = document.getElementById("filter-channel") as HTMLSelectElement | null;
-  if (fChan) {
-    fChan.onchange = () => {
-      state.boardFilter.channel = fChan.value;
       renderApp();
     };
   }
@@ -716,17 +974,47 @@ function bindEvents(): void {
       renderApp();
     };
   });
-  const steerForm = document.getElementById("board-steer-form") as HTMLFormElement | null;
-  if (steerForm) {
-    steerForm.onsubmit = (ev) => {
-      ev.preventDefault();
-      const inp = document.getElementById("board-steer-input") as HTMLInputElement | null;
-      const val = inp?.value.trim() || "";
-      if (!val) return;
-      if (inp) inp.value = "";
-      void sendControlAction("inject", { note: val });
+
+  const composeInp = document.getElementById("board-compose-input") as HTMLInputElement | null;
+  if (composeInp) {
+    composeInp.oninput = () => {
+      state.composeDraft = composeInp.value;
     };
   }
+
+  document.querySelectorAll<HTMLButtonElement>("[data-insert-mention]").forEach((btn) => {
+    btn.onclick = () => {
+      const tok = btn.dataset.insertMention;
+      if (!tok) return;
+      const inp = document.getElementById("board-compose-input") as HTMLInputElement | null;
+      if (!inp || inp.disabled) return;
+      const cur = inp.value;
+      const sep = cur.length > 0 && !cur.endsWith(" ") ? " " : "";
+      const nextVal = `${cur}${sep}${tok} `;
+      inp.value = nextVal;
+      state.composeDraft = nextVal;
+      inp.focus();
+      inp.setSelectionRange(nextVal.length, nextVal.length);
+    };
+  });
+
+  const composeForm = document.getElementById("board-compose-form") as HTMLFormElement | null;
+  if (composeForm) {
+    composeForm.onsubmit = (ev) => {
+      ev.preventDefault();
+      const inp = document.getElementById("board-compose-input") as HTMLInputElement | null;
+      const val = (inp?.value || state.composeDraft).trim();
+      if (!val) return;
+      if (inp) inp.value = "";
+      state.composeDraft = "";
+      const targetChan =
+        state.boardFilter.activeChannel === "*"
+          ? "main"
+          : state.boardFilter.activeChannel || "main";
+      void postBoardMessage(targetChan, val);
+    };
+  }
+
   const jumpLatest = document.getElementById("board-jump-latest");
   if (jumpLatest) {
     jumpLatest.onclick = () => {
@@ -737,16 +1025,154 @@ function bindEvents(): void {
     };
   }
 
-  // Members search & click-to-filter
+  // Members search, add worker drawer, model switch, message shortcut, and kill
   const mSearch = document.getElementById("members-search") as HTMLInputElement | null;
   if (mSearch) {
     mSearch.oninput = () => {
-      state.membersSearch = mSearch.value;
+      state.members.search = mSearch.value;
       renderApp();
     };
   }
+  const mToggleAdd = document.getElementById("members-toggle-add");
+  if (mToggleAdd) {
+    mToggleAdd.onclick = () => {
+      state.members.addOpen = !state.members.addOpen;
+      renderApp();
+      if (state.members.addOpen) {
+        document.getElementById("add-worker-name")?.focus();
+      }
+    };
+  }
+  const mCloseAdd = document.getElementById("members-close-add");
+  if (mCloseAdd) {
+    mCloseAdd.onclick = () => {
+      state.members.addOpen = false;
+      renderApp();
+    };
+  }
+  const mCancelAdd = document.getElementById("members-cancel-add");
+  if (mCancelAdd) {
+    mCancelAdd.onclick = () => {
+      state.members.addOpen = false;
+      renderApp();
+    };
+  }
+  const mToggleRetired = document.getElementById("members-toggle-retired");
+  if (mToggleRetired) {
+    mToggleRetired.onclick = () => {
+      state.members.retiredOpen = !state.members.retiredOpen;
+      renderApp();
+    };
+  }
+
+  const addWorkerForm = document.getElementById("members-add-form") as HTMLFormElement | null;
+  if (addWorkerForm) {
+    addWorkerForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const name = (
+        (document.getElementById("add-worker-name") as HTMLInputElement | null)?.value || ""
+      )
+        .trim()
+        .toLowerCase();
+      const model = (
+        (document.getElementById("add-worker-model") as HTMLSelectElement | null)?.value || ""
+      ).trim();
+      const wsMode =
+        (document.getElementById("add-worker-ws") as HTMLSelectElement | null)?.value || "share";
+      const n = Number(
+        (document.getElementById("add-worker-n") as HTMLSelectElement | null)?.value || "1"
+      );
+      const fork = (
+        (document.getElementById("add-worker-fork") as HTMLSelectElement | null)?.value || ""
+      ).trim();
+      const brief = (
+        (document.getElementById("add-worker-brief") as HTMLTextAreaElement | null)?.value || ""
+      ).trim();
+      if (!name || !brief) return;
+
+      const ok = await callManageSwarm(
+        {
+          action: "add",
+          name,
+          brief,
+          ...(model ? { model } : {}),
+          workspace_mode: wsMode,
+          ...(n > 1 ? { n } : {}),
+          ...(fork ? { fork } : {}),
+        },
+        n > 1 ? `Spawned @${name}-1..${n}` : `Spawned worker @${name}`
+      );
+      if (ok) {
+        state.members.addOpen = false;
+        renderApp();
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLButtonElement>("[data-msg-member]").forEach((btn) => {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      const member = btn.dataset.msgMember;
+      if (!member) return;
+      state.tab = "board";
+      state.tabChosenByUser = true;
+      const prefix = `@${member} `;
+      state.composeDraft = state.composeDraft.startsWith(prefix)
+        ? state.composeDraft
+        : `${prefix}${state.composeDraft}`;
+      renderApp();
+      requestAnimationFrame(() => {
+        const inp = document.getElementById("board-compose-input") as HTMLInputElement | null;
+        if (inp && !inp.disabled) {
+          inp.focus();
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>("[data-switch-model]").forEach((sel) => {
+    sel.onclick = (ev) => ev.stopPropagation();
+    sel.onchange = (ev) => {
+      ev.stopPropagation();
+      const member = sel.dataset.switchModel;
+      const nextModel = sel.value;
+      if (!member || !nextModel) return;
+      void callManageSwarm(
+        {
+          action: "model",
+          name: member,
+          model: nextModel,
+        },
+        `Switched @${member} to ${nextModel}`
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-kill-member]").forEach((btn) => {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      const member = btn.dataset.killMember;
+      if (!member) return;
+      if (state.members.armedKill !== member) {
+        state.members.armedKill = member;
+        renderApp();
+        return;
+      }
+      state.members.armedKill = null;
+      void callManageSwarm(
+        {
+          action: "kill",
+          name: member,
+        },
+        `Retired worker @${member}`
+      );
+    };
+  });
+
   document.querySelectorAll<HTMLElement>("[data-member-filter]").forEach((el) => {
     el.onclick = () => {
+      if (hiveDragged) return;
       const member = el.dataset.memberFilter;
       if (!member) return;
       state.tab = "board";
@@ -757,7 +1183,91 @@ function bindEvents(): void {
     };
   });
 
-  // Graph replay controls
+  // Graph mode, Hive zoom/pan/cell selection, replay controls, and GIF89a export
+  document.querySelectorAll<HTMLButtonElement>("[data-graph-mode]").forEach((btn) => {
+    btn.onclick = () => {
+      const m = btn.dataset.graphMode as "hive" | "mentions";
+      if (!m) return;
+      state.graph.mode = m;
+      renderApp();
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-hive-zoom]").forEach((btn) => {
+    btn.onclick = () => {
+      const dir = btn.dataset.hiveZoom;
+      if (dir === "fit") {
+        state.graph.hive.zoom = 1;
+      } else if (dir === "in") {
+        state.graph.hive.zoom = Math.min(2.8, state.graph.hive.zoom * 1.35);
+      } else if (dir === "out") {
+        state.graph.hive.zoom = Math.max(1, state.graph.hive.zoom / 1.35);
+      }
+      renderApp();
+    };
+  });
+
+  document.querySelectorAll<SVGPathElement>("[data-hive-cell]").forEach((cellEl) => {
+    cellEl.onclick = () => {
+      if (hiveDragged) return;
+      const cellId = cellEl.dataset.hiveCell;
+      if (!cellId || cellId === "__hub__") {
+        state.graph.hive.selectedCellId = null;
+      } else {
+        state.graph.hive.selectedCellId =
+          state.graph.hive.selectedCellId === cellId ? null : cellId;
+      }
+      renderApp();
+    };
+  });
+
+  const hiveCloseCell = document.getElementById("hive-close-cell");
+  if (hiveCloseCell) {
+    hiveCloseCell.onclick = () => {
+      state.graph.hive.selectedCellId = null;
+      renderApp();
+    };
+  }
+
+  const hiveVp = document.getElementById("hive-viewport");
+  if (hiveVp) {
+    hiveVp.onpointerdown = (ev) => {
+      if (ev.button !== 0 || state.graph.hive.zoom <= 1.01) return;
+      const x0 = ev.clientX;
+      const y0 = ev.clientY;
+      const sl = hiveVp.scrollLeft;
+      const st = hiveVp.scrollTop;
+      let moved = false;
+
+      const onMove = (me: PointerEvent) => {
+        const dx = me.clientX - x0;
+        const dy = me.clientY - y0;
+        if (!moved && Math.hypot(dx, dy) < 5) return;
+        moved = true;
+        hiveVp.classList.add("panning");
+        hiveVp.scrollLeft = sl - dx;
+        hiveVp.scrollTop = st - dy;
+      };
+
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        hiveVp.classList.remove("panning");
+        if (moved) {
+          hiveDragged = true;
+          window.setTimeout(() => {
+            hiveDragged = false;
+          }, 30);
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    };
+  }
+
   const gStart = document.getElementById("graph-start");
   if (gStart) {
     gStart.onclick = () => {
@@ -847,8 +1357,29 @@ function bindEvents(): void {
       if (state.graph.playing) toggleReplayTimer();
     };
   }
-  const gExport = document.getElementById("graph-export-svg");
-  if (gExport) gExport.onclick = exportGraphSvg;
+  const gExportSvg = document.getElementById("graph-export-svg");
+  if (gExportSvg) gExportSvg.onclick = exportGraphSvg;
+
+  const gExportGif = document.getElementById("graph-export-gif");
+  if (gExportGif) {
+    gExportGif.onclick = () => buildGifReplay(state.graph.pacing);
+  }
+  document.querySelectorAll<HTMLButtonElement>("[data-gif-pacing]").forEach((btn) => {
+    btn.onclick = () => {
+      const p = btn.dataset.gifPacing as "even" | "realtime";
+      if (p) buildGifReplay(p);
+    };
+  });
+  const gifClose = document.getElementById("gif-modal-close");
+  if (gifClose) {
+    gifClose.onclick = () => {
+      if (state.graph.gifPreview?.blobUrl) {
+        URL.revokeObjectURL(state.graph.gifPreview.blobUrl);
+      }
+      state.graph.gifPreview = null;
+      renderApp();
+    };
+  }
 
   // Arena & Reviews controls
   const advBtn = document.getElementById("toggle-advisory-notes");

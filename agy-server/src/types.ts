@@ -6,6 +6,31 @@ export interface PhaseInfo {
   label: string;
 }
 
+export interface ChannelControl {
+  op: "create" | "archive" | "subscribe" | "unsubscribe" | string;
+  channel: string;
+  topic?: string;
+  members?: string[];
+  prev?: Record<string, string[] | null>;
+  next?: Record<string, string[] | null>;
+}
+
+export interface ChannelInfo {
+  name: string;
+  topic: string;
+  created_by: string;
+  archived: boolean;
+}
+
+export interface ConfiguredModelOption {
+  alias: string;
+  slug: string;
+  runtime: string;
+  provider: string;
+  display_name: string;
+  board_model: string;
+}
+
 export interface BoardMessage {
   seq: number;
   ts: string;
@@ -14,9 +39,12 @@ export interface BoardMessage {
   model?: string;
   text: string;
   mentions: string[];
+  channel_mentions?: string[];
+  all?: boolean;
   refs: number[];
   channel: string;
   kind?: "post" | "system" | "control" | string;
+  control?: ChannelControl | null;
 }
 
 export interface MemberInfo {
@@ -24,10 +52,18 @@ export interface MemberInfo {
   role: string;
   model: string;
   provider: string;
-  status: "working" | "waiting" | "paused" | "killed" | "done" | string;
+  status: "working" | "waiting" | "paused" | "stopped" | "killed" | "done" | string;
   activity: string;
   steps: number;
   last_read_seq: number;
+  last_nudged_seq?: number;
+  unread_count?: number;
+  wake_mode?: "mentions" | "anything" | string;
+  wait_since?: string | null;
+  channels?: string[] | null;
+  added_by?: string;
+  workspace_mode?: "inherit" | "share" | "branch" | string;
+  killed?: boolean;
   updated_at: string;
 }
 
@@ -35,6 +71,7 @@ export interface NormalizedMembers {
   title: string;
   tier: MissionTier;
   phase: PhaseInfo;
+  channels?: ChannelInfo[];
   members: MemberInfo[];
 }
 
@@ -197,6 +234,7 @@ export interface OutboxEventItem {
     | "NEED_BROWSER_QA"
     | "NEED_IMAGE_GEN"
     | "NEED_SECURITY_AUDIT"
+    | "PEER_BOARD_MENTION"
     | "USER_ESCALATION"
     | "MISSION_COMPLETE"
     | string;
@@ -228,6 +266,8 @@ export interface BoardPollSnapshot {
   total_messages: number;
   messages_offset: number;
   messages: BoardMessage[];
+  channels: ChannelInfo[];
+  configured_models: ConfiguredModelOption[];
   members_state: NormalizedMembers | null;
   view: NormalizedView | null;
   beads: BeadMissionState | null;

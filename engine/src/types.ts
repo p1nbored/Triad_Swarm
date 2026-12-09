@@ -38,6 +38,22 @@ export interface MissionBrief {
 
 // ---------------------------------------------------------------- board / members / view
 
+export interface ChannelControl {
+  op: "create" | "archive" | "subscribe" | "unsubscribe";
+  channel: string;
+  topic?: string;
+  members?: string[];
+  prev?: Record<string, string[] | null>;
+  next?: Record<string, string[] | null>;
+}
+
+export interface ChannelInfo {
+  name: string;
+  topic: string;
+  created_by: string;
+  archived: boolean;
+}
+
 export interface BoardMessage {
   seq: number;
   ts: string;
@@ -46,9 +62,12 @@ export interface BoardMessage {
   model?: string;
   text: string;
   mentions: string[];
+  channel_mentions?: string[];
+  all?: boolean;
   refs: number[];
   channel: string;
   kind?: "post" | "system" | "control";
+  control?: ChannelControl | null;
 }
 
 export interface PhaseInfo {
@@ -57,7 +76,9 @@ export interface PhaseInfo {
   label: string;
 }
 
-export type MemberStatus = "working" | "waiting" | "paused" | "killed" | "done";
+export type MemberStatus = "working" | "waiting" | "paused" | "stopped" | "killed" | "done";
+export type WakeMode = "mentions" | "anything";
+export type WorkspaceMode = "inherit" | "share" | "branch";
 
 export interface MemberRecord {
   role: string;
@@ -67,6 +88,15 @@ export interface MemberRecord {
   activity: string;
   steps: number;
   last_read_seq: number;
+  last_nudged_seq?: number;
+  wake_mode?: WakeMode;
+  wait_since?: string | null;
+  channels?: string[] | null;
+  added_by?: string;
+  workspace_mode?: WorkspaceMode;
+  worktree_path?: string | null;
+  brief?: string;
+  killed?: boolean;
   updated_at: string;
 }
 
@@ -74,6 +104,7 @@ export interface MembersDoc {
   title: string;
   tier: Tier;
   phase: PhaseInfo;
+  channels?: ChannelInfo[];
   members: Record<string, MemberRecord>;
 }
 
@@ -376,6 +407,7 @@ export type EventType =
   | "NEED_BROWSER_QA"
   | "NEED_IMAGE_GEN"
   | "NEED_SECURITY_AUDIT"
+  | "PEER_BOARD_MENTION"
   | "USER_ESCALATION"
   | "MISSION_COMPLETE";
 

@@ -206,7 +206,7 @@ async function runWorker(
   }
 ): Promise<AgentOutcome> {
   const { mission, worktree } = ctx;
-  mission.ensureMember(opts.agent, opts.memberRole, opts.model);
+  mission.ensureMember(opts.agent, opts.memberRole, opts.model, "working");
   return mission.work({
     agent: opts.agent,
     model: opts.model,

@@ -26,5 +26,6 @@ When the **Triad Swarm** plugin is enabled, the active Antigravity host model op
   - `NEED_BROWSER_QA`: Delegate live `localhost` UI testing and screenshot capture to `browser` subagent (`Model: "flash"`), verify against `BROWSER_HOST_FACTS`, and submit via `triad_submit_event_result`.
   - `NEED_IMAGE_GEN`: Enforce **SVG/CSS code-first** for icons, logos, diagrams, and vector UI; invoke `image-generator` subagent only for requested photorealistic/texture/hero raster assets.
   - `NEED_SECURITY_AUDIT`: Audit sensitive diffs for security flaws, auth bypasses, race conditions, and memory leaks; report `P0_CRITICAL` / `P1_BLOCKING` findings **only** when accompanied by a concrete `repro_scenario`.
+  - `PEER_BOARD_MENTION`: Read peer questions addressed to `@gemini-liaison` via `triad_board_read` and reply directly on the board via `triad_board_post` (passing `event_id` to acknowledge), or manage workers/channels via `triad_swarm_manage`.
   - `USER_ESCALATION`: Surface 2-round blind review deadlocks or spec ambiguities clearly to the user, then relay their decision.
   - `MISSION_COMPLETE`: Call `triad_get_report` (`release_lock: true`) to clear `.triad/active.lock` and deliver a structured walkthrough featuring the extracted `<=3`-line **Harness Ratchet** safeguard rule.

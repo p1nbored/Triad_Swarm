@@ -1,9 +1,12 @@
 import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { extractChannelMentions, mentionsOfRoster } from "./channels";
 import { atomicWriteJson, ensureDir, nowIso, readJson, sleep, truncate, withFileLock } from "./fsx";
 import type {
   AttentionAlert,
   BoardMessage,
+  ChannelControl,
+  ChannelInfo,
   MemberRecord,
   MembersDoc,
   PhaseInfo,
@@ -37,6 +40,8 @@ export interface PostInput {
   refs?: number[];
   channel?: string;
   kind?: BoardMessage["kind"];
+  control?: ChannelControl | null;
+  rosterNames?: string[];
 }
 
 export function extractMentions(text: string): string[] {
@@ -60,9 +65,14 @@ function parseBoardLine(line: string, fallbackSeq: number): BoardMessage | null 
       model: typeof obj.model === "string" ? obj.model : undefined,
       text: typeof obj.text === "string" ? obj.text : String(obj.message ?? ""),
       mentions: Array.isArray(obj.mentions) ? obj.mentions.filter((m): m is string => typeof m === "string") : [],
+      ...(Array.isArray(obj.channel_mentions)
+        ? { channel_mentions: obj.channel_mentions.filter((m): m is string => typeof m === "string") }
+        : {}),
+      ...(typeof obj.all === "boolean" ? { all: obj.all } : {}),
       refs: Array.isArray(obj.refs) ? obj.refs.filter((r): r is number => typeof r === "number") : [],
       channel: typeof obj.channel === "string" && obj.channel ? obj.channel : "main",
       kind: obj.kind,
+      ...(obj.control && typeof obj.control === "object" ? { control: obj.control as ChannelControl } : {}),
     };
   } catch {
     return null; // torn line from a writer that does not take the lock
@@ -88,6 +98,13 @@ export class BoardStore {
     return withFileLock(this.lockDir, () => {
       const { lastSeq, endsWithNewline } = this.tailInfo();
       const text = truncate(input.text, MAX_POST_CHARS);
+      const rosterParsed = input.rosterNames ? mentionsOfRoster(text, input.rosterNames) : null;
+      const rawMentions = extractMentions(text).filter((m) => m.toLowerCase() !== "all");
+      const allFlag = rosterParsed ? rosterParsed.all : /(?:^|[^\w@/])@all\b/i.test(text);
+      const chMentions = extractChannelMentions(text);
+      const mergedMentions = Array.from(
+        new Set([...(input.mentions ?? []), ...(rosterParsed ? rosterParsed.mentions : []), ...rawMentions])
+      );
       const message: BoardMessage = {
         seq: lastSeq + 1,
         ts: nowIso(),
@@ -95,10 +112,13 @@ export class BoardStore {
         role: input.role,
         model: input.model,
         text,
-        mentions: Array.from(new Set([...(input.mentions ?? []), ...extractMentions(text)])),
+        mentions: mergedMentions,
+        ...(chMentions.length > 0 ? { channel_mentions: chMentions } : {}),
+        ...(allFlag ? { all: true } : {}),
         refs: Array.from(new Set([...(input.refs ?? []), ...extractRefs(text)])),
         channel: input.channel ?? "main",
-        kind: input.kind ?? "post",
+        kind: input.kind ?? (input.control ? "control" : "post"),
+        ...(input.control ? { control: input.control } : {}),
       };
       appendFileSync(this.file, `${endsWithNewline ? "" : "\n"}${JSON.stringify(message)}\n`, "utf8");
       return message;
@@ -269,19 +289,25 @@ function inferProvider(model: string): string {
 
 export class MembersEmitter extends ThrottledEmitter {
   private readonly file: string;
+  private readonly lockDir: string;
   private doc: MembersDoc;
+  private readonly dirtyMeta = new Set<"title" | "tier" | "phase" | "channels">();
+  private readonly dirtyFields = new Map<string, Set<string>>();
 
   constructor(runDir: string, seed: { title: string; tier: Tier; phase: PhaseInfo }) {
     super();
     this.file = join(runDir, "members.json");
+    this.lockDir = join(runDir, "members.json.lock");
     // agy-server bootstraps this file before `start`; keep whatever it seeded.
     const disk = readJson<Partial<MembersDoc>>(this.file);
     this.doc = {
       title: typeof disk?.title === "string" && disk.title ? disk.title : seed.title,
       tier: seed.tier,
       phase: disk?.phase && typeof disk.phase === "object" ? { ...seed.phase, ...disk.phase } : seed.phase,
+      ...(Array.isArray(disk?.channels) ? { channels: disk.channels } : {}),
       members: {},
     };
+    this.dirtyMeta.add("tier");
     if (disk?.members && typeof disk.members === "object" && !Array.isArray(disk.members)) {
       for (const [name, raw] of Object.entries(disk.members)) {
         if (raw && typeof raw === "object") this.doc.members[name] = this.normalize(raw as Partial<MemberRecord>);
@@ -289,16 +315,64 @@ export class MembersEmitter extends ThrottledEmitter {
     }
   }
 
+  /** Pulls external member mutations (from worker MCP servers or CLI `board` ops) into memory. */
+  reload(): MembersDoc {
+    const disk = readJson<Partial<MembersDoc>>(this.file);
+    if (!disk || typeof disk !== "object") return this.doc;
+    if (!this.dirtyMeta.has("title") && typeof disk.title === "string" && disk.title) this.doc.title = disk.title;
+    if (!this.dirtyMeta.has("tier") && typeof disk.tier === "string") this.doc.tier = disk.tier as Tier;
+    if (!this.dirtyMeta.has("phase") && disk.phase && typeof disk.phase === "object") {
+      this.doc.phase = { ...this.doc.phase, ...disk.phase };
+    }
+    if (!this.dirtyMeta.has("channels") && Array.isArray(disk.channels)) this.doc.channels = disk.channels;
+    if (disk.members && typeof disk.members === "object" && !Array.isArray(disk.members)) {
+      for (const [name, raw] of Object.entries(disk.members)) {
+        if (!raw || typeof raw !== "object") continue;
+        const fromDisk = this.normalize(raw as Partial<MemberRecord>);
+        const dirty = this.dirtyFields.get(name);
+        const local = this.doc.members[name];
+        if (!local || !dirty || dirty.size === 0) {
+          this.doc.members[name] = fromDisk;
+        } else {
+          const merged: Record<string, unknown> = { ...fromDisk };
+          for (const key of dirty) {
+            merged[key] = (local as unknown as Record<string, unknown>)[key];
+          }
+          merged.last_read_seq = Math.max(fromDisk.last_read_seq, local.last_read_seq);
+          if (fromDisk.last_nudged_seq !== undefined || local.last_nudged_seq !== undefined) {
+            merged.last_nudged_seq = Math.max(fromDisk.last_nudged_seq ?? 0, local.last_nudged_seq ?? 0);
+          }
+          if (fromDisk.killed || fromDisk.status === "killed") {
+            merged.status = "killed";
+            merged.killed = true;
+          }
+          this.doc.members[name] = this.normalize(merged as Partial<MemberRecord>);
+        }
+      }
+    }
+    return this.doc;
+  }
+
   private normalize(raw: Partial<MemberRecord>): MemberRecord {
     const model = typeof raw.model === "string" ? raw.model : "claude-fable";
+    const status = (raw.status as MemberRecord["status"]) ?? "waiting";
     return {
       role: typeof raw.role === "string" ? raw.role : "worker",
       model,
       provider: typeof raw.provider === "string" ? raw.provider : inferProvider(model),
-      status: (raw.status as MemberRecord["status"]) ?? "waiting",
+      status,
       activity: typeof raw.activity === "string" ? raw.activity : "",
       steps: typeof raw.steps === "number" ? raw.steps : 0,
       last_read_seq: typeof raw.last_read_seq === "number" ? raw.last_read_seq : 0,
+      ...(typeof raw.last_nudged_seq === "number" ? { last_nudged_seq: raw.last_nudged_seq } : {}),
+      ...(raw.wake_mode ? { wake_mode: raw.wake_mode } : {}),
+      ...(raw.wait_since !== undefined ? { wait_since: raw.wait_since } : {}),
+      ...(raw.channels !== undefined ? { channels: raw.channels } : {}),
+      ...(raw.added_by ? { added_by: raw.added_by } : {}),
+      ...(raw.workspace_mode ? { workspace_mode: raw.workspace_mode } : {}),
+      ...(raw.worktree_path !== undefined ? { worktree_path: raw.worktree_path } : {}),
+      ...(raw.brief ? { brief: raw.brief } : {}),
+      ...(raw.killed || status === "killed" ? { killed: true } : {}),
       updated_at: typeof raw.updated_at === "string" ? raw.updated_at : nowIso(),
     };
   }
@@ -319,17 +393,39 @@ export class MembersEmitter extends ThrottledEmitter {
     return Object.keys(this.doc.members);
   }
 
-  setMeta(meta: { title?: string; tier?: Tier; phase?: PhaseInfo }): void {
-    if (meta.title) this.doc.title = meta.title;
-    if (meta.tier) this.doc.tier = meta.tier;
-    if (meta.phase) this.doc.phase = meta.phase;
+  setMeta(meta: { title?: string; tier?: Tier; phase?: PhaseInfo; channels?: ChannelInfo[] }): void {
+    if (meta.title) {
+      this.doc.title = meta.title;
+      this.dirtyMeta.add("title");
+    }
+    if (meta.tier) {
+      this.doc.tier = meta.tier;
+      this.dirtyMeta.add("tier");
+    }
+    if (meta.phase) {
+      this.doc.phase = meta.phase;
+      this.dirtyMeta.add("phase");
+    }
+    if (meta.channels) {
+      this.doc.channels = meta.channels;
+      this.dirtyMeta.add("channels");
+    }
     this.touch();
   }
 
   upsert(name: string, patch: Partial<MemberRecord>): MemberRecord {
+    const existed = name in this.doc.members;
     const next = this.normalize({ ...this.doc.members[name], ...patch, updated_at: nowIso() });
     if (patch.activity !== undefined) next.activity = truncate(patch.activity.replace(/\s+/g, " ").trim(), 160);
     this.doc.members[name] = next;
+    let dirty = this.dirtyFields.get(name);
+    if (!dirty) {
+      dirty = new Set<string>();
+      this.dirtyFields.set(name, dirty);
+    }
+    for (const key of existed ? [...Object.keys(patch), "updated_at"] : Object.keys(next)) {
+      dirty.add(key);
+    }
     this.touch();
     return next;
   }
@@ -342,13 +438,19 @@ export class MembersEmitter extends ThrottledEmitter {
 
   /** Marks every still-active member, e.g. when the mission is aborted. */
   settleAll(status: MemberRecord["status"], activity: string, only: MemberRecord["status"][] = ["working", "waiting", "paused"]): void {
+    this.reload();
     for (const [name, member] of Object.entries(this.doc.members)) {
       if (only.includes(member.status)) this.upsert(name, { status, activity });
     }
   }
 
   protected write(): void {
-    atomicWriteJson(this.file, this.doc);
+    withFileLock(this.lockDir, () => {
+      this.reload();
+      this.dirtyMeta.clear();
+      this.dirtyFields.clear();
+      atomicWriteJson(this.file, this.doc);
+    });
   }
 }
 

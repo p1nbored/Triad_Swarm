@@ -1,21 +1,37 @@
 import { detectModelFamily, ICONS } from "./icons.js";
+import { beeDataUrl, memberStatusToBeeState } from "./pixel_bee.js";
+import { type HiveUiState, renderHiveMapHtml } from "./render_hive.js";
 import type { BoardMessage, BoardPollSnapshot, MemberInfo } from "./types.js";
 import { esc, fmtTime, renderSafeMarkdown } from "./utils.js";
 
+export interface GifPreviewState {
+  blobUrl: string;
+  fileName: string;
+  frameCount: number;
+  byteSize: number;
+  pacing: "even" | "realtime";
+}
+
 export interface GraphUiState {
+  mode: "hive" | "mentions";
   live: boolean;
-  cursor: number; // 1..messages.length
+  cursor: number;
   playing: boolean;
   speed: number;
+  pacing: "even" | "realtime";
   hideInactive: boolean;
   expandAll: boolean;
+  hive: HiveUiState;
+  gifPreview: GifPreviewState | null;
 }
 
 interface NodePos {
   name: string;
   role: string;
   model: string;
+  provider: string;
   status: string;
+  killed?: boolean;
   x: number;
   y: number;
 }
@@ -27,13 +43,13 @@ function familyStrokeColor(fam: string): string {
   return "var(--sw-fg-muted)";
 }
 
-export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): string {
+function renderMentionsSvgHtml(
+  snap: BoardPollSnapshot,
+  gs: GraphUiState,
+  slice: BoardMessage[],
+  currentMsg: BoardMessage | undefined
+): string {
   const msgs = snap.messages;
-  const maxIdx = msgs.length;
-  const activeLimit = gs.live || maxIdx === 0 ? maxIdx : Math.max(1, Math.min(gs.cursor, maxIdx));
-  const slice = msgs.slice(0, activeLimit);
-  const currentMsg: BoardMessage | undefined = slice[slice.length - 1];
-
   const rosterMap = new Map<string, MemberInfo>();
   for (const m of snap.members_state?.members ?? []) {
     rosterMap.set(m.name, m);
@@ -80,11 +96,14 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
   }
 
   const width = 680;
-  const height = Math.max(270, 180 + Math.ceil(Math.max(0, nodesList.length - 2) / 3) * 82);
+  const height = Math.max(270, 180 + Math.ceil(Math.max(0, nodesList.length - 2) / 3) * 84);
 
-  // Position command/liaison nodes at top tier, squad workers in rows or arc below
   const topTier = nodesList.filter(
-    (n) => n.role === "liaison" || n.role === "coordinator" || n.name.includes("liaison") || n.name.includes("master")
+    (n) =>
+      n.role === "liaison" ||
+      n.role === "coordinator" ||
+      n.name.includes("liaison") ||
+      n.name.includes("master")
   );
   const bottomTier = nodesList.filter((n) => !topTier.includes(n));
 
@@ -96,9 +115,11 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
         name: n.name,
         role: n.role,
         model: n.model,
+        provider: n.provider,
         status: n.status,
+        killed: n.killed,
         x,
-        y: 52,
+        y: 54,
       });
     });
   }
@@ -109,23 +130,27 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
     const col = i % cols;
     const itemsInRow = Math.min(cols, bottomTier.length - row * cols);
     const x = ((col + 1) / (itemsInRow + 1)) * width;
-    const y = (topTier.length > 0 ? 152 : 76) + row * 84;
+    const y = (topTier.length > 0 ? 154 : 78) + row * 84;
     positioned.set(n.name, {
       name: n.name,
       role: n.role,
       model: n.model,
+      provider: n.provider,
       status: n.status,
+      killed: n.killed,
       x,
       y,
     });
   });
 
-  // Aggregate directed @mention edges up to activeLimit
-  const edgeCounts = new Map<string, { from: string; to: string; count: number; viaAll: boolean; isCurrent: boolean }>();
+  const edgeCounts = new Map<
+    string,
+    { from: string; to: string; count: number; viaAll: boolean; isCurrent: boolean }
+  >();
   for (const m of slice) {
     const isCur = currentMsg?.seq === m.seq;
     const targets = [...m.mentions];
-    if (gs.expandAll && (m.text.includes("@all") || targets.includes("all"))) {
+    if (gs.expandAll && (m.all || m.text.includes("@all") || targets.includes("all"))) {
       for (const peer of positioned.keys()) {
         if (peer !== m.agent && !targets.includes(peer)) {
           const key = `${m.agent}->${peer}:all`;
@@ -186,7 +211,7 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
     }
 
     if (e.isCurrent) {
-      const fam = detectModelFamily(e.from);
+      const fam = detectModelFamily(a.model || e.from, a.provider);
       pulsesSvg.push(
         `<circle r="4.2" fill="${familyStrokeColor(fam)}">
           <animateMotion dur="1.1s" repeatCount="indefinite" path="${pathD}" />
@@ -197,32 +222,90 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
 
   const nodesSvg = Array.from(positioned.values())
     .map((n) => {
-      const fam = detectModelFamily(n.model || n.name);
-      const isHot = currentMsg && (currentMsg.agent === n.name || currentMsg.mentions.includes(n.name));
-      const label = n.name.length > 16 ? `${n.name.slice(0, 15)}…` : n.name;
-      const boxW = Math.max(108, label.length * 7.2 + 30);
+      const fam = detectModelFamily(n.model || n.name, n.provider);
+      const isHot = Boolean(
+        currentMsg && (currentMsg.agent === n.name || currentMsg.mentions.includes(n.name))
+      );
+      const label = n.name.length > 15 ? `${n.name.slice(0, 14)}…` : n.name;
+      const boxW = Math.max(122, label.length * 7.2 + 44);
       const halfW = boxW / 2;
-      const dotColor =
-        n.status === "working"
-          ? "var(--sw-success)"
-          : n.status === "paused"
-            ? "var(--sw-warning)"
-            : "var(--sw-fg-faint)";
+      const beeUrl = beeDataUrl(
+        n.name,
+        n.role,
+        isHot ? "working" : memberStatusToBeeState(n.status, n.killed),
+        0
+      );
 
       return `<g class="g-node" data-member-filter="${esc(n.name)}" transform="translate(${n.x.toFixed(1)}, ${n.y.toFixed(1)})" style="cursor:pointer">
-        <rect x="${(-halfW).toFixed(1)}" y="-17" width="${boxW.toFixed(1)}" height="34" rx="17"
+        <rect x="${(-halfW).toFixed(1)}" y="-18" width="${boxW.toFixed(1)}" height="36" rx="18"
           fill="${isHot ? "var(--sw-fill)" : "var(--sw-bg)"}"
           stroke="${isHot ? familyStrokeColor(fam) : "var(--sw-card-border)"}"
           stroke-width="${isHot ? "1.8" : "1.1"}" />
-        <circle cx="${(-halfW + 14).toFixed(1)}" cy="0" r="4" fill="${dotColor}" />
-        <text x="4" y="4" text-anchor="middle" font-size="11.5" font-weight="500" fill="var(--sw-fg)">@${esc(label)}</text>
+        <image href="${beeUrl}" x="${(-halfW + 10).toFixed(1)}" y="-9" width="22" height="18" style="image-rendering:pixelated" />
+        <text x="11" y="4" text-anchor="middle" font-size="11.5" font-weight="500" fill="var(--sw-fg)">@${esc(label)}</text>
       </g>`;
     })
     .join("");
 
+  return `<div class="graph-stage">
+    <svg id="triad-graph-svg" class="graph-svg" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="ts-arrow" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--sw-fg-muted)" />
+        </marker>
+      </defs>
+      ${edgesSvg.join("\n")}
+      ${pulsesSvg.join("\n")}
+      ${nodesSvg}
+    </svg>
+  </div>`;
+}
+
+export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): string {
+  const msgs = snap.messages;
+  const maxIdx = msgs.length;
+  const activeLimit = gs.live || maxIdx === 0 ? maxIdx : Math.max(1, Math.min(gs.cursor, maxIdx));
+  const slice = msgs.slice(0, activeLimit);
+  const currentMsg: BoardMessage | undefined = slice[slice.length - 1];
+
+  const stageHtml =
+    gs.mode === "hive"
+      ? renderHiveMapHtml(snap, gs.hive, slice, gs.live)
+      : renderMentionsSvgHtml(snap, gs, slice, currentMsg);
+
+  const gifModalHtml = gs.gifPreview
+    ? `<div class="gif-modal" id="gif-preview-modal">
+        <div class="gif-modal-card">
+          <div class="sec-head" style="margin-bottom:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>Animated GIF89a Replay</strong>
+              <span class="phase-step-badge">${gs.gifPreview.frameCount} frames · ${Math.max(1, Math.round(gs.gifPreview.byteSize / 1024))} KB</span>
+            </div>
+            <button type="button" class="icon-btn" id="gif-modal-close" title="Close GIF preview">${ICONS.close}</button>
+          </div>
+          <div class="gif-preview-stage">
+            <img src="${esc(gs.gifPreview.blobUrl)}" alt="Animated swarm communication replay" />
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <div class="seg-toggle" role="group" aria-label="GIF frame pacing">
+              <button type="button" class="seg-btn ${gs.gifPreview.pacing === "even" ? "active" : ""}" data-gif-pacing="even">Even pacing</button>
+              <button type="button" class="seg-btn ${gs.gifPreview.pacing === "realtime" ? "active" : ""}" data-gif-pacing="realtime">Real-time gaps</button>
+            </div>
+            <a class="pri-btn" href="${esc(gs.gifPreview.blobUrl)}" download="${esc(gs.gifPreview.fileName)}" style="text-decoration:none">
+              ${ICONS.download}<span>Download .gif</span>
+            </a>
+          </div>
+        </div>
+      </div>`
+    : "";
+
   return `<div>
     <div class="player-card">
       <div class="player-row">
+        <div class="seg-toggle" role="tablist" aria-label="Graph visualization mode">
+          <button type="button" class="seg-btn ${gs.mode === "hive" ? "active" : ""}" data-graph-mode="hive">Hive</button>
+          <button type="button" class="seg-btn ${gs.mode === "mentions" ? "active" : ""}" data-graph-mode="mentions">Mentions</button>
+        </div>
         <button type="button" class="icon-btn" id="graph-start" title="Jump to first post">${ICONS.start}</button>
         <button type="button" class="icon-btn" id="graph-prev" title="Previous post">${ICONS.prev}</button>
         <button type="button" class="icon-btn" id="graph-play" title="${gs.playing ? "Pause replay" : "Play replay"}">
@@ -235,55 +318,62 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
           <span>Live</span>
         </button>
       </div>
+
       <div class="player-row" style="font-size:var(--text-xs);color:var(--sw-fg-muted)">
         <span>Post <b>#${currentMsg?.seq ?? 0}</b> (${activeLimit} / ${maxIdx})</span>
         <span class="spacer"></span>
-        <label class="switch">
-          <input type="checkbox" id="graph-hide-inactive" ${gs.hideInactive ? "checked" : ""} />
-          <span class="switch-track"></span>
-          <span>Hide inactive</span>
-        </label>
-        <label class="switch">
-          <input type="checkbox" id="graph-expand-all" ${gs.expandAll ? "checked" : ""} />
-          <span class="switch-track"></span>
-          <span>Expand @all</span>
-        </label>
+        ${
+          gs.mode === "hive"
+            ? `<div style="display:inline-flex;align-items:center;gap:2px">
+                <button type="button" class="icon-btn" data-hive-zoom="out" title="Zoom out" ${gs.hive.zoom <= 1.01 ? "disabled" : ""}>${ICONS.minus}</button>
+                <button type="button" class="icon-btn" data-hive-zoom="in" title="Zoom in" ${gs.hive.zoom >= 2.75 ? "disabled" : ""}>${ICONS.plus}</button>
+                <button type="button" class="icon-btn" data-hive-zoom="fit" title="Fit hive" ${gs.hive.zoom <= 1.01 ? "disabled" : ""}>${ICONS.fit}</button>
+              </div>`
+            : `<label class="switch">
+                <input type="checkbox" id="graph-hide-inactive" ${gs.hideInactive ? "checked" : ""} />
+                <span class="switch-track"></span>
+                <span>Hide inactive</span>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="graph-expand-all" ${gs.expandAll ? "checked" : ""} />
+                <span class="switch-track"></span>
+                <span>Expand @all</span>
+              </label>`
+        }
         <select id="graph-speed" class="select-pill" aria-label="Replay speed">
           ${[0.5, 1, 2, 4, 8]
             .map((sp) => `<option value="${sp}" ${gs.speed === sp ? "selected" : ""}>${sp}×</option>`)
             .join("")}
         </select>
-        <button type="button" class="ghost-btn" id="graph-export-svg" title="Download topology SVG snapshot">
-          ${ICONS.download}<span>Export SVG</span>
+        <button type="button" class="ghost-btn" id="graph-export-gif" title="Encode animated GIF89a replay">
+          ${ICONS.film}<span>Export GIF</span>
+        </button>
+        <button type="button" class="ghost-btn" id="graph-export-svg" title="Download current SVG snapshot">
+          ${ICONS.download}<span>SVG</span>
         </button>
       </div>
     </div>
 
-    <div class="graph-stage">
-      <svg id="triad-graph-svg" class="graph-svg" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <marker id="ts-arrow" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--sw-fg-muted)" />
-          </marker>
-        </defs>
-        ${edgesSvg.join("\n")}
-        ${pulsesSvg.join("\n")}
-        ${nodesSvg}
-      </svg>
-    </div>
+    ${stageHtml}
 
     ${
       currentMsg
         ? `<div class="replay-caption">
             <div style="display:flex;justify-content:space-between;margin-bottom:4px">
               <strong>@${esc(currentMsg.agent)} ${
-                currentMsg.mentions.length ? `→ ${currentMsg.mentions.map((m) => `@${esc(m)}`).join(" ")}` : ""
+                currentMsg.all
+                  ? "→ @all"
+                  : currentMsg.mentions.length
+                    ? `→ ${currentMsg.mentions.map((m) => `@${esc(m)}`).join(" ")}`
+                    : ""
               }</strong>
-              <span class="ts">#${currentMsg.seq} · ${esc(fmtTime(currentMsg.ts))}</span>
+              <span class="ts">#${currentMsg.seq} · #${esc(currentMsg.channel || "main")} · ${esc(fmtTime(currentMsg.ts))}</span>
             </div>
             <div>${renderSafeMarkdown(currentMsg.text)}</div>
           </div>`
         : ""
     }
+
+    ${gifModalHtml}
   </div>`;
 }

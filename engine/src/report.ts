@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { BeadsStore } from "./beads_state";
 import { BoardStore } from "./board_store";
-import { ENGINE_VERSION, type EngineConfig } from "./config";
+import { ENGINE_VERSION, modelSpec, type EngineConfig } from "./config";
 import { isPidAlive, nowIso, readJson } from "./fsx";
 import { Mailbox } from "./mailbox";
 import type {
@@ -246,7 +246,7 @@ export function buildReport(
       view.proposals?.synthesis ??
       (plan
         ? {
-            synthesizer: plan.synthesizer ?? "Claude Fable Master",
+            synthesizer: plan.synthesizer ?? `${modelSpec(cfg, cfg.models.routing.master).display_name} Master`,
             base_winner: plan.base_winner,
             adopted_from_others: plan.adopted_from_others,
             frozen_contracts: plan.frozen_contracts.map((c) => `${c.id} ${c.title}`),

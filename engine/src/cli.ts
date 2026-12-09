@@ -10,7 +10,9 @@ import { atomicWriteJson, ensureDir, isPidAlive, readJson, readText, sleep, tail
 import { Mailbox } from "./mailbox";
 import { buildReport, workspaceOf, type SupervisorRecord } from "./report";
 import { runSupervisor } from "./supervisor";
-import type { MissionBrief, PhaseInfo, Tier } from "./types";
+import { runSwarmMcpStdio } from "./swarm_mcp";
+import { swarmManage, swarmPost, swarmRead, swarmWait, type SwarmAction, type SwarmManageInput } from "./swarm_ops";
+import type { ChannelControl, MissionBrief, PhaseInfo, Tier, WakeMode, WorkspaceMode } from "./types";
 import { GitWorkspace } from "./wave0_worktree";
 
 /**
@@ -28,12 +30,16 @@ Usage:
   triad-engine start --workspace <path> --mission-file <brief.json> --run-dir <dir>
   triad-engine reply-event --run-dir <dir> --event-id <id> --file <res.json>
   triad-engine intervene --run-dir <dir> --action <pause|resume|abort|inject> [--note <text>]
+  triad-engine board --run-dir <dir> --op <post|read|wait|manage> [--agent <name>] [...]
+  triad-engine mcp-board --run-dir <dir> [--workspace <path>] --agent <name>
   triad-engine report --run-dir <dir> [--json]
 
 doctor       Verify claude / codex subscription sessions, API key isolation, Git, and model reachability.
 start        Spawn the background supervisor for a mission; prints {"mission_id","pid","run_dir"}.
 reply-event  Deliver an AGY result (Gemini proposal, browser QA, image, security audit, user decision).
 intervene    Pause, resume or abort a mission, or inject a steering note for the Master.
+board        Peer-to-peer board post/read/wait and swarm roster/channel management.
+mcp-board    Stdio MCP server exposing swarm_post, swarm_read, swarm_wait, and swarm to workers.
 report       Print the structured mission digest.`;
 
 class UsageError extends Error {}
@@ -43,7 +49,7 @@ interface Parsed {
   flags: Record<string, string | true>;
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "no-probe", "help", "version"]);
+const BOOLEAN_FLAGS = new Set(["json", "no-probe", "help", "version", "unread-only", "park", "all"]);
 
 export function parseArgs(argv: string[]): Parsed {
   const flags: Record<string, string | true> = {};
@@ -132,6 +138,12 @@ async function spawnSupervisor(cfg: EngineConfig, runDir: string, workspace: str
   }
 }
 
+function isAborted(cfg: EngineConfig, runDir: string, objective: string): boolean {
+  const control = new ControlChannel(runDir).read().status;
+  const state = new BeadsStore(runDir, cfg.schemas).load(objective).status;
+  return control === "aborted" || state === "aborted";
+}
+
 function isTerminal(cfg: EngineConfig, runDir: string, objective: string): boolean {
   const control = new ControlChannel(runDir).read().status;
   const state = new BeadsStore(runDir, cfg.schemas).load(objective).status;
@@ -139,12 +151,21 @@ function isTerminal(cfg: EngineConfig, runDir: string, objective: string): boole
 }
 
 /**
- * Makes sure something is driving a non-terminal mission. A supervisor that
- * is parking (about to exit while it waits for the user) is waited out and
+ * Makes sure something is driving a non-terminal mission (or a completed
+ * mission receiving interactive post-completion board wakeups when
+ * `allowCompleted` is true). A supervisor that is parking is waited out and
  * then replaced, so a reply that lands in that window is never lost.
  */
-async function ensureSupervisor(cfg: EngineConfig, runDir: string, workspace: string, objective: string): Promise<{ pid: number | null; respawned: boolean }> {
-  if (isTerminal(cfg, runDir, objective)) return { pid: liveSupervisor(runDir), respawned: false };
+async function ensureSupervisor(
+  cfg: EngineConfig,
+  runDir: string,
+  workspace: string,
+  objective: string,
+  opts?: { allowCompleted?: boolean }
+): Promise<{ pid: number | null; respawned: boolean }> {
+  if (opts?.allowCompleted ? isAborted(cfg, runDir, objective) : isTerminal(cfg, runDir, objective)) {
+    return { pid: liveSupervisor(runDir), respawned: false };
+  }
   // A mission that `start` never launched is not this command's to launch.
   if (!supervisorRecord(runDir)) return { pid: null, respawned: false };
   const deadline = Date.now() + 4000;
@@ -275,9 +296,15 @@ async function cmdIntervene(flags: Parsed["flags"]): Promise<number> {
   const suffix = note ? `: ${truncate(note, 500)}` : ".";
 
   if (action === "inject") {
-    // A human post addressed to the Master; the supervisor folds it into every later prompt.
-    seq = board.append({ agent: "user", role: "operator", model: "human", text: `@fable-master ${note}`, kind: "post" }).seq;
+    // A human post: defaults to @fable-master unless already addressing a specific @member / @#channel / @all.
+    const hasMention = /(?:^|[^\w@/])@(?:[A-Za-z0-9#][\w-]*)/.test(note);
+    const formatted = hasMention ? note : `@fable-master ${note}`;
+    const posted = swarmPost({ runDir: run.runDir, agent: "user", role: "operator", model: "human", text: formatted, kind: "post" });
+    seq = posted.message.seq;
     control.write({ last_action: "inject", last_note: note });
+    if (current !== "aborted" && posted.woke_members.length > 0) {
+      supervisor = await ensureSupervisor(cfg, run.runDir, run.workspace, run.brief.objective, { allowCompleted: true });
+    }
   } else if (action === "pause") {
     control.write({ status: "paused", last_action: "pause", last_note: note || null });
     seq = board.append({ agent: "system", role: "system", model: "triad-engine", kind: "control", text: `Operator paused the mission${suffix} No new agent or gate starts; in-flight work finishes.` }).seq;
@@ -325,6 +352,137 @@ function cmdReport(flags: Parsed["flags"]): number {
   return 0;
 }
 
+async function maybeWakeSupervisor(cfg: EngineConfig, runDir: string, explicitWorkspace?: string): Promise<{ pid: number | null; respawned: boolean }> {
+  const brief = readJson<MissionBrief>(join(runDir, "brief.json"));
+  if (!brief) return { pid: liveSupervisor(runDir), respawned: false };
+  const ws = explicitWorkspace || workspaceOf(runDir, brief, supervisorRecord(runDir));
+  if (!ws) return { pid: liveSupervisor(runDir), respawned: false };
+  return ensureSupervisor(cfg, runDir, ws, brief.objective, { allowCompleted: true });
+}
+
+async function cmdBoard(flags: Parsed["flags"]): Promise<number> {
+  const cfg = loadConfig();
+  const runDir = resolve(need(flags, "run-dir"));
+  const op = need(flags, "op");
+  const agent = typeof flags.agent === "string" && flags.agent.trim() ? flags.agent.trim() : "user";
+  const wsFlag = typeof flags.workspace === "string" && flags.workspace.trim() ? resolve(flags.workspace) : undefined;
+
+  if (op === "post") {
+    const text = need(flags, "text");
+    const channel = typeof flags.channel === "string" ? flags.channel : undefined;
+    const res = swarmPost({ runDir, agent, text, channel });
+    const supervisor = res.woke_members.length > 0 ? await maybeWakeSupervisor(cfg, runDir, wsFlag) : { pid: liveSupervisor(runDir), respawned: false };
+    print({ ...res, supervisor });
+    return 0;
+  }
+
+  if (op === "read") {
+    const res = swarmRead({
+      runDir,
+      agent,
+      sinceSeq: typeof flags["since-seq"] === "string" ? Number(flags["since-seq"]) : undefined,
+      channel: typeof flags.channel === "string" ? flags.channel : undefined,
+      unreadOnly: flags["unread-only"] === true,
+      limit: typeof flags.limit === "string" ? Number(flags.limit) : undefined,
+      markRead: flags["no-mark-read"] !== "true",
+    });
+    print(res);
+    return 0;
+  }
+
+  if (op === "wait") {
+    const res = await swarmWait({
+      runDir,
+      agent,
+      wakeMode: flags["wake-mode"] === "anything" ? ("anything" as WakeMode) : ("mentions" as WakeMode),
+      sinceSeq: typeof flags["since-seq"] === "string" ? Number(flags["since-seq"]) : undefined,
+      timeoutMs: typeof flags["timeout-ms"] === "string" ? Number(flags["timeout-ms"]) : undefined,
+      park: flags.park === true,
+    });
+    print(res);
+    return 0;
+  }
+
+  if (op === "manage") {
+    let payload: Partial<SwarmManageInput> = {};
+    if (typeof flags["payload-file"] === "string") {
+      const loaded = readJson<Record<string, unknown>>(resolve(flags["payload-file"]));
+      if (!loaded) throw new Error(`Invalid JSON in --payload-file ${flags["payload-file"]}`);
+      payload = {
+        action: typeof loaded.action === "string" ? (loaded.action as SwarmAction) : undefined,
+        name: typeof loaded.name === "string" ? loaded.name : undefined,
+        brief: typeof loaded.brief === "string" ? loaded.brief : undefined,
+        model: typeof loaded.model === "string" ? loaded.model : undefined,
+        n: typeof loaded.n === "number" ? loaded.n : undefined,
+        tasks: Array.isArray(loaded.tasks) ? loaded.tasks.map((t) => String(t)) : undefined,
+        workspaceMode: typeof loaded.workspace === "string"
+          ? (loaded.workspace as WorkspaceMode)
+          : typeof loaded.workspaceMode === "string"
+            ? (loaded.workspaceMode as WorkspaceMode)
+            : undefined,
+        fork: typeof loaded.fork === "string" ? loaded.fork : undefined,
+        role: typeof loaded.role === "string" ? loaded.role : undefined,
+        all: typeof loaded.all === "boolean" ? loaded.all : undefined,
+        title: typeof loaded.title === "string" ? loaded.title : undefined,
+        channelOp: typeof loaded.channel_op === "string"
+          ? (loaded.channel_op as ChannelControl["op"])
+          : typeof loaded.channelOp === "string"
+            ? (loaded.channelOp as ChannelControl["op"])
+            : undefined,
+        channel: typeof loaded.channel === "string" ? loaded.channel : undefined,
+        topic: typeof loaded.topic === "string" ? loaded.topic : undefined,
+        members: Array.isArray(loaded.members) ? loaded.members.map((m) => String(m)) : undefined,
+      };
+    }
+    const brief = readJson<MissionBrief>(join(runDir, "brief.json"));
+    const workspace = wsFlag || (brief ? workspaceOf(runDir, brief, supervisorRecord(runDir)) ?? undefined : undefined);
+    const action = (typeof flags.action === "string" ? flags.action : payload.action) as SwarmAction | undefined;
+    if (!action) throw new UsageError("board --op manage requires --action <status|models|add|model|kill|title|channel>");
+    const res = swarmManage({
+      cfg,
+      runDir,
+      workspace,
+      caller: agent,
+      ...payload,
+      action,
+      ...(typeof flags.name === "string" ? { name: flags.name } : {}),
+      ...(typeof flags.brief === "string" ? { brief: flags.brief } : {}),
+      ...(typeof flags.model === "string" ? { model: flags.model } : {}),
+      ...(typeof flags.n === "string" ? { n: Number(flags.n) } : {}),
+      ...(typeof flags["workspace-mode"] === "string" ? { workspaceMode: flags["workspace-mode"] as WorkspaceMode } : {}),
+      ...(typeof flags.fork === "string" ? { fork: flags.fork } : {}),
+      ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+      ...(typeof flags["channel-op"] === "string" ? { channelOp: flags["channel-op"] as ChannelControl["op"] } : {}),
+      ...(typeof flags.channel === "string" ? { channel: flags.channel } : {}),
+      ...(typeof flags.topic === "string" ? { topic: flags.topic } : {}),
+      ...(flags.all === true ? { all: true } : {}),
+    });
+    const supervisor =
+      action === "add" || action === "model" ? await maybeWakeSupervisor(cfg, runDir, workspace) : { pid: liveSupervisor(runDir), respawned: false };
+    print({ ...res, supervisor });
+    return 0;
+  }
+
+  throw new UsageError(`Unknown board --op "${op}" (expected post, read, wait, or manage)`);
+}
+
+async function cmdMcpBoard(flags: Parsed["flags"]): Promise<number> {
+  const cfg = loadConfig();
+  const runDir = resolve(need(flags, "run-dir"));
+  const agent = need(flags, "agent");
+  const wsFlag = typeof flags.workspace === "string" && flags.workspace.trim() ? resolve(flags.workspace) : undefined;
+  const brief = readJson<MissionBrief>(join(runDir, "brief.json"));
+  const workspace = wsFlag || (brief ? workspaceOf(runDir, brief, supervisorRecord(runDir)) ?? undefined : undefined);
+  return runSwarmMcpStdio({
+    runDir,
+    workspace,
+    agent,
+    onWakeNeeded: async () => {
+      await maybeWakeSupervisor(cfg, runDir, workspace);
+    },
+  });
+}
+
 async function cmdSupervise(flags: Parsed["flags"]): Promise<number> {
   const code = await runSupervisor(resolve(need(flags, "run-dir")), resolve(need(flags, "workspace")));
   // The daemon is done; a stray timer or child handle must not keep it alive.
@@ -361,6 +519,10 @@ export async function main(argv: string[]): Promise<number> {
         return await cmdReplyEvent(flags);
       case "intervene":
         return await cmdIntervene(flags);
+      case "board":
+        return await cmdBoard(flags);
+      case "mcp-board":
+        return await cmdMcpBoard(flags);
       case "report":
         return cmdReport(flags);
       case "supervise":

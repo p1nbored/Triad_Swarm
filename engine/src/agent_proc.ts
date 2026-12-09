@@ -42,6 +42,12 @@ export interface AgentCall {
   subagentMember?: string;
   /** Claude only: shell commands a writing agent may run (the mission's own gate commands). */
   allowCommands?: string[];
+  /** Claude only: path to an MCP config JSON file (`--mcp-config`). */
+  mcpConfigFile?: string;
+  /** Claude only: additional MCP or built-in tool permissions appended to `--allowedTools`. */
+  extraAllowedTools?: string[];
+  /** Codex only: extra `-c key=value` overrides (e.g. `mcp_servers.triad_board...`). */
+  codexConfigOverrides?: string[];
   /** Codex only: allow running outside a Git repository (doctor probes). */
   skipGitCheck?: boolean;
 }
@@ -102,16 +108,21 @@ export function buildClaudeArgs(cfg: EngineConfig, call: AgentCall): string[] {
     ...rt.base_args,
     ...(call.access === "readonly" ? rt.readonly_args : rt.worker_args),
   ];
+  if (call.mcpConfigFile) args.push("--mcp-config", call.mcpConfigFile);
   if (call.schema) args.push("--json-schema", JSON.stringify(call.schema));
   if (call.subagents && Object.keys(call.subagents).length > 0) {
     args.push("--agents", JSON.stringify(call.subagents), "--forward-subagent-text");
   }
   if (call.access === "write") {
-    const tools = [...(rt.worker_allowed_tools ?? []), ...bashRules(call.allowCommands ?? [])];
+    const tools = [
+      ...(rt.worker_allowed_tools ?? []),
+      ...bashRules(call.allowCommands ?? []),
+      ...(call.extraAllowedTools ?? []),
+    ];
     // The tool that launches a subagent has been named both ways across CLI versions.
     if (call.subagents && Object.keys(call.subagents).length > 0) tools.push("Agent", "Task");
     // Variadic flag: keep it last. The prompt arrives on stdin, so nothing follows.
-    if (tools.length > 0) args.push("--allowedTools", ...tools);
+    if (tools.length > 0) args.push("--allowedTools", ...Array.from(new Set(tools)));
   }
   assertAllowedArgs(cfg, "claude", args);
   return args;
@@ -136,7 +147,9 @@ export function buildCodexArgs(
     files.lastMessage,
   ];
   if (files.schema) args.push("--output-schema", files.schema);
-  for (const override of rt.config_overrides ?? []) args.push("-c", override);
+  for (const override of [...(rt.config_overrides ?? []), ...(call.codexConfigOverrides ?? [])]) {
+    args.push("-c", override);
+  }
   if (call.skipGitCheck) args.push("--skip-git-repo-check");
   args.push("-"); // prompt on stdin
   assertAllowedArgs(cfg, "codex", args);

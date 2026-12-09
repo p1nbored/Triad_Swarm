@@ -1,8 +1,9 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { AgentRunner, type AgentCall, type AgentOutcome } from "./agent_proc";
 import { BeadsStore, ContextBudget, type PromptSection } from "./beads_state";
 import { BoardStore, CursorTracker, MembersEmitter, QuotaWatchdog, ViewEmitter, type PostInput } from "./board_store";
+import { buildChannelRegistry, computeMemberBoardView } from "./channels";
 import { modelSpec, type EngineConfig } from "./config";
 import { ControlChannel } from "./control";
 import { atomicWriteJson, ensureDir, nowIso, readJson, readText, truncate } from "./fsx";
@@ -222,7 +223,9 @@ export class Mission {
     if (this.members.has(name)) {
       this.members.upsert(name, { role, model: spec.board_model, provider: spec.provider });
     } else {
-      this.members.upsert(name, { role, model: spec.board_model, provider: spec.provider, status, activity: "", steps: 0, last_read_seq: 0 });
+      const startSeq = this.board.headSeq();
+      this.members.upsert(name, { role, model: spec.board_model, provider: spec.provider, status, activity: "", steps: 0, last_read_seq: startSeq });
+      this.cursors.markRead(name, startSeq);
     }
   }
 
@@ -233,17 +236,22 @@ export class Mission {
       role: opts.role ?? member?.role ?? (agent === "system" ? "system" : undefined),
       model: opts.model ?? member?.model ?? (agent === "system" ? "triad-engine" : undefined),
       text,
+      rosterNames: this.members.names(),
       ...opts,
     });
+    const registry = buildChannelRegistry(this.board.readAll());
+    this.members.setMeta({ channels: registry });
     this.cursors.noteWrite(message.seq);
     this.view.setSeq(message.seq);
-    if (member) this.members.upsert(agent, { last_read_seq: message.seq });
+    if (member) this.members.upsert(agent, { last_read_seq: Math.max(member.last_read_seq, message.seq) });
     this.cursors.markRead(agent, message.seq);
-    // A mention is delivered when the addressee's prompt is built; record the read.
+    // Record nudge cursor on recipients without advancing their last_read_seq until they actually read!
     for (const mentioned of message.mentions) {
-      if (this.members.has(mentioned)) {
-        this.members.upsert(mentioned, { last_read_seq: message.seq });
-        this.cursors.markRead(mentioned, message.seq);
+      const target = this.members.get(mentioned);
+      if (target) {
+        this.members.upsert(mentioned, {
+          last_nudged_seq: Math.max(target.last_nudged_seq ?? 0, message.seq),
+        });
       }
     }
     return message;
@@ -367,11 +375,81 @@ export class Mission {
     throw new StepFailure(opts.role, `${opts.agent} could not produce a valid ${opts.schemaName}: ${problem}`);
   }
 
+  /**
+   * Formats any unread visible board messages for `agent` and advances its
+   * `last_read_seq` cursor so delivered messages are not re-delivered.
+   */
+  consumeUnreadFor(agent: string): PromptSection | null {
+    const member = this.members.get(agent);
+    if (!member) return null;
+    const msgs = this.board.readAll();
+    if (msgs.length === 0) return null;
+    const headSeq = msgs[msgs.length - 1].seq;
+    const view = computeMemberBoardView(agent, member, msgs);
+    if (headSeq > member.last_read_seq) {
+      this.members.upsert(agent, { last_read_seq: headSeq });
+      this.cursors.markRead(agent, headSeq);
+    }
+    if (view.unread.length === 0) return null;
+    const lines = view.unread.slice(-16).map((m) => {
+      const ch = m.channel && m.channel !== "main" ? ` [#${m.channel}]` : "";
+      return `- #${m.seq}${ch} @${m.agent}: ${truncate(m.text.replace(/\s+/g, " ").trim(), 420)}`;
+    });
+    return {
+      title: `Unread swarm board messages for @${agent} (${view.unread.length})`,
+      priority: 3,
+      body: `${lines.join("\n")}\n\n(You can coordinate directly with peers using your \`swarm_post\`, \`swarm_read\`, \`swarm_wait\`, and \`swarm\` MCP tools.)`,
+    };
+  }
+
+  /**
+   * Builds per-agent stdio MCP configuration pointing `claude` and `codex`
+   * workers at `triad-engine mcp-board` so they can communicate peer-to-peer.
+   */
+  workerMcpOptions(agent: string): Pick<AgentCall, "mcpConfigFile" | "extraAllowedTools" | "codexConfigOverrides"> {
+    if (!existsSync(this.cfg.cliBundle)) return {};
+    const mcpDir = ensureDir(join(this.runDir, "mcp"));
+    const safeAgent = agent.replace(/[^A-Za-z0-9_-]/g, "_");
+    const mcpConfigFile = join(mcpDir, `${safeAgent}.mcp.json`);
+    const serverArgs = [this.cfg.cliBundle, "mcp-board", "--run-dir", this.runDir, "--workspace", this.workspace, "--agent", agent];
+    atomicWriteJson(mcpConfigFile, {
+      mcpServers: {
+        triad_board: {
+          command: process.execPath,
+          args: serverArgs,
+        },
+      },
+    });
+    return {
+      mcpConfigFile,
+      extraAllowedTools: [
+        "mcp__triad_board__swarm_post",
+        "mcp__triad_board__swarm_read",
+        "mcp__triad_board__swarm_wait",
+        "mcp__triad_board__swarm",
+      ],
+      codexConfigOverrides: [
+        `mcp_servers.triad_board.command=${JSON.stringify(process.execPath)}`,
+        `mcp_servers.triad_board.args=${JSON.stringify(serverArgs)}`,
+      ],
+    };
+  }
+
   /** Write-mode call inside a worktree. Failures are returned, not thrown. */
   async work(call: Omit<AgentCall, "access" | "prompt"> & { sections: PromptSection[] }): Promise<AgentOutcome> {
     const { sections, ...rest } = call;
-    const fitted = this.budget.fit(call.model, sections);
-    return this.runner.run({ ...rest, prompt: fitted.prompt, access: "write" });
+    const unread = this.consumeUnreadFor(call.agent);
+    const allSections = unread ? [...sections, unread] : sections;
+    const fitted = this.budget.fit(call.model, allSections);
+    const mcp = this.workerMcpOptions(call.agent);
+    return this.runner.run({
+      ...mcp,
+      ...rest,
+      extraAllowedTools: [...(mcp.extraAllowedTools ?? []), ...(rest.extraAllowedTools ?? [])],
+      codexConfigOverrides: [...(mcp.codexConfigOverrides ?? []), ...(rest.codexConfigOverrides ?? [])],
+      prompt: fitted.prompt,
+      access: "write",
+    });
   }
 
   flush(): void {

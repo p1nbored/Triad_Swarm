@@ -14887,7 +14887,9 @@ function readBoardMessages(runDir) {
       const seq = typeof obj.seq === "number" && Number.isFinite(obj.seq) ? obj.seq : autoSeq;
       autoSeq = Math.max(autoSeq, seq);
       const mentions = Array.isArray(obj.mentions) ? obj.mentions.filter((x) => typeof x === "string") : [];
+      const channel_mentions = Array.isArray(obj.channel_mentions) ? obj.channel_mentions.filter((x) => typeof x === "string") : void 0;
       const refs = Array.isArray(obj.refs) ? obj.refs.filter((x) => typeof x === "number") : [];
+      const control = obj.control && typeof obj.control === "object" && !Array.isArray(obj.control) ? obj.control : void 0;
       out.push({
         seq,
         ts: typeof obj.ts === "string" ? obj.ts : (/* @__PURE__ */ new Date()).toISOString(),
@@ -14896,9 +14898,12 @@ function readBoardMessages(runDir) {
         model: typeof obj.model === "string" ? obj.model : void 0,
         text: typeof obj.text === "string" ? obj.text : String(obj.message ?? ""),
         mentions,
+        ...channel_mentions && channel_mentions.length > 0 ? { channel_mentions } : {},
+        ...typeof obj.all === "boolean" ? { all: obj.all } : {},
         refs,
         channel: typeof obj.channel === "string" && obj.channel ? obj.channel : "main",
-        kind: typeof obj.kind === "string" ? obj.kind : "post"
+        kind: typeof obj.kind === "string" ? obj.kind : control ? "control" : "post",
+        ...control ? { control } : {}
       });
     } catch {
     }
@@ -14938,7 +14943,76 @@ function normalizePhase(raw) {
   }
   return { index: 1, total: 4, label: "Initializing" };
 }
-function readNormalizedMembers(runDir) {
+function buildChannelRegistryFromMessages(messages) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const m of messages) {
+    const c = m.control;
+    if (c && typeof c.channel === "string" && c.channel) {
+      if (c.op === "create" && !byName.has(c.channel)) {
+        byName.set(c.channel, {
+          name: c.channel,
+          topic: typeof c.topic === "string" ? c.topic : "",
+          created_by: m.agent || "system",
+          archived: false
+        });
+      } else if (c.op === "archive") {
+        const existing = byName.get(c.channel) ?? {
+          name: c.channel,
+          topic: "",
+          created_by: m.agent || "system",
+          archived: false
+        };
+        existing.archived = true;
+        byName.set(c.channel, existing);
+      }
+      continue;
+    }
+    const ch = m.channel || "main";
+    if (ch !== "main" && !byName.has(ch)) {
+      byName.set(ch, {
+        name: ch,
+        topic: "",
+        created_by: m.agent || "system",
+        archived: false
+      });
+    }
+  }
+  return Array.from(byName.values());
+}
+function readConfiguredModels(pluginRoot) {
+  const parsed = safeReadJson((0, import_node_path2.resolve)(pluginRoot, "models.json"));
+  if (!parsed?.models || typeof parsed.models !== "object") return [];
+  return Object.entries(parsed.models).map(([alias, spec]) => ({
+    alias,
+    slug: typeof spec.slug === "string" ? spec.slug : alias,
+    runtime: typeof spec.runtime === "string" ? spec.runtime : "claude",
+    provider: typeof spec.provider === "string" ? spec.provider : "claude",
+    display_name: typeof spec.display_name === "string" ? spec.display_name : alias,
+    board_model: typeof spec.board_model === "string" ? spec.board_model : alias
+  }));
+}
+function computeMemberUnreadCount(member, messages) {
+  if (messages.length === 0) return 0;
+  const seesAll = ["coordinator", "liaison", "narrator", "monitor"].includes(member.role) || Array.isArray(member.channels) && member.channels.includes("*");
+  const subSet = new Set(Array.isArray(member.channels) ? member.channels : []);
+  const shard = member.name.match(/^(.+)-\d+$/)?.[1]?.toLowerCase() ?? null;
+  const lowerName = member.name.toLowerCase();
+  let count = 0;
+  for (const m of messages) {
+    if (m.seq <= member.last_read_seq) continue;
+    if (m.agent === member.name) continue;
+    if (m.control || m.kind === "control") continue;
+    const ch = m.channel || "main";
+    const namedDirectly = m.all === true || m.mentions.some((x) => {
+      const lx = x.toLowerCase();
+      return lx === lowerName || shard !== null && lx === shard;
+    }) || Array.isArray(m.channel_mentions) && m.channel_mentions.some((c) => seesAll || subSet.has(c));
+    const visible = ch === "main" || seesAll || subSet.has(ch) || namedDirectly;
+    if (visible) count += 1;
+  }
+  return count;
+}
+function readNormalizedMembers(runDir, allMessages = []) {
   const raw = safeReadJson((0, import_node_path2.resolve)(runDir, "members.json"));
   if (!raw) return null;
   const list = [];
@@ -14948,35 +15022,47 @@ function readNormalizedMembers(runDir) {
       if (!item || typeof item !== "object") continue;
       const m = item;
       const name = typeof m.name === "string" ? m.name : "worker";
-      list.push(normalizeMemberRecord(name, m));
+      list.push(normalizeMemberRecord(name, m, allMessages));
     }
   } else if (rawMembers && typeof rawMembers === "object") {
     for (const [name, val] of Object.entries(rawMembers)) {
       if (!val || typeof val !== "object") continue;
-      list.push(normalizeMemberRecord(name, val));
+      list.push(normalizeMemberRecord(name, val, allMessages));
     }
   }
+  const channels = buildChannelRegistryFromMessages(allMessages);
   return {
     title: typeof raw.title === "string" ? raw.title : (0, import_node_path2.basename)(runDir),
     tier: typeof raw.tier === "string" ? raw.tier : "M",
     phase: normalizePhase(raw.phase),
+    channels,
     members: list
   };
 }
-function normalizeMemberRecord(name, m) {
+function normalizeMemberRecord(name, m, allMessages = []) {
   const model = typeof m.model === "string" ? m.model : "worker";
   const defaultProvider = model.includes("codex") || model.includes("gpt") || model.includes("astra") ? "codex" : model.includes("gemini") || model.includes("antigravity") || model.includes("host") ? "antigravity" : "claude";
-  return {
+  const status = typeof m.status === "string" ? m.status : "waiting";
+  const info = {
     name,
     role: typeof m.role === "string" ? m.role : "worker",
     model,
     provider: typeof m.provider === "string" ? m.provider : defaultProvider,
-    status: typeof m.status === "string" ? m.status : "waiting",
+    status,
     activity: typeof m.activity === "string" ? m.activity : "",
     steps: typeof m.steps === "number" ? m.steps : 0,
     last_read_seq: typeof m.last_read_seq === "number" ? m.last_read_seq : 0,
+    ...typeof m.last_nudged_seq === "number" ? { last_nudged_seq: m.last_nudged_seq } : {},
+    wake_mode: typeof m.wake_mode === "string" ? m.wake_mode : "mentions",
+    wait_since: typeof m.wait_since === "string" ? m.wait_since : null,
+    channels: Array.isArray(m.channels) ? m.channels.map(String) : null,
+    ...typeof m.added_by === "string" ? { added_by: m.added_by } : {},
+    workspace_mode: typeof m.workspace_mode === "string" ? m.workspace_mode : "inherit",
+    killed: Boolean(m.killed || status === "killed"),
     updated_at: typeof m.updated_at === "string" ? m.updated_at : (/* @__PURE__ */ new Date()).toISOString()
   };
+  info.unread_count = computeMemberUnreadCount(info, allMessages);
+  return info;
 }
 function normalizeProposalCard(fallbackAuthor, fallbackModel, raw) {
   if (!raw || typeof raw !== "object") return null;
@@ -15247,6 +15333,7 @@ function buildBoardPollSnapshot(paths2, options) {
     run_dir: options.run_dir
   });
   const engineInstalled = (0, import_node_fs2.existsSync)(paths2.engineBinPath);
+  const configuredModels = readConfiguredModels(paths2.pluginRoot);
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   if (!resolved.runDir || !(0, import_node_fs2.existsSync)(resolved.runDir)) {
     return {
@@ -15262,6 +15349,8 @@ function buildBoardPollSnapshot(paths2, options) {
       total_messages: 0,
       messages_offset: 0,
       messages: [],
+      channels: [],
+      configured_models: configuredModels,
       members_state: null,
       view: null,
       beads: null,
@@ -15288,6 +15377,8 @@ function buildBoardPollSnapshot(paths2, options) {
       total_messages: 0,
       messages_offset: 0,
       messages: [],
+      channels: [],
+      configured_models: configuredModels,
       members_state: null,
       view: null,
       beads: null,
@@ -15298,6 +15389,7 @@ function buildBoardPollSnapshot(paths2, options) {
     };
   }
   const allMessages = readBoardMessages(resolved.runDir);
+  const channels = buildChannelRegistryFromMessages(allMessages);
   const totalMessages = allMessages.length;
   let slicedMessages;
   let isDelta = false;
@@ -15315,7 +15407,7 @@ function buildBoardPollSnapshot(paths2, options) {
       slicedMessages = allMessages;
     }
   }
-  const membersState = readNormalizedMembers(resolved.runDir);
+  const membersState = readNormalizedMembers(resolved.runDir, allMessages);
   const view = readNormalizedView(resolved.runDir);
   const beads = readBeadMissionState(resolved.runDir);
   const outboxAll = scanOutboxEvents(resolved.runDir);
@@ -15333,6 +15425,8 @@ function buildBoardPollSnapshot(paths2, options) {
     total_messages: totalMessages,
     messages_offset: messagesOffset,
     messages: slicedMessages,
+    channels,
+    configured_models: configuredModels,
     members_state: membersState,
     view,
     beads,
@@ -15845,6 +15939,158 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         }
       },
       {
+        name: "triad_board_post",
+        title: "Post to Triad Swarm Board",
+        description: "Post a peer message to the live Triad Swarm shared message board (`#main` or `#<channel>`), waking `@<member>`, `@#<channel>`, or `@all`.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string", description: "Optional workspace path." },
+            run_dir: { type: "string", description: "Optional run directory path." },
+            text: { type: "string", description: "Markdown message text to post on the board." },
+            channel: { type: "string", description: "Target channel without '#' (default 'main')." },
+            agent: { type: "string", description: "Poster roster name (default 'gemini-liaison')." },
+            event_id: {
+              type: "string",
+              description: "Optional PEER_BOARD_MENTION outbox event_id to acknowledge simultaneously."
+            }
+          },
+          required: ["text"]
+        },
+        _meta: {
+          ui: {
+            visibility: ["model"]
+          }
+        }
+      },
+      {
+        name: "triad_board_read",
+        title: "Read Triad Swarm Board",
+        description: "Read visible messages on the Triad Swarm shared message board and advance your unread cursor.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string", description: "Optional workspace path." },
+            run_dir: { type: "string", description: "Optional run directory path." },
+            since_seq: { type: "number", description: "Only return messages with seq > since_seq." },
+            channel: { type: "string", description: "Optional channel filter without '#'." },
+            unread_only: { type: "boolean", description: "Only return unread messages." },
+            limit: { type: "number", description: "Max messages to return (default 100)." },
+            agent: { type: "string", description: "Reader roster name (default 'gemini-liaison')." }
+          }
+        },
+        _meta: {
+          ui: {
+            visibility: ["model"]
+          }
+        }
+      },
+      {
+        name: "triad_swarm_manage",
+        title: "Manage Triad Swarm Roster & Channels",
+        description: "Manage the live Triad Swarm roster and channels (`status`, `models`, `add` workers/helpers, switch `model` on waiting workers, `kill` workers, set `title`, or `channel` create/archive/subscribe/unsubscribe).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string" },
+            run_dir: { type: "string" },
+            action: {
+              type: "string",
+              enum: ["status", "models", "add", "model", "kill", "title", "channel"]
+            },
+            name: { type: "string", description: "Worker roster name for add, model, or kill." },
+            brief: { type: "string", description: "Public assignment brief for add." },
+            model: { type: "string", description: "Model alias or slug from models.json." },
+            n: { type: "number", description: "Homogeneous copy count (<name>-1..<name>-n) for add." },
+            tasks: {
+              type: "array",
+              items: { type: "string" },
+              description: "Sharded slice targets (<name>-1..<name>-k) for add."
+            },
+            workspace_mode: {
+              type: "string",
+              enum: ["inherit", "share", "branch"],
+              description: "Workspace isolation mode for add."
+            },
+            fork: { type: "string", description: "Member name whose history bead to fork." },
+            title: { type: "string", description: "Swarm title for 'title'." },
+            channel_op: {
+              type: "string",
+              enum: ["create", "archive", "subscribe", "unsubscribe"]
+            },
+            channel: { type: "string", description: "Channel name without '#'." },
+            topic: { type: "string", description: "Optional channel topic for create." },
+            members: {
+              type: "array",
+              items: { type: "string" },
+              description: "Target members for channel subscribe/unsubscribe."
+            }
+          },
+          required: ["action"]
+        },
+        _meta: {
+          ui: {
+            visibility: ["model"]
+          }
+        }
+      },
+      {
+        name: "app_board_post",
+        title: "Post to Board from Aux Pane",
+        description: "App-only direct board post to `#main` or `#<channel>`, waking `@mentioned` workers.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string" },
+            mission_id: { type: "string" },
+            run_dir: { type: "string" },
+            text: { type: "string" },
+            channel: { type: "string" }
+          },
+          required: ["text"]
+        },
+        _meta: {
+          ui: {
+            visibility: ["app"]
+          }
+        }
+      },
+      {
+        name: "app_manage_swarm",
+        title: "Manage Swarm Roster & Channels from Aux Pane",
+        description: "App-only roster and channel management (add worker, switch model, kill worker, create/archive/subscribe channel).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string" },
+            mission_id: { type: "string" },
+            run_dir: { type: "string" },
+            action: {
+              type: "string",
+              enum: ["status", "models", "add", "model", "kill", "title", "channel"]
+            },
+            name: { type: "string" },
+            brief: { type: "string" },
+            model: { type: "string" },
+            n: { type: "number" },
+            tasks: { type: "array", items: { type: "string" } },
+            workspace_mode: { type: "string", enum: ["inherit", "share", "branch"] },
+            fork: { type: "string" },
+            title: { type: "string" },
+            channel_op: { type: "string", enum: ["create", "archive", "subscribe", "unsubscribe"] },
+            channel: { type: "string" },
+            topic: { type: "string" },
+            members: { type: "array", items: { type: "string" } }
+          },
+          required: ["action"]
+        },
+        _meta: {
+          ui: {
+            visibility: ["app"]
+          }
+        }
+      },
+      {
         name: "app_poll_board",
         title: "Poll Triad Swarm Board State",
         description: "App-only ETag and delta-sequence board state poller.",
@@ -15985,6 +16231,55 @@ async function executeIntervention(params) {
     engine_invoked: engineRes.engine_invoked,
     engine_response: engineRes.parsed ?? (engineRes.stdout || null)
   };
+}
+async function executeSwarmManage(caller, args) {
+  const ctx = resolveRunContext(paths.dataDir, {
+    workspace: typeof args.workspace === "string" ? args.workspace : void 0,
+    mission_id: typeof args.mission_id === "string" ? args.mission_id : void 0,
+    run_dir: typeof args.run_dir === "string" ? args.run_dir : void 0
+  });
+  if (!ctx.runDir) {
+    throw new Error("No active Triad Swarm mission run directory found.");
+  }
+  const tmpFile = (0, import_node_path3.resolve)(paths.dataDir, "tmp", `swarm-manage-${process.pid}-${Date.now()}.json`);
+  atomicWriteJson(tmpFile, {
+    action: args.action,
+    name: args.name,
+    brief: args.brief,
+    model: args.model,
+    n: args.n,
+    tasks: args.tasks,
+    workspace: args.workspace_mode,
+    fork: args.fork,
+    title: args.title,
+    channel_op: args.channel_op,
+    channel: args.channel,
+    topic: args.topic,
+    members: args.members
+  });
+  try {
+    const cliArgs = [
+      "board",
+      "--run-dir",
+      ctx.runDir,
+      "--op",
+      "manage",
+      "--agent",
+      caller,
+      "--payload-file",
+      tmpFile
+    ];
+    if (ctx.workspace) cliArgs.push("--workspace", ctx.workspace);
+    const engineRes = await invokeEngineCli(paths.engineBinPath, cliArgs, 2e4);
+    if (!engineRes.ok) {
+      throw new Error(
+        engineRes.parsed?.error || engineRes.stderr || engineRes.stdout || "triad-engine board manage failed"
+      );
+    }
+    return engineRes.parsed ?? { ok: true };
+  } finally {
+    (0, import_node_fs3.rmSync)(tmpFile, { force: true });
+  }
 }
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const { name, arguments: rawArgs } = req.params;
@@ -16189,6 +16484,100 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       return {
         content: [{ type: "text", text: JSON.stringify(doc, null, 2) }],
         structuredContent: doc
+      };
+    }
+    if (name === "triad_board_post" || name === "app_board_post") {
+      const ctx = resolveRunContext(paths.dataDir, {
+        workspace: typeof args.workspace === "string" ? args.workspace : void 0,
+        mission_id: typeof args.mission_id === "string" ? args.mission_id : void 0,
+        run_dir: typeof args.run_dir === "string" ? args.run_dir : void 0
+      });
+      if (!ctx.runDir) {
+        throw new Error("No active Triad Swarm mission found to post to.");
+      }
+      const poster = name === "app_board_post" ? "user" : typeof args.agent === "string" && args.agent.trim() ? args.agent.trim() : "gemini-liaison";
+      const text = String(args.text ?? "").trim();
+      if (!text) throw new Error("text is required.");
+      const channel = typeof args.channel === "string" && args.channel.trim() ? args.channel.trim().replace(/^#/, "") : "main";
+      const cliArgs = [
+        "board",
+        "--run-dir",
+        ctx.runDir,
+        "--op",
+        "post",
+        "--agent",
+        poster,
+        "--channel",
+        channel,
+        "--text",
+        text
+      ];
+      if (ctx.workspace) cliArgs.push("--workspace", ctx.workspace);
+      const engineRes = await invokeEngineCli(paths.engineBinPath, cliArgs, 15e3);
+      let payload;
+      if (engineRes.engine_invoked) {
+        if (!engineRes.ok) {
+          throw new Error(
+            engineRes.parsed?.error || engineRes.stderr || "triad-engine board post failed"
+          );
+        }
+        payload = engineRes.parsed ?? { ok: true };
+      } else {
+        const msg = appendBoardMessage(ctx.runDir, {
+          agent: poster,
+          role: poster === "user" ? "human" : "liaison",
+          model: poster === "user" ? "human" : "host",
+          text,
+          mentions: [],
+          refs: [],
+          channel,
+          kind: "post"
+        });
+        payload = { ok: true, message: msg, woke_members: [] };
+      }
+      if (typeof args.event_id === "string" && args.event_id.trim()) {
+        const ackPath = (0, import_node_path3.resolve)(ctx.runDir, "events", "inbox", `${args.event_id.trim()}.ack.json`);
+        atomicWriteJson(ackPath, { event_id: args.event_id.trim(), ack_at: (/* @__PURE__ */ new Date()).toISOString() });
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload
+      };
+    }
+    if (name === "triad_board_read") {
+      const ctx = resolveRunContext(paths.dataDir, {
+        workspace: typeof args.workspace === "string" ? args.workspace : void 0,
+        run_dir: typeof args.run_dir === "string" ? args.run_dir : void 0
+      });
+      if (!ctx.runDir) {
+        throw new Error("No active Triad Swarm mission found to read.");
+      }
+      const reader = typeof args.agent === "string" && args.agent.trim() ? args.agent.trim() : "gemini-liaison";
+      const cliArgs = ["board", "--run-dir", ctx.runDir, "--op", "read", "--agent", reader];
+      if (typeof args.since_seq === "number") cliArgs.push("--since-seq", String(args.since_seq));
+      if (typeof args.channel === "string" && args.channel.trim()) {
+        cliArgs.push("--channel", args.channel.trim().replace(/^#/, ""));
+      }
+      if (args.unread_only === true) cliArgs.push("--unread-only");
+      if (typeof args.limit === "number") cliArgs.push("--limit", String(args.limit));
+      const engineRes = await invokeEngineCli(paths.engineBinPath, cliArgs, 15e3);
+      if (!engineRes.ok) {
+        throw new Error(
+          engineRes.parsed?.error || engineRes.stderr || "triad-engine board read failed"
+        );
+      }
+      const payload = engineRes.parsed ?? { ok: true };
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload
+      };
+    }
+    if (name === "triad_swarm_manage" || name === "app_manage_swarm") {
+      const caller = name === "app_manage_swarm" ? "user" : "gemini-liaison";
+      const payload = await executeSwarmManage(caller, args);
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload
       };
     }
     if (name === "app_load_media") {

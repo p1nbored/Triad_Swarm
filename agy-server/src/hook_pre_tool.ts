@@ -137,7 +137,7 @@ function main(): void {
     const missionLabel = active.lock.mission_id ? ` (mission: ${active.lock.mission_id})` : "";
     const reason =
       `Triad Swarm active lock is engaged${missionLabel} at ${active.workspace}/.triad/active.lock. ` +
-      `Top-level Gemini must not directly edit repository source files while Claude Fable / Codex Astra worktrees are active. ` +
+      `The host agent must not directly edit repository source files while Triad Swarm worker worktrees are active. ` +
       `Write only to .triad/ or the conversation artifact directory, use triad_intervene to steer the swarm, or wait for MISSION_COMPLETE.`;
     process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
     return;

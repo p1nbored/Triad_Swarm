@@ -25,9 +25,9 @@ import { validateDag } from "./wave0_worktree";
  * Adaptive triage and the Tri-Model RFC Arena.
  *
  *   Tier S   fast-track: one slice, no planning call at all
- *   Tier M   skip the RFC committee; Fable plans the DAG directly
- *   Tier L/XL  blind parallel proposals (Gemini via the mailbox, Claude Fable,
- *              Codex Astra) -> Astra stress test -> Fable Base-Winner synthesis
+ *   Tier M   skip the RFC committee; Master plans the DAG directly
+ *   Tier L/XL  blind parallel proposals (Host via mailbox + configured CLI runtimes)
+ *              -> stress test -> Master Base-Winner synthesis
  */
 
 // ---------------------------------------------------------------- triage
@@ -459,8 +459,9 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
     }),
     validate: (value) => (submitted.includes(value.base_winner) ? [] : [`base_winner must be one of the submitted proposals (${labelNames.join(", ")})`]),
   });
+  const masterSynthesizer = `${modelSpec(cfg, cfg.models.routing.master).display_name} Master`;
   plan.mission_id = mission.missionId;
-  plan.synthesizer = "Claude Fable Master";
+  plan.synthesizer = masterSynthesizer;
   mission.writeArtifact("master_plan.json", plan);
 
   mission.view.mutate((view) => {
@@ -471,7 +472,7 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
       if (entry) entry.is_base_winner = source === plan.base_winner;
     }
     p.synthesis = {
-      synthesizer: "Claude Fable Master",
+      synthesizer: masterSynthesizer,
       base_winner: plan.base_winner,
       adopted_from_others: plan.adopted_from_others,
       frozen_contracts: plan.frozen_contracts.map((c) => `${c.id} ${c.title}`),

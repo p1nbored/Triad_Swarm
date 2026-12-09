@@ -18,6 +18,9 @@ import type {
   BeadMissionState,
   BoardMessage,
   BoardPollSnapshot,
+  ChannelControl,
+  ChannelInfo,
+  ConfiguredModelOption,
   MemberInfo,
   NormalizedMembers,
   NormalizedView,
@@ -486,9 +489,16 @@ export function readBoardMessages(runDir: string): BoardMessage[] {
       const mentions = Array.isArray(obj.mentions)
         ? obj.mentions.filter((x): x is string => typeof x === "string")
         : [];
+      const channel_mentions = Array.isArray(obj.channel_mentions)
+        ? obj.channel_mentions.filter((x): x is string => typeof x === "string")
+        : undefined;
       const refs = Array.isArray(obj.refs)
         ? obj.refs.filter((x): x is number => typeof x === "number")
         : [];
+      const control =
+        obj.control && typeof obj.control === "object" && !Array.isArray(obj.control)
+          ? (obj.control as ChannelControl)
+          : undefined;
 
       out.push({
         seq,
@@ -498,9 +508,12 @@ export function readBoardMessages(runDir: string): BoardMessage[] {
         model: typeof obj.model === "string" ? obj.model : undefined,
         text: typeof obj.text === "string" ? obj.text : String(obj.message ?? ""),
         mentions,
+        ...(channel_mentions && channel_mentions.length > 0 ? { channel_mentions } : {}),
+        ...(typeof obj.all === "boolean" ? { all: obj.all } : {}),
         refs,
         channel: typeof obj.channel === "string" && obj.channel ? obj.channel : "main",
-        kind: typeof obj.kind === "string" ? obj.kind : "post",
+        kind: typeof obj.kind === "string" ? obj.kind : control ? "control" : "post",
+        ...(control ? { control } : {}),
       });
     } catch {
       // ignore partial trailing line during concurrent append
@@ -548,7 +561,96 @@ function normalizePhase(raw: unknown): PhaseInfo {
   return { index: 1, total: 4, label: "Initializing" };
 }
 
-export function readNormalizedMembers(runDir: string): NormalizedMembers | null {
+export function buildChannelRegistryFromMessages(messages: BoardMessage[]): ChannelInfo[] {
+  const byName = new Map<string, ChannelInfo>();
+  for (const m of messages) {
+    const c = m.control;
+    if (c && typeof c.channel === "string" && c.channel) {
+      if (c.op === "create" && !byName.has(c.channel)) {
+        byName.set(c.channel, {
+          name: c.channel,
+          topic: typeof c.topic === "string" ? c.topic : "",
+          created_by: m.agent || "system",
+          archived: false,
+        });
+      } else if (c.op === "archive") {
+        const existing = byName.get(c.channel) ?? {
+          name: c.channel,
+          topic: "",
+          created_by: m.agent || "system",
+          archived: false,
+        };
+        existing.archived = true;
+        byName.set(c.channel, existing);
+      }
+      continue;
+    }
+    const ch = m.channel || "main";
+    if (ch !== "main" && !byName.has(ch)) {
+      byName.set(ch, {
+        name: ch,
+        topic: "",
+        created_by: m.agent || "system",
+        archived: false,
+      });
+    }
+  }
+  return Array.from(byName.values());
+}
+
+export function readConfiguredModels(pluginRoot: string): ConfiguredModelOption[] {
+  const parsed = safeReadJson<{
+    models?: Record<
+      string,
+      {
+        runtime?: string;
+        slug?: string;
+        provider?: string;
+        display_name?: string;
+        board_model?: string;
+      }
+    >;
+  }>(resolve(pluginRoot, "models.json"));
+  if (!parsed?.models || typeof parsed.models !== "object") return [];
+  return Object.entries(parsed.models).map(([alias, spec]) => ({
+    alias,
+    slug: typeof spec.slug === "string" ? spec.slug : alias,
+    runtime: typeof spec.runtime === "string" ? spec.runtime : "claude",
+    provider: typeof spec.provider === "string" ? spec.provider : "claude",
+    display_name: typeof spec.display_name === "string" ? spec.display_name : alias,
+    board_model: typeof spec.board_model === "string" ? spec.board_model : alias,
+  }));
+}
+
+function computeMemberUnreadCount(member: MemberInfo, messages: BoardMessage[]): number {
+  if (messages.length === 0) return 0;
+  const seesAll =
+    ["coordinator", "liaison", "narrator", "monitor"].includes(member.role) ||
+    (Array.isArray(member.channels) && member.channels.includes("*"));
+  const subSet = new Set(Array.isArray(member.channels) ? member.channels : []);
+  const shard = member.name.match(/^(.+)-\d+$/)?.[1]?.toLowerCase() ?? null;
+  const lowerName = member.name.toLowerCase();
+  let count = 0;
+
+  for (const m of messages) {
+    if (m.seq <= member.last_read_seq) continue;
+    if (m.agent === member.name) continue;
+    if (m.control || m.kind === "control") continue;
+    const ch = m.channel || "main";
+    const namedDirectly =
+      m.all === true ||
+      m.mentions.some((x) => {
+        const lx = x.toLowerCase();
+        return lx === lowerName || (shard !== null && lx === shard);
+      }) ||
+      (Array.isArray(m.channel_mentions) && m.channel_mentions.some((c) => seesAll || subSet.has(c)));
+    const visible = ch === "main" || seesAll || subSet.has(ch) || namedDirectly;
+    if (visible) count += 1;
+  }
+  return count;
+}
+
+export function readNormalizedMembers(runDir: string, allMessages: BoardMessage[] = []): NormalizedMembers | null {
   const raw = safeReadJson<Record<string, unknown>>(resolve(runDir, "members.json"));
   if (!raw) return null;
 
@@ -559,42 +661,54 @@ export function readNormalizedMembers(runDir: string): NormalizedMembers | null 
       if (!item || typeof item !== "object") continue;
       const m = item as Record<string, unknown>;
       const name = typeof m.name === "string" ? m.name : "worker";
-      list.push(normalizeMemberRecord(name, m));
+      list.push(normalizeMemberRecord(name, m, allMessages));
     }
   } else if (rawMembers && typeof rawMembers === "object") {
     for (const [name, val] of Object.entries(rawMembers as Record<string, unknown>)) {
       if (!val || typeof val !== "object") continue;
-      list.push(normalizeMemberRecord(name, val as Record<string, unknown>));
+      list.push(normalizeMemberRecord(name, val as Record<string, unknown>, allMessages));
     }
   }
 
+  const channels = buildChannelRegistryFromMessages(allMessages);
   return {
     title: typeof raw.title === "string" ? raw.title : basename(runDir),
     tier: typeof raw.tier === "string" ? raw.tier : "M",
     phase: normalizePhase(raw.phase),
+    channels,
     members: list,
   };
 }
 
-function normalizeMemberRecord(name: string, m: Record<string, unknown>): MemberInfo {
+function normalizeMemberRecord(name: string, m: Record<string, unknown>, allMessages: BoardMessage[] = []): MemberInfo {
   const model = typeof m.model === "string" ? m.model : "worker";
   const defaultProvider = model.includes("codex") || model.includes("gpt") || model.includes("astra")
     ? "codex"
     : model.includes("gemini") || model.includes("antigravity") || model.includes("host")
       ? "antigravity"
       : "claude";
+  const status = typeof m.status === "string" ? m.status : "waiting";
 
-  return {
+  const info: MemberInfo = {
     name,
     role: typeof m.role === "string" ? m.role : "worker",
     model,
     provider: typeof m.provider === "string" ? m.provider : defaultProvider,
-    status: typeof m.status === "string" ? m.status : "waiting",
+    status,
     activity: typeof m.activity === "string" ? m.activity : "",
     steps: typeof m.steps === "number" ? m.steps : 0,
     last_read_seq: typeof m.last_read_seq === "number" ? m.last_read_seq : 0,
+    ...(typeof m.last_nudged_seq === "number" ? { last_nudged_seq: m.last_nudged_seq } : {}),
+    wake_mode: typeof m.wake_mode === "string" ? m.wake_mode : "mentions",
+    wait_since: typeof m.wait_since === "string" ? m.wait_since : null,
+    channels: Array.isArray(m.channels) ? m.channels.map(String) : null,
+    ...(typeof m.added_by === "string" ? { added_by: m.added_by } : {}),
+    workspace_mode: typeof m.workspace_mode === "string" ? m.workspace_mode : "inherit",
+    killed: Boolean(m.killed || status === "killed"),
     updated_at: typeof m.updated_at === "string" ? m.updated_at : new Date().toISOString(),
   };
+  info.unread_count = computeMemberUnreadCount(info, allMessages);
+  return info;
 }
 
 function normalizeProposalCard(
@@ -1023,6 +1137,7 @@ export function buildBoardPollSnapshot(
   });
 
   const engineInstalled = existsSync(paths.engineBinPath);
+  const configuredModels = readConfiguredModels(paths.pluginRoot);
   const nowIso = new Date().toISOString();
 
   if (!resolved.runDir || !existsSync(resolved.runDir)) {
@@ -1039,6 +1154,8 @@ export function buildBoardPollSnapshot(
       total_messages: 0,
       messages_offset: 0,
       messages: [],
+      channels: [],
+      configured_models: configuredModels,
       members_state: null,
       view: null,
       beads: null,
@@ -1071,6 +1188,8 @@ export function buildBoardPollSnapshot(
       total_messages: 0,
       messages_offset: 0,
       messages: [],
+      channels: [],
+      configured_models: configuredModels,
       members_state: null,
       view: null,
       beads: null,
@@ -1082,6 +1201,7 @@ export function buildBoardPollSnapshot(
   }
 
   const allMessages = readBoardMessages(resolved.runDir);
+  const channels = buildChannelRegistryFromMessages(allMessages);
   const totalMessages = allMessages.length;
   let slicedMessages: BoardMessage[];
   let isDelta = false;
@@ -1101,7 +1221,7 @@ export function buildBoardPollSnapshot(
     }
   }
 
-  const membersState = readNormalizedMembers(resolved.runDir);
+  const membersState = readNormalizedMembers(resolved.runDir, allMessages);
   const view = readNormalizedView(resolved.runDir);
   const beads = readBeadMissionState(resolved.runDir);
   const outboxAll = scanOutboxEvents(resolved.runDir);
@@ -1120,6 +1240,8 @@ export function buildBoardPollSnapshot(
     total_messages: totalMessages,
     messages_offset: messagesOffset,
     messages: slicedMessages,
+    channels,
+    configured_models: configuredModels,
     members_state: membersState,
     view,
     beads,

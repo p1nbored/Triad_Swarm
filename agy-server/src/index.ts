@@ -6,7 +6,7 @@ import {
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { invokeEngineCli, runTriadDoctor } from "./engine_bridge.js";
 import {
@@ -306,6 +306,161 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         },
       },
       {
+        name: "triad_board_post",
+        title: "Post to Triad Swarm Board",
+        description:
+          "Post a peer message to the live Triad Swarm shared message board (`#main` or `#<channel>`), waking `@<member>`, `@#<channel>`, or `@all`.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string", description: "Optional workspace path." },
+            run_dir: { type: "string", description: "Optional run directory path." },
+            text: { type: "string", description: "Markdown message text to post on the board." },
+            channel: { type: "string", description: "Target channel without '#' (default 'main')." },
+            agent: { type: "string", description: "Poster roster name (default 'gemini-liaison')." },
+            event_id: {
+              type: "string",
+              description: "Optional PEER_BOARD_MENTION outbox event_id to acknowledge simultaneously.",
+            },
+          },
+          required: ["text"],
+        },
+        _meta: {
+          ui: {
+            visibility: ["model"],
+          },
+        },
+      },
+      {
+        name: "triad_board_read",
+        title: "Read Triad Swarm Board",
+        description:
+          "Read visible messages on the Triad Swarm shared message board and advance your unread cursor.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string", description: "Optional workspace path." },
+            run_dir: { type: "string", description: "Optional run directory path." },
+            since_seq: { type: "number", description: "Only return messages with seq > since_seq." },
+            channel: { type: "string", description: "Optional channel filter without '#'." },
+            unread_only: { type: "boolean", description: "Only return unread messages." },
+            limit: { type: "number", description: "Max messages to return (default 100)." },
+            agent: { type: "string", description: "Reader roster name (default 'gemini-liaison')." },
+          },
+        },
+        _meta: {
+          ui: {
+            visibility: ["model"],
+          },
+        },
+      },
+      {
+        name: "triad_swarm_manage",
+        title: "Manage Triad Swarm Roster & Channels",
+        description:
+          "Manage the live Triad Swarm roster and channels (`status`, `models`, `add` workers/helpers, switch `model` on waiting workers, `kill` workers, set `title`, or `channel` create/archive/subscribe/unsubscribe).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string" },
+            run_dir: { type: "string" },
+            action: {
+              type: "string",
+              enum: ["status", "models", "add", "model", "kill", "title", "channel"],
+            },
+            name: { type: "string", description: "Worker roster name for add, model, or kill." },
+            brief: { type: "string", description: "Public assignment brief for add." },
+            model: { type: "string", description: "Model alias or slug from models.json." },
+            n: { type: "number", description: "Homogeneous copy count (<name>-1..<name>-n) for add." },
+            tasks: {
+              type: "array",
+              items: { type: "string" },
+              description: "Sharded slice targets (<name>-1..<name>-k) for add.",
+            },
+            workspace_mode: {
+              type: "string",
+              enum: ["inherit", "share", "branch"],
+              description: "Workspace isolation mode for add.",
+            },
+            fork: { type: "string", description: "Member name whose history bead to fork." },
+            title: { type: "string", description: "Swarm title for 'title'." },
+            channel_op: {
+              type: "string",
+              enum: ["create", "archive", "subscribe", "unsubscribe"],
+            },
+            channel: { type: "string", description: "Channel name without '#'." },
+            topic: { type: "string", description: "Optional channel topic for create." },
+            members: {
+              type: "array",
+              items: { type: "string" },
+              description: "Target members for channel subscribe/unsubscribe.",
+            },
+          },
+          required: ["action"],
+        },
+        _meta: {
+          ui: {
+            visibility: ["model"],
+          },
+        },
+      },
+      {
+        name: "app_board_post",
+        title: "Post to Board from Aux Pane",
+        description: "App-only direct board post to `#main` or `#<channel>`, waking `@mentioned` workers.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string" },
+            mission_id: { type: "string" },
+            run_dir: { type: "string" },
+            text: { type: "string" },
+            channel: { type: "string" },
+          },
+          required: ["text"],
+        },
+        _meta: {
+          ui: {
+            visibility: ["app"],
+          },
+        },
+      },
+      {
+        name: "app_manage_swarm",
+        title: "Manage Swarm Roster & Channels from Aux Pane",
+        description: "App-only roster and channel management (add worker, switch model, kill worker, create/archive/subscribe channel).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspace: { type: "string" },
+            mission_id: { type: "string" },
+            run_dir: { type: "string" },
+            action: {
+              type: "string",
+              enum: ["status", "models", "add", "model", "kill", "title", "channel"],
+            },
+            name: { type: "string" },
+            brief: { type: "string" },
+            model: { type: "string" },
+            n: { type: "number" },
+            tasks: { type: "array", items: { type: "string" } },
+            workspace_mode: { type: "string", enum: ["inherit", "share", "branch"] },
+            fork: { type: "string" },
+            title: { type: "string" },
+            channel_op: { type: "string", enum: ["create", "archive", "subscribe", "unsubscribe"] },
+            channel: { type: "string" },
+            topic: { type: "string" },
+            members: { type: "array", items: { type: "string" } },
+          },
+          required: ["action"],
+        },
+        _meta: {
+          ui: {
+            visibility: ["app"],
+          },
+        },
+      },
+      {
         name: "app_poll_board",
         title: "Poll Triad Swarm Board State",
         description: "App-only ETag and delta-sequence board state poller.",
@@ -476,6 +631,64 @@ async function executeIntervention(params: {
     engine_invoked: engineRes.engine_invoked,
     engine_response: engineRes.parsed ?? (engineRes.stdout || null),
   };
+}
+
+async function executeSwarmManage(
+  caller: string,
+  args: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const ctx = resolveRunContext(paths.dataDir, {
+    workspace: typeof args.workspace === "string" ? args.workspace : undefined,
+    mission_id: typeof args.mission_id === "string" ? args.mission_id : undefined,
+    run_dir: typeof args.run_dir === "string" ? args.run_dir : undefined,
+  });
+  if (!ctx.runDir) {
+    throw new Error("No active Triad Swarm mission run directory found.");
+  }
+
+  const tmpFile = resolve(paths.dataDir, "tmp", `swarm-manage-${process.pid}-${Date.now()}.json`);
+  atomicWriteJson(tmpFile, {
+    action: args.action,
+    name: args.name,
+    brief: args.brief,
+    model: args.model,
+    n: args.n,
+    tasks: args.tasks,
+    workspace: args.workspace_mode,
+    fork: args.fork,
+    title: args.title,
+    channel_op: args.channel_op,
+    channel: args.channel,
+    topic: args.topic,
+    members: args.members,
+  });
+
+  try {
+    const cliArgs = [
+      "board",
+      "--run-dir",
+      ctx.runDir,
+      "--op",
+      "manage",
+      "--agent",
+      caller,
+      "--payload-file",
+      tmpFile,
+    ];
+    if (ctx.workspace) cliArgs.push("--workspace", ctx.workspace);
+    const engineRes = await invokeEngineCli(paths.engineBinPath, cliArgs, 20000);
+    if (!engineRes.ok) {
+      throw new Error(
+        (engineRes.parsed?.error as string | undefined) ||
+          engineRes.stderr ||
+          engineRes.stdout ||
+          "triad-engine board manage failed"
+      );
+    }
+    return (engineRes.parsed ?? { ok: true }) as Record<string, unknown>;
+  } finally {
+    rmSync(tmpFile, { force: true });
+  }
 }
 
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
@@ -733,6 +946,121 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       return {
         content: [{ type: "text", text: JSON.stringify(doc, null, 2) }],
         structuredContent: doc,
+      };
+    }
+
+    if (name === "triad_board_post" || name === "app_board_post") {
+      const ctx = resolveRunContext(paths.dataDir, {
+        workspace: typeof args.workspace === "string" ? args.workspace : undefined,
+        mission_id: typeof args.mission_id === "string" ? args.mission_id : undefined,
+        run_dir: typeof args.run_dir === "string" ? args.run_dir : undefined,
+      });
+      if (!ctx.runDir) {
+        throw new Error("No active Triad Swarm mission found to post to.");
+      }
+      const poster =
+        name === "app_board_post"
+          ? "user"
+          : typeof args.agent === "string" && args.agent.trim()
+            ? args.agent.trim()
+            : "gemini-liaison";
+      const text = String(args.text ?? "").trim();
+      if (!text) throw new Error("text is required.");
+      const channel =
+        typeof args.channel === "string" && args.channel.trim()
+          ? args.channel.trim().replace(/^#/, "")
+          : "main";
+
+      const cliArgs = [
+        "board",
+        "--run-dir",
+        ctx.runDir,
+        "--op",
+        "post",
+        "--agent",
+        poster,
+        "--channel",
+        channel,
+        "--text",
+        text,
+      ];
+      if (ctx.workspace) cliArgs.push("--workspace", ctx.workspace);
+      const engineRes = await invokeEngineCli(paths.engineBinPath, cliArgs, 15000);
+
+      let payload: Record<string, unknown>;
+      if (engineRes.engine_invoked) {
+        if (!engineRes.ok) {
+          throw new Error(
+            (engineRes.parsed?.error as string | undefined) ||
+              engineRes.stderr ||
+              "triad-engine board post failed"
+          );
+        }
+        payload = (engineRes.parsed ?? { ok: true }) as Record<string, unknown>;
+      } else {
+        const msg = appendBoardMessage(ctx.runDir, {
+          agent: poster,
+          role: poster === "user" ? "human" : "liaison",
+          model: poster === "user" ? "human" : "host",
+          text,
+          mentions: [],
+          refs: [],
+          channel,
+          kind: "post",
+        });
+        payload = { ok: true, message: msg, woke_members: [] };
+      }
+
+      if (typeof args.event_id === "string" && args.event_id.trim()) {
+        const ackPath = resolve(ctx.runDir, "events", "inbox", `${args.event_id.trim()}.ack.json`);
+        atomicWriteJson(ackPath, { event_id: args.event_id.trim(), ack_at: new Date().toISOString() });
+      }
+
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      };
+    }
+
+    if (name === "triad_board_read") {
+      const ctx = resolveRunContext(paths.dataDir, {
+        workspace: typeof args.workspace === "string" ? args.workspace : undefined,
+        run_dir: typeof args.run_dir === "string" ? args.run_dir : undefined,
+      });
+      if (!ctx.runDir) {
+        throw new Error("No active Triad Swarm mission found to read.");
+      }
+      const reader =
+        typeof args.agent === "string" && args.agent.trim() ? args.agent.trim() : "gemini-liaison";
+      const cliArgs = ["board", "--run-dir", ctx.runDir, "--op", "read", "--agent", reader];
+      if (typeof args.since_seq === "number") cliArgs.push("--since-seq", String(args.since_seq));
+      if (typeof args.channel === "string" && args.channel.trim()) {
+        cliArgs.push("--channel", args.channel.trim().replace(/^#/, ""));
+      }
+      if (args.unread_only === true) cliArgs.push("--unread-only");
+      if (typeof args.limit === "number") cliArgs.push("--limit", String(args.limit));
+
+      const engineRes = await invokeEngineCli(paths.engineBinPath, cliArgs, 15000);
+      if (!engineRes.ok) {
+        throw new Error(
+          (engineRes.parsed?.error as string | undefined) ||
+            engineRes.stderr ||
+            "triad-engine board read failed"
+        );
+      }
+      const payload = (engineRes.parsed ?? { ok: true }) as Record<string, unknown>;
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      };
+    }
+
+    if (name === "triad_swarm_manage" || name === "app_manage_swarm") {
+      const caller = name === "app_manage_swarm" ? "user" : "gemini-liaison";
+      const payload = await executeSwarmManage(caller, args);
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
       };
     }
 

@@ -250,7 +250,7 @@ test("Joint A+B integration: agy-server <-> triad-engine CLI, ETag polling, watc
   execFileSync("git", ["add", "."], { cwd: ws });
   execFileSync("git", ["commit", "-m", "chore: initial commit"], { cwd: ws });
 
-  // Scripted mock claude/codex responses for Tier-S fast-track slice
+  // Scripted mock claude/codex responses for Tier-S fast-track slice + post-completion peer helper
   writeFileSync(
     scenarioFile,
     JSON.stringify({
@@ -258,6 +258,9 @@ test("Joint A+B integration: agy-server <-> triad-engine CLI, ETag polling, watc
         worker: {
           text: "Updated greeting constant cleanly.",
           edits: [{ path: "src/hello.ts", content: "export const greeting = 'hello triad';\n" }],
+        },
+        "peer_member:peer-helper": {
+          text: "Peer helper reporting in: API schema looks consistent!",
         },
       },
     })
@@ -364,6 +367,10 @@ test("Joint A+B integration: agy-server <-> triad-engine CLI, ETag polling, watc
     });
     assert.equal(poll1.structuredContent.has_run, true);
     assert.equal(poll1.structuredContent.not_modified, false);
+    assert.ok(Array.isArray(poll1.structuredContent.configured_models));
+    assert.ok(poll1.structuredContent.configured_models.length >= 2);
+    assert.ok(Array.isArray(poll1.structuredContent.channels));
+    assert.equal(poll1.structuredContent.channels.length, 0);
     const etag1 = poll1.structuredContent.etag;
 
     const poll2 = await client.request("tools/call", {
@@ -385,7 +392,100 @@ test("Joint A+B integration: agy-server <-> triad-engine CLI, ETag polling, watc
     assert.equal(adoptRes.structuredContent.ok, true);
     assert.match(readFileSync(resolve(ws, "AGENTS.md"), "utf8"), /Constant Export Check/);
 
-    // 7. Call triad_get_report -> invokes triad-engine report --json & clears active.lock!
+    // 7. Full Native Swarm P2P Parity: channels, post-completion reactive + Add Worker, app_board_post, triad_board_read, and kill!
+    const createChan = await client.request("tools/call", {
+      name: "app_manage_swarm",
+      arguments: {
+        run_dir: runDir,
+        action: "channel",
+        channel_op: "create",
+        channel: "api-sync",
+        topic: "API contract sync",
+      },
+    });
+    assert.equal(createChan.structuredContent.ok, true);
+
+    const addHelper = await client.request("tools/call", {
+      name: "triad_swarm_manage",
+      arguments: {
+        run_dir: runDir,
+        action: "add",
+        name: "peer-helper",
+        brief: "Verify API contract consistency and report back.",
+        workspace_mode: "inherit",
+      },
+    });
+    assert.equal(addHelper.structuredContent.ok, true);
+
+    // Wait up to 8s for the post-completion reactive wakeup to run peer-helper via mock CLI and post its reply!
+    const deadline = Date.now() + 8000;
+    let helperReplied = false;
+    while (Date.now() < deadline) {
+      const checkRead = await client.request("tools/call", {
+        name: "triad_board_read",
+        arguments: { run_dir: runDir, agent: "gemini-liaison", limit: 50 },
+      });
+      const msgs = checkRead.structuredContent.messages || [];
+      if (msgs.some((m) => m.agent === "peer-helper" && /API schema looks consistent/.test(m.text))) {
+        helperReplied = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(helperReplied, true, "peer-helper woke reactively after mission completion and posted on the board");
+
+    // Subscribe peer-helper to #api-sync, post to #api-sync via app_board_post, and read as peer-helper
+    await client.request("tools/call", {
+      name: "app_manage_swarm",
+      arguments: {
+        run_dir: runDir,
+        action: "channel",
+        channel_op: "subscribe",
+        channel: "api-sync",
+        members: ["peer-helper"],
+      },
+    });
+
+    const postChan = await client.request("tools/call", {
+      name: "app_board_post",
+      arguments: {
+        run_dir: runDir,
+        channel: "api-sync",
+        text: "@#api-sync Contract v2 finalized.",
+      },
+    });
+    assert.equal(postChan.structuredContent.ok, true);
+    assert.equal(postChan.structuredContent.message.channel, "api-sync");
+
+    const readChan = await client.request("tools/call", {
+      name: "triad_board_read",
+      arguments: { run_dir: runDir, agent: "peer-helper", channel: "api-sync" },
+    });
+    assert.equal(readChan.structuredContent.ok, true);
+    assert.ok(readChan.structuredContent.messages.some((m) => /Contract v2 finalized/.test(m.text)));
+
+    const pollAfterChan = await client.request("tools/call", {
+      name: "app_poll_board",
+      arguments: { run_dir: runDir },
+    });
+    assert.ok(pollAfterChan.structuredContent.channels.some((ch) => ch.name === "api-sync"));
+    assert.ok(pollAfterChan.structuredContent.members_state.members.some((m) => m.name === "peer-helper"));
+
+    const killHelper = await client.request("tools/call", {
+      name: "app_manage_swarm",
+      arguments: { run_dir: runDir, action: "kill", name: "peer-helper" },
+    });
+    assert.equal(killHelper.structuredContent.ok, true);
+    const pollAfterKill = await client.request("tools/call", {
+      name: "app_poll_board",
+      arguments: { run_dir: runDir },
+    });
+    assert.equal(
+      pollAfterKill.structuredContent.members_state.members.find((m) => m.name === "peer-helper").killed,
+      true
+    );
+
+    // 8. Call triad_get_report -> invokes triad-engine report --json & clears active.lock!
     const reportRes = await client.request("tools/call", {
       name: "triad_get_report",
       arguments: { run_dir: runDir, release_lock: true },

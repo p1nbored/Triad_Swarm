@@ -1,4 +1,10 @@
 import { detectModelFamily, ICONS } from "./icons.js";
+import {
+  beeTileStyle,
+  memberStatusToBeeState,
+  renderBeeSpriteHtml,
+  renderBeeWorkerChipHtml,
+} from "./pixel_bee.js";
 import type { BoardPollSnapshot } from "./types.js";
 import { esc, fmtTime } from "./utils.js";
 
@@ -98,6 +104,35 @@ export function renderOverviewHtml(snap: BoardPollSnapshot, uiState: OverviewUiS
         </div>`
       : "";
 
+  // Live Crew Pixel-Bee Strip (Native Swarm "The team" strip)
+  const crewMembers = (membersState?.members ?? []).filter(
+    (m) => !m.killed && m.status !== "killed" && m.name !== "user" && m.name !== "monitor"
+  );
+  const crewHtml =
+    crewMembers.length > 0
+      ? `<div class="card">
+          <div class="sec-head">
+            <span class="card-lbl">The Team</span>
+            <button type="button" class="ghost-btn subtle" data-switch-tab="graph" style="height:20px;font-size:11px">Open Hive Map →</button>
+          </div>
+          <div class="ov-crew-strip">
+            ${crewMembers
+              .map((m) => {
+                const art = memberStatusToBeeState(m.status, m.killed);
+                const isWorking = art === "working";
+                return `<button type="button" class="ov-crew-bee" data-member-filter="${esc(m.name)}" title="@${esc(m.name)} (${esc(m.model)}) — ${esc(m.activity || m.status)}">
+                  <span class="ov-crew-tile" style="${esc(beeTileStyle(m.name, m.role))}">
+                    ${renderBeeSpriteHtml(m.name, m.role, art, "sz-2x")}
+                    ${isWorking ? `<i class="ov-crew-dot working"></i>` : (m.unread_count ?? 0) > 0 ? `<i class="ov-crew-dot warn"></i>` : ""}
+                  </span>
+                  <span class="ov-crew-name">${esc(m.name)}</span>
+                </button>`;
+              })
+              .join("")}
+          </div>
+        </div>`
+      : "";
+
   // Frozen Wave 0 Contracts
   const frozen = snap.beads?.frozen_contracts ?? view?.proposals?.synthesis?.frozen_contracts ?? [];
   const frozenHtml =
@@ -121,6 +156,7 @@ export function renderOverviewHtml(snap: BoardPollSnapshot, uiState: OverviewUiS
   // Workstreams / Slices
   const workstreams = view?.workstreams ?? [];
   const doneCount = workstreams.filter((w) => w.status === "done" || w.status === "completed").length;
+  const memberByName = new Map((membersState?.members ?? []).map((m) => [m.name, m]));
 
   const workstreamsHtml =
     workstreams.length > 0
@@ -144,7 +180,13 @@ export function renderOverviewHtml(snap: BoardPollSnapshot, uiState: OverviewUiS
                           ? "blocked"
                           : "queued";
                 const iconChar = iconCls === "done" ? "✓" : iconCls === "blocked" ? "!" : "";
-                const ownerLabel = w.owner || (w.owners && w.owners.join(", ")) || w.squad || "";
+                const owners = Array.from(
+                  new Set([
+                    ...(w.owner ? [w.owner] : []),
+                    ...(w.owners ?? []),
+                  ])
+                );
+                const ownerLabel = owners.join(", ") || w.squad || "";
                 const fam = detectModelFamily(w.model || ownerLabel);
 
                 return `<div class="ws-card">
@@ -154,10 +196,21 @@ export function renderOverviewHtml(snap: BoardPollSnapshot, uiState: OverviewUiS
                       <span class="ws-title">${esc(w.title)}</span>
                       ${w.squad ? `<span class="prov-badge">${esc(w.squad)}</span>` : ""}
                       ${
-                        w.model || ownerLabel
-                          ? `<span class="model-badge fam-${fam}">${esc(w.model || ownerLabel)}</span>`
+                        w.model
+                          ? `<span class="model-badge fam-${fam}">${esc(w.model)}</span>`
                           : ""
                       }
+                      ${owners
+                        .slice(0, 3)
+                        .map((o) => {
+                          const m = memberByName.get(o);
+                          return renderBeeWorkerChipHtml(
+                            o,
+                            m?.role,
+                            m?.status === "working" || iconCls === "running"
+                          );
+                        })
+                        .join("")}
                       ${w.refs.map((r) => `<button type="button" class="seq-pill" data-jump-seq="${r}">#${r}</button>`).join("")}
                     </div>
                     ${w.summary ? `<p class="ws-summary">${esc(w.summary)}</p>` : ""}
@@ -180,7 +233,7 @@ export function renderOverviewHtml(snap: BoardPollSnapshot, uiState: OverviewUiS
           </div>
         </div>`
       : `<div class="card" style="color:var(--sw-fg-muted);font-size:var(--text-xs)">
-          No worktree slices published to <code>view.json</code> yet. Follow live orchestration messages in the <b>Board</b> tab.
+          No worktree slices published to <code>view.json</code> yet. Follow peer communication in <b>Board</b> or inspect live bees in <b>Graph → Hive</b>.
         </div>`;
 
   // Live Browser Screenshot Timeline
@@ -244,6 +297,7 @@ export function renderOverviewHtml(snap: BoardPollSnapshot, uiState: OverviewUiS
           : ""
       }
     </div>
+    ${crewHtml}
     ${frozenHtml}
     ${workstreamsHtml}
     ${reelHtml}

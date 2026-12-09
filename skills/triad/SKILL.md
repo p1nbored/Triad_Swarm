@@ -129,11 +129,16 @@ Then re-arm `watch_outbox.mjs`.
 3. Enforce the **Concrete Repro Threshold**: classify an issue as `P0_CRITICAL` or `P1_BLOCKING` **only** if you provide a concrete `repro_scenario`; all stylistic or speculative suggestions must be `P2_ADVISORY` or `P3_NIT`.
 4. Submit `{ "verdict": "APPROVED_WITH_NOTES", "summary": "Security audit summary", "findings": [...] }` via `triad_submit_event_result`, then re-arm `watch_outbox.mjs`.
 
-### 5. `USER_ESCALATION` (2-Round Circuit Breaker or Spec Ambiguity)
+### 5. `PEER_BOARD_MENTION` (Live Peer-to-Peer Swarm Board Discussion)
+1. A Claude or Codex worker mentioned `@gemini-liaison` on `board.jsonl`. Inspect `payload.messages` (or call `triad_board_read` for broader channel context).
+2. Reply directly on the shared board via `triad_board_post` (addressing `@<peer>` or `#<channel>`, and passing `event_id` so the outbox request is marked acknowledged). You can also add helpers, switch a waiting worker's model, kill a helper, or manage `#channels` via `triad_swarm_manage`.
+3. Re-arm `watch_outbox.mjs`.
+
+### 6. `USER_ESCALATION` (2-Round Circuit Breaker or Spec Ambiguity)
 1. Present `payload.title`, `payload.reason`, and `payload.options` (`approve` / `retry` / `abort`) clearly to the user (use `ask_question` when discrete options apply).
 2. Once the user responds, submit `{ "decision": "approve | retry | abort", "note": "user guidance" }` via `triad_submit_event_result` (which automatically wakes/respawns the parked `triad-engine` supervisor), then re-arm `watch_outbox.mjs`.
 
-### 6. `MISSION_COMPLETE` (Final Walkthrough & Harness Ratchet)
+### 7. `MISSION_COMPLETE` (Final Walkthrough & Harness Ratchet)
 1. Call `triad_get_report` with `run_dir` and `release_lock: true` (clears `<workspace>/.triad/active.lock`).
 2. Call `triad_open_panel` (`tab: "arena"`) so the Aux Pane displays the final review convergence and Ratchet card.
 3. Deliver a concise, structured walkthrough to the user:
