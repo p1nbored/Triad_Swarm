@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "triad://schemas/event_response.schema.json",
+  "title": "Inbox Event Response",
+  "description": "events/inbox/<event_id>.res.json, written by AGY (triad_submit_event_result) or by `triad-engine reply-event`.",
+  "type": "object",
+  "required": ["event_id", "result"],
+  "additionalProperties": true,
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1 },
+    "submitted_at": { "type": "string" },
+    "result": { "type": "object" }
+  }
+}

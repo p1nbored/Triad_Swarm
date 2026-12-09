@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "triad://schemas/bead_handoff.schema.json",
+  "title": "Ralph Loop Handoff Card",
+  "description": "Shape of beads/mission_state.json and beads/handoff_<step>.json. A fresh Master instance must be able to resume the mission from this card alone.",
+  "type": "object",
+  "required": [
+    "objective",
+    "frozen_contracts",
+    "completed_slices",
+    "active_failures",
+    "review_round",
+    "locked_r1_issues",
+    "next_decision_required"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "mission_id": { "type": "string" },
+    "title": { "type": "string" },
+    "tier": { "enum": ["S", "M", "L", "XL"] },
+    "status": { "enum": ["running", "paused", "awaiting_user", "completed", "aborted", "failed"] },
+    "step": { "type": "string", "description": "Step this card was written after (handoff cards only)." },
+    "step_index": { "type": "integer", "minimum": 0 },
+    "objective": { "type": "string" },
+    "frozen_contracts": { "type": "array", "items": { "type": "string" } },
+    "completed_slices": { "type": "array", "items": { "type": "string" } },
+    "active_failures": { "type": "array", "items": { "type": "string" } },
+    "review_round": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Review passes started: 0 none, 1 full blind review, >=2 delta-only."
+    },
+    "repair_rounds_used": { "type": "integer", "minimum": 0 },
+    "locked_r1_issues": { "type": "array", "items": { "$ref": "#/$defs/locked_issue" } },
+    "next_decision_required": { "type": "string", "minLength": 1 },
+    "review_outcome": {
+      "enum": ["APPROVED", "APPROVED_WITH_NOTES", "OVERRULE_AND_APPROVE", "USER_APPROVED", null]
+    },
+    "overrule_reason": { "type": ["string", "null"] },
+    "integration_branch": { "type": "string" },
+    "base_sha": { "type": "string" },
+    "review_base_sha": { "type": ["string", "null"], "description": "Integration tip before the latest delta fix." },
+    "pending_event_id": { "type": ["string", "null"] },
+    "resume_step": {
+      "type": ["string", "null"],
+      "description": "Step to re-enter when the human answers a USER_ESCALATION with retry."
+    },
+    "steering_notes": { "type": "array", "items": { "type": "string" } },
+    "artifacts": {
+      "type": "object",
+      "description": "Run-dir-relative paths of the documents this card points at.",
+      "additionalProperties": { "type": "string" }
+    },
+    "context_utilization": { "type": "number", "minimum": 0, "maximum": 1 },
+    "started_at": { "type": "string" },
+    "updated_at": { "type": "string" }
+  },
+  "$defs": {
+    "locked_issue": {
+      "type": "object",
+      "required": ["id", "severity", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "severity": { "enum": ["P0_CRITICAL", "P1_BLOCKING"] },
+        "title": { "type": "string" },
+        "file": { "type": ["string", "null"] },
+        "line": { "type": ["integer", "null"] },
+        "repro_scenario": { "type": ["string", "null"] },
+        "suggestion": { "type": ["string", "null"] },
+        "reviewer": { "type": "string" },
+        "status": { "enum": ["open", "fixed", "overruled"] },
+        "locked_r1": { "const": true }
+      }
+    }
+  }
+}

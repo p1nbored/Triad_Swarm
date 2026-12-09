@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "triad://schemas/master_judgment.schema.json",
+  "title": "Master Next-Step Verdict",
+  "description": "Fable Master's ruling on the locked P0/P1 issues. Layer 3 of the convergence lock: OVERRULE_AND_APPROVE must carry an overrule_reason, which is recorded in the final report.",
+  "type": "object",
+  "required": ["decision", "summary", "rulings"],
+  "additionalProperties": false,
+  "properties": {
+    "decision": { "enum": ["DELTA_FIX", "OVERRULE_AND_APPROVE", "USER_ESCALATION"] },
+    "summary": { "type": "string", "minLength": 1 },
+    "rulings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["issue_id", "ruling", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "issue_id": { "type": "string", "minLength": 1 },
+          "ruling": { "enum": ["VALID", "OVERRULED"] },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "overrule_reason": { "type": ["string", "null"] },
+    "fix_directives": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Minimal, issue-scoped repair instructions for the delta fix wave."
+    },
+    "escalation_reason": { "type": ["string", "null"] }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["decision"], "properties": { "decision": { "const": "OVERRULE_AND_APPROVE" } } },
+      "then": {
+        "required": ["overrule_reason"],
+        "properties": { "overrule_reason": { "type": "string", "minLength": 12 } }
+      }
+    },
+    {
+      "if": { "required": ["decision"], "properties": { "decision": { "const": "USER_ESCALATION" } } },
+      "then": {
+        "required": ["escalation_reason"],
+        "properties": { "escalation_reason": { "type": "string", "minLength": 12 } }
+      }
+    }
+  ]
+}

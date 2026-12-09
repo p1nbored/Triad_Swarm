@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "triad://schemas/dag_plan.schema.json",
+  "title": "Wave DAG Plan (dag_plan.json)",
+  "description": "The Master's dispatch plan: local gate commands, the Wave 0 contract freeze, and a dependency DAG of slices with disjoint path ownership. Waves are derived by the engine from depends_on.",
+  "type": "object",
+  "required": ["summary", "gates", "wave0", "slices"],
+  "additionalProperties": false,
+  "properties": {
+    "mission_id": { "type": "string" },
+    "tier": { "enum": ["S", "M", "L", "XL"] },
+    "summary": { "type": "string", "minLength": 1 },
+    "gates": {
+      "type": "object",
+      "description": "Shell commands run with the worktree as cwd. null means the repository has no such gate.",
+      "required": ["typecheck", "build", "lint", "test"],
+      "additionalProperties": false,
+      "properties": {
+        "setup": { "type": ["string", "null"], "description": "One-off dependency install run after a worktree is provisioned." },
+        "typecheck": { "type": ["string", "null"] },
+        "build": { "type": ["string", "null"] },
+        "lint": { "type": ["string", "null"] },
+        "test": { "type": ["string", "null"] }
+      }
+    },
+    "wave0": {
+      "type": "object",
+      "description": "Shared types and interface stubs frozen in one commit before any slice starts. Empty contracts means no Wave 0 commit is needed.",
+      "required": ["contracts", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "contracts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "description"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^C[0-9]{1,3}$" },
+              "title": { "type": "string", "minLength": 1 },
+              "description": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Paths or globs the Wave 0 commit may create or modify."
+        }
+      }
+    },
+    "slices": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 24,
+      "items": { "$ref": "#/$defs/slice" }
+    },
+    "browser_qa": {
+      "type": ["object", "null"],
+      "description": "When set, the engine serves the reconciled tree and asks AGY's browser subagent for live QA screenshots.",
+      "required": ["url", "flows"],
+      "additionalProperties": false,
+      "properties": {
+        "start_cmd": { "type": ["string", "null"], "description": "Dev-server command; null if the URL is already being served." },
+        "url": { "type": "string", "pattern": "^https?://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?(/.*)?$" },
+        "flows": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "completion_criteria": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "$defs": {
+    "slice": {
+      "type": "object",
+      "required": ["id", "title", "squad", "depends_on", "owned_paths", "spec", "acceptance_criteria"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "title": { "type": "string", "minLength": 1 },
+        "squad": { "enum": ["frontend", "backend", "hardest", "medium", "trivial", "multimodal"] },
+        "mode": {
+          "enum": ["standard", "red_to_green", "arena"],
+          "description": "red_to_green: bugfix that must prove repro_cmd fails before and passes after. arena: Fable and Astra implement in parallel worktrees and the empirically better one is merged."
+        },
+        "depends_on": { "type": "array", "items": { "type": "string" } },
+        "owned_paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Paths or globs this slice may write. Must not overlap with any slice it can run alongside."
+        },
+        "integration_paths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Backend only: the subset of owned_paths reserved for Fable's cross-module wiring pass. Astra never edits these."
+        },
+        "spec": { "type": "string", "minLength": 1, "description": "Tight, self-contained implementation spec." },
+        "acceptance_criteria": { "type": "array", "items": { "type": "string" } },
+        "repro_cmd": { "type": ["string", "null"], "description": "Command that exits non-zero while the bug exists." },
+        "benchmark_cmd": { "type": ["string", "null"], "description": "Arena tie-breaker; lower wall time wins." },
+        "raster_assets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "brief", "engine"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "brief": { "type": "string", "minLength": 1 },
+              "engine": { "enum": ["gpt", "gemini", "dual"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}

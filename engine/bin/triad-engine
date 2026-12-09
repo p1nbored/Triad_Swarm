@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+"use strict";
+// Thin launcher: agy-server runs this file directly (or via `node` when it is
+// not executable). All logic lives in the bundled engine/dist/triad-engine.cjs.
+require("../dist/triad-engine.cjs");

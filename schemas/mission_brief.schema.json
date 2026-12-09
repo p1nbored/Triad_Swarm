@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "triad://schemas/mission_brief.schema.json",
+  "title": "Triad Swarm Mission Brief",
+  "description": "Written by agy-server (triad_start_mission) to <run_dir>/brief.json and handed to `triad-engine start --mission-file`. Unknown keys are tolerated so the AGY side can extend the brief without breaking the engine.",
+  "type": "object",
+  "required": ["title", "objective"],
+  "additionalProperties": true,
+  "properties": {
+    "mission_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$",
+      "description": "Run identifier; defaults to the basename of --run-dir."
+    },
+    "workspace": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "objective": { "type": "string", "minLength": 1 },
+    "tier": {
+      "enum": ["S", "M", "L", "XL"],
+      "description": "Carbon's adaptive triage hint. The engine may raise it, never lower it."
+    },
+    "context_pack_path": {
+      "type": ["string", "null"],
+      "description": "Path to the <=2KB context_pack.md blast-radius map."
+    },
+    "acceptance_criteria": { "type": "array", "items": { "type": "string" } },
+    "constraints": { "type": "array", "items": { "type": "string" } },
+    "conversation_id": { "type": ["string", "null"] },
+    "created_at": { "type": "string" },
+    "base_ref": {
+      "type": "string",
+      "description": "Git ref the integration branch triad/<mission_id> is cut from. Defaults to HEAD."
+    },
+    "gates": { "$ref": "#/$defs/gates" }
+  },
+  "$defs": {
+    "gates": {
+      "type": "object",
+      "description": "Explicit local gate commands. Each runs with the slice worktree as cwd.",
+      "additionalProperties": false,
+      "properties": {
+        "setup": { "type": ["string", "null"] },
+        "typecheck": { "type": ["string", "null"] },
+        "build": { "type": ["string", "null"] },
+        "lint": { "type": ["string", "null"] },
+        "test": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "triad://schemas/arena_pick.schema.json",
+  "title": "Arena Pick",
+  "description": "A judge's choice between two anonymised candidates (dual-engine raster assets). Labels are assigned by the engine and mapped back to their authors after the pick.",
+  "type": "object",
+  "required": ["winner", "reason"],
+  "additionalProperties": false,
+  "properties": {
+    "winner": { "enum": ["A", "B"] },
+    "reason": { "type": "string", "minLength": 1 }
+  }
+}

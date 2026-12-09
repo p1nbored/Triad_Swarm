@@ -1,0 +1,173 @@
+{
+  "$schema": "./schemas/models_config.schema.json",
+  "version": 1,
+  "models": {
+    "fable": {
+      "runtime": "claude",
+      "slug": "fable",
+      "provider": "claude-20x",
+      "display_name": "Claude Fable",
+      "board_model": "claude-fable",
+      "context_window_tokens": 200000
+    },
+    "opus": {
+      "runtime": "claude",
+      "slug": "opus",
+      "provider": "claude-20x",
+      "display_name": "Claude Opus",
+      "board_model": "claude-opus",
+      "context_window_tokens": 200000
+    },
+    "sonnet": {
+      "runtime": "claude",
+      "slug": "sonnet",
+      "provider": "claude-20x",
+      "display_name": "Claude Sonnet",
+      "board_model": "claude-sonnet",
+      "context_window_tokens": 200000
+    },
+    "astra": {
+      "runtime": "codex",
+      "slug": "gpt-6.2-astra",
+      "provider": "codex-5x",
+      "display_name": "GPT-6.2 Astra",
+      "board_model": "codex-astra",
+      "context_window_tokens": 272000
+    }
+  },
+  "runtimes": {
+    "claude": {
+      "bin": "claude",
+      "base_args": ["--strict-mcp-config", "--no-session-persistence"],
+      "forbidden_args": ["--bare"],
+      "readonly_args": ["--permission-mode", "plan"],
+      "worker_args": ["--permission-mode", "acceptEdits"],
+      "worker_allowed_tools": [
+        "Read",
+        "Glob",
+        "Grep",
+        "Edit",
+        "Write",
+        "Bash(git status:*)",
+        "Bash(git diff:*)",
+        "Bash(git log:*)",
+        "Bash(ls:*)"
+      ]
+    },
+    "codex": {
+      "bin": "codex",
+      "base_args": ["--ephemeral"],
+      "forbidden_args": ["--dangerously-bypass-approvals-and-sandbox"],
+      "readonly_args": ["-s", "read-only"],
+      "worker_args": ["-s", "workspace-write"],
+      "config_overrides": []
+    }
+  },
+  "auth_isolation": {
+    "strip_env": [
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "CLAUDE_API_KEY",
+      "CLAUDE_CODE_API_KEY",
+      "CLAUDE_CODE_USE_BEDROCK",
+      "CLAUDE_CODE_USE_VERTEX",
+      "CLAUDE_CODE_USE_FOUNDRY",
+      "OPENAI_API_KEY",
+      "CODEX_API_KEY",
+      "AZURE_OPENAI_API_KEY"
+    ]
+  },
+  "routing": {
+    "master": "fable",
+    "rfc": { "claude": "fable", "gpt": "astra" },
+    "stress_test": "astra",
+    "synthesis": "fable",
+    "wave0": "fable",
+    "squads": {
+      "frontend": { "lead": "fable", "subagent": "opus" },
+      "backend": { "core": "astra", "integration": "fable" },
+      "hardest": { "primary": "fable", "challenger": "astra" },
+      "medium": { "worker": "opus" },
+      "trivial": { "worker": "sonnet" },
+      "multimodal": { "gpt_image": "astra" }
+    },
+    "fast_track": { "default": "sonnet", "logic": "opus" },
+    "blind_review": ["astra", "fable"],
+    "judge": "fable",
+    "ratchet": "fable"
+  },
+  "timeouts": {
+    "doctor_probe_ms": 13500,
+    "planner_ms": 900000,
+    "worker_ms": 2700000,
+    "reviewer_ms": 1200000,
+    "judge_ms": 600000,
+    "gate_command_ms": 900000,
+    "idle_stall_ms": 300000,
+    "event_reply_ms": {
+      "NEED_GEMINI_PROPOSAL": 900000,
+      "NEED_BROWSER_QA": 1200000,
+      "NEED_IMAGE_GEN": 1200000,
+      "NEED_SECURITY_AUDIT": 1200000
+    }
+  },
+  "concurrency": {
+    "max_total": 6,
+    "per_runtime": { "claude": 4, "codex": 3 },
+    "max_parallel_slices": 4
+  },
+  "tiers": {
+    "S": { "max_files": 1, "max_loc": 30, "target_seconds": 90, "pipeline": "fast_track" },
+    "M": { "max_files": 5, "pipeline": "wave0_dag" },
+    "L": { "max_files": 20, "pipeline": "rfc_arena" },
+    "XL": { "pipeline": "rfc_arena" },
+    "escalate_keywords": [
+      "architecture",
+      "greenfield",
+      "cross-stack",
+      "full-stack",
+      "redesign",
+      "rewrite",
+      "migrate",
+      "migration",
+      "new service",
+      "new subsystem"
+    ],
+    "trivial_keywords": ["typo", "rename", "bump", "comment", "docs", "readme", "config", "lint", "format", "copy"]
+  },
+  "context_budget": {
+    "max_utilization": 0.15,
+    "bytes_per_token": 3,
+    "context_pack_max_bytes": 2048,
+    "view_max_bytes": 65536
+  },
+  "quota": {
+    "pattern": "\\b429\\b|rate[\\s_-]?limit|usage limit|hit your (?:[a-z]+ )?limit|temporarily limiting requests|quota (?:exceeded|exhausted|reached)|too many requests|limit reached|overloaded_error|resource[_ ]exhausted|insufficient_quota|try again (?:in|at)",
+    "backoff_ms": [60000, 300000, 900000, 1800000],
+    "max_retries": 4
+  },
+  "review": {
+    "max_repair_rounds": 2,
+    "max_gate_repair_attempts": 2,
+    "repro_min_chars": 24,
+    "sensitive_paths": [
+      "**/auth/**",
+      "**/*auth*",
+      "**/security/**",
+      "**/crypto/**",
+      "**/*secret*",
+      "**/*token*",
+      "**/*password*",
+      "**/*session*",
+      "**/permissions/**",
+      "**/payments/**",
+      "**/migrations/**",
+      "**/.env*"
+    ],
+    "frontend_paths": ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.css", "**/*.scss", "**/*.html"]
+  },
+  "worktree": {
+    "symlink_if_present": ["node_modules", ".venv", "venv"],
+    "commit_author": { "name": "Triad Swarm", "email": "triad-swarm@localhost" }
+  }
+}

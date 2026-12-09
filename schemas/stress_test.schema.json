@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "triad://schemas/stress_test.schema.json",
+  "title": "Anti-Overengineering Stress Test",
+  "description": "Astra's read-only critique across all submitted proposals. `target` and `recommended_base` use the anonymised proposal labels shown in the prompt; the engine maps them back to gemini | claude | gpt.",
+  "type": "object",
+  "required": ["summary", "critiques", "pruned_complexity", "recommended_base"],
+  "additionalProperties": false,
+  "properties": {
+    "reviewer": { "type": "string" },
+    "summary": { "type": "string", "minLength": 1 },
+    "critiques": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target", "issue"],
+        "additionalProperties": false,
+        "properties": {
+          "target": { "type": "string", "minLength": 1 },
+          "issue": { "type": "string", "minLength": 1 },
+          "severity": { "enum": ["high", "medium", "low"] }
+        }
+      }
+    },
+    "pruned_complexity": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Concrete pieces of speculative scope that should be cut."
+    },
+    "recommended_base": { "type": "string", "minLength": 1 }
+  }
+}
