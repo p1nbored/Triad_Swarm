@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Triad Swarm</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="loading" class="loading" aria-live="polite" aria-busy="true">
+      <div class="skel-header">
+        <span class="skel skel-line" style="width: 48%; height: 13px"></span>
+        <span class="skel skel-line" style="width: 30%"></span>
+      </div>
+      <div class="skel-tabs">
+        <span class="skel skel-tab"></span>
+        <span class="skel skel-tab"></span>
+        <span class="skel skel-tab"></span>
+        <span class="skel skel-tab"></span>
+        <span class="skel skel-tab"></span>
+      </div>
+      <div class="skel-rows" aria-hidden="true">
+        <div class="skel-stack">
+          <span class="skel skel-line" style="width: 24%"></span>
+          <span class="skel skel-line" style="width: 88%"></span>
+          <span class="skel skel-line" style="width: 64%"></span>
+        </div>
+        <div class="skel-stack">
+          <span class="skel skel-line" style="width: 20%"></span>
+          <span class="skel skel-line" style="width: 76%"></span>
+        </div>
+      </div>
+      <p class="loading-caption">Connecting to Triad Swarm state bus…</p>
+    </div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

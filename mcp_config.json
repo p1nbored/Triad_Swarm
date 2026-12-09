@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "triad_swarm": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/agy-server/dist/index.cjs",
+        "--plugin-root=${PLUGIN_ROOT}",
+        "--data-dir=${PLUGIN_DATA}"
+      ],
+      "env": {
+        "TRIAD_PLUGIN_ROOT": "${PLUGIN_ROOT}",
+        "TRIAD_PLUGIN_DATA": "${PLUGIN_DATA}",
+        "TRIAD_UI_HTML": "${PLUGIN_ROOT}/ui/dist/board.html"
+      }
+    }
+  }
+}
