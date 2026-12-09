@@ -5,7 +5,7 @@
     "fable": {
       "runtime": "claude",
       "slug": "fable",
-      "provider": "claude-20x",
+      "provider": "claude",
       "display_name": "Claude Fable",
       "board_model": "claude-fable",
       "context_window_tokens": 200000
@@ -13,7 +13,7 @@
     "opus": {
       "runtime": "claude",
       "slug": "opus",
-      "provider": "claude-20x",
+      "provider": "claude",
       "display_name": "Claude Opus",
       "board_model": "claude-opus",
       "context_window_tokens": 200000
@@ -21,16 +21,16 @@
     "sonnet": {
       "runtime": "claude",
       "slug": "sonnet",
-      "provider": "claude-20x",
+      "provider": "claude",
       "display_name": "Claude Sonnet",
       "board_model": "claude-sonnet",
       "context_window_tokens": 200000
     },
     "astra": {
       "runtime": "codex",
-      "slug": "gpt-6.2-astra",
-      "provider": "codex-5x",
-      "display_name": "GPT-6.2 Astra",
+      "slug": "astra",
+      "provider": "codex",
+      "display_name": "Codex Astra",
       "board_model": "codex-astra",
       "context_window_tokens": 272000
     }

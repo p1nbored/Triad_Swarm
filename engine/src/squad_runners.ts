@@ -463,7 +463,8 @@ async function generateAssets(ctx: SliceCtx, assets: RasterAsset[]): Promise<Pip
   const viaGemini = async (rel: string, brief: string): Promise<boolean> => {
     const dest = join(worktree.path, rel);
     owners.add("gemini-liaison");
-    mission.ensureMember("gemini-liaison", "liaison", { board_model: "gemini-4-carbon", provider: "gemini-5x" });
+    const hostModel = mission.brief.host_model || mission.members.get("gemini-liaison")?.model || "host-liaison";
+    mission.ensureMember("gemini-liaison", "liaison", { board_model: hostModel, provider: "antigravity" });
     const event = mission.mailbox.emit("NEED_IMAGE_GEN", {
       slice_id: slice.id,
       brief,

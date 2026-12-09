@@ -577,12 +577,12 @@ export function readNormalizedMembers(runDir: string): NormalizedMembers | null 
 }
 
 function normalizeMemberRecord(name: string, m: Record<string, unknown>): MemberInfo {
-  const model = typeof m.model === "string" ? m.model : "fable";
-  const defaultProvider = model.includes("astra") || model.includes("gpt") || model.includes("codex")
-    ? "codex-5x"
-    : model.includes("gemini") || model.includes("carbon") || model.includes("flash")
-      ? "gemini-5x"
-      : "claude-20x";
+  const model = typeof m.model === "string" ? m.model : "worker";
+  const defaultProvider = model.includes("codex") || model.includes("gpt") || model.includes("astra")
+    ? "codex"
+    : model.includes("gemini") || model.includes("antigravity") || model.includes("host")
+      ? "antigravity"
+      : "claude";
 
   return {
     name,
@@ -636,21 +636,21 @@ function normalizeProposals(raw: unknown): ProposalsSection | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
 
-  let gemini = normalizeProposalCard("Gemini 4 Carbon", "gemini-4-carbon", obj.gemini);
-  let claude = normalizeProposalCard("Claude Fable", "claude-fable", obj.claude ?? obj.fable);
-  let gpt = normalizeProposalCard("GPT-6.2 Astra", "codex-astra", obj.gpt ?? obj.astra ?? obj.codex);
+  let gemini = normalizeProposalCard("Proposal A", "host", obj.gemini);
+  let claude = normalizeProposalCard("Proposal B", "claude", obj.claude ?? obj.fable);
+  let gpt = normalizeProposalCard("Proposal C", "codex", obj.gpt ?? obj.astra ?? obj.codex);
 
   if (Array.isArray(raw)) {
     for (const entry of raw) {
       if (!entry || typeof entry !== "object") continue;
       const e = entry as Record<string, unknown>;
       const tag = String(e.author ?? e.model ?? e.source ?? "").toLowerCase();
-      if (tag.includes("gemini") || tag.includes("carbon")) {
-        gemini = normalizeProposalCard("Gemini 4 Carbon", "gemini-4-carbon", e);
+      if (tag.includes("gemini") || tag.includes("host") || tag.includes("antigravity")) {
+        gemini = normalizeProposalCard("Proposal A", "host", e);
       } else if (tag.includes("astra") || tag.includes("gpt") || tag.includes("codex")) {
-        gpt = normalizeProposalCard("GPT-6.2 Astra", "codex-astra", e);
+        gpt = normalizeProposalCard("Proposal C", "codex", e);
       } else {
-        claude = normalizeProposalCard("Claude Fable", "claude-fable", e);
+        claude = normalizeProposalCard("Proposal B", "claude", e);
       }
     }
   }
@@ -667,7 +667,7 @@ function normalizeProposals(raw: unknown): ProposalsSection | null {
       return String(item);
     };
     stress_test = {
-      reviewer: typeof st.reviewer === "string" ? st.reviewer : "GPT-6.2 Astra (-s read-only)",
+      reviewer: typeof st.reviewer === "string" ? st.reviewer : "read-only reviewer",
       critiques: Array.isArray(st.critiques)
         ? st.critiques.map(formatCritique)
         : Array.isArray(st.findings)
@@ -690,7 +690,7 @@ function normalizeProposals(raw: unknown): ProposalsSection | null {
     const baseWinner =
       typeof sy.base_winner === "string" ? sy.base_winner : "claude";
     synthesis = {
-      synthesizer: typeof sy.synthesizer === "string" ? sy.synthesizer : "Claude Fable Master",
+      synthesizer: typeof sy.synthesizer === "string" ? sy.synthesizer : "coordinator",
       base_winner: baseWinner,
       adopted_from_others: Array.isArray(sy.adopted_from_others)
         ? sy.adopted_from_others
@@ -1131,18 +1131,41 @@ export function buildBoardPollSnapshot(
 }
 
 export function bootstrapMissionRunFiles(params: {
+  pluginRoot: string;
   workspace: string;
   missionId: string;
   runDir: string;
   title: string;
   objective: string;
   tier: string;
+  hostModel?: string;
   contextPackPath?: string;
   acceptanceCriteria?: string[];
   conversationId?: string;
 }): { briefPath: string } {
-  const { workspace, missionId, runDir, title, objective, tier, contextPackPath, acceptanceCriteria, conversationId } =
-    params;
+  const {
+    pluginRoot,
+    workspace,
+    missionId,
+    runDir,
+    title,
+    objective,
+    tier,
+    hostModel,
+    contextPackPath,
+    acceptanceCriteria,
+    conversationId,
+  } = params;
+
+  const modelsCfg = safeReadJson<{
+    models?: Record<string, { board_model?: string; provider?: string; slug?: string }>;
+    routing?: { master?: string };
+  }>(resolve(pluginRoot, "models.json"));
+  const masterAlias = modelsCfg?.routing?.master || "master";
+  const masterSpec = modelsCfg?.models?.[masterAlias];
+  const masterBoardModel = masterSpec?.board_model || masterSpec?.slug || masterAlias;
+  const masterProvider = masterSpec?.provider || "claude";
+  const resolvedHostModel = hostModel?.trim() || process.env.ANTIGRAVITY_MODEL || "host";
 
   mkdirSync(resolve(runDir, "beads"), { recursive: true });
   mkdirSync(resolve(runDir, "events", "outbox"), { recursive: true });
@@ -1156,6 +1179,7 @@ export function bootstrapMissionRunFiles(params: {
     title,
     objective,
     tier,
+    host_model: resolvedHostModel,
     context_pack_path: contextPackPath ?? null,
     acceptance_criteria: acceptanceCriteria ?? [],
     conversation_id: conversationId ?? null,
@@ -1176,8 +1200,8 @@ export function bootstrapMissionRunFiles(params: {
       members: {
         "gemini-liaison": {
           role: "liaison",
-          model: "gemini-4-carbon",
-          provider: "gemini-5x",
+          model: resolvedHostModel,
+          provider: "antigravity",
           status: "waiting",
           activity: "Context pack delivered · watching event mailbox",
           steps: 1,
@@ -1186,8 +1210,8 @@ export function bootstrapMissionRunFiles(params: {
         },
         "fable-master": {
           role: "coordinator",
-          model: "claude-fable",
-          provider: "claude-20x",
+          model: masterBoardModel,
+          provider: masterProvider,
           status: "working",
           activity: "Booting stateless Ralph Loop supervisor",
           steps: 1,
@@ -1204,7 +1228,7 @@ export function bootstrapMissionRunFiles(params: {
       ts: now,
       agent: "gemini-liaison",
       role: "liaison",
-      model: "gemini-4-carbon",
+      model: resolvedHostModel,
       text: `@fable-master Dispatched **${title}** (\`Tier ${tier}\`).\n\n${objective}${
         contextPackPath ? `\n\nContext Pack: \`${contextPackPath}\`` : ""
       }`,

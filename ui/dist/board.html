@@ -128,13 +128,13 @@ container holding the app. Specify either width or maxWidth, and either height o
       <span class="phase-step-badge">Tier ${S(n.view?.tier||n.members_state?.tier||"M")}</span>
     </div>
     <div class="arena-grid">
-      ${kr("Proposal A · Gemini 4 Carbon","fam-gemini",r?.gemini)}
-      ${kr("Proposal B · Claude Fable","fam-claude",r?.claude)}
-      ${kr("Proposal C · GPT-6.2 Astra","fam-codex",r?.gpt)}
+      ${kr("Proposal A","fam-gemini",r?.gemini)}
+      ${kr("Proposal B","fam-claude",r?.claude)}
+      ${kr("Proposal C","fam-codex",r?.gpt)}
     </div>
     ${r?.stress_test?`<div class="card" style="margin-top:8px">
             <div class="sec-head">
-              <span class="card-lbl">Astra Anti-Overengineering Stress Test (-s read-only)</span>
+              <span class="card-lbl">Anti-Overengineering Stress Test${r.stress_test.reviewer?` · ${S(r.stress_test.reviewer)}`:""}</span>
               ${r.stress_test.recommended_base?`<span class="model-badge fam-codex">Recommended: ${S(r.stress_test.recommended_base)}</span>`:""}
             </div>
             <ul class="prop-list">
@@ -143,7 +143,7 @@ container holding the app. Specify either width or maxWidth, and either height o
           </div>`:""}
     ${r?.synthesis?`<div class="card" style="margin-top:8px">
             <div class="sec-head">
-              <span class="card-lbl">Fable Master Synthesis (master_plan.json)</span>
+              <span class="card-lbl">Master Plan Synthesis${r.synthesis.synthesizer?` · ${S(r.synthesis.synthesizer)}`:""}</span>
               <span class="winner-tag">Base: ${S(r.synthesis.base_winner)}</span>
             </div>
             <p style="margin:4px 0;font-size:var(--text-xs)">${S(r.synthesis.summary)}</p>
@@ -174,7 +174,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       ${o?.overrule_reason?`<div class="alert-banner info" style="margin-bottom:8px">
               <span class="alert-dot"></span>
               <div class="alert-body">
-                <div class="alert-title">Fable Master Pragmatic Veto (OVERRULE_AND_APPROVE)</div>
+                <div class="alert-title">Master Pragmatic Veto (OVERRULE_AND_APPROVE)</div>
                 <div class="alert-detail">${S(o.overrule_reason)}</div>
               </div>
             </div>`:""}
@@ -280,7 +280,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     <div class="feed" id="board-feed">${s}</div>
 
     <form class="steer-bar" id="board-steer-form">
-      <input id="board-steer-input" type="text" placeholder="Inject human steering note to @fable-master…" autocomplete="off" />
+      <input id="board-steer-input" type="text" placeholder="Post a steering note or @mention to the board…" autocomplete="off" />
       <button type="submit" class="pri-btn">Inject</button>
     </form>
 
@@ -355,7 +355,7 @@ container holding the app. Specify either width or maxWidth, and either height o
             </div>
             <div>${Od(a.text)}</div>
           </div>`:""}
-  </div>`}function tv(n){const e=n.toLowerCase();return e.includes("claude")?"Claude 20x · OAuth":e.includes("codex")||e.includes("gpt")?"Codex 5x · OAuth":e.includes("gemini")?"Gemini 5x · Host":n}function Ga(n){const e=zt(n.model||n.name),r=(n.status||"waiting").toLowerCase(),o=r==="working"||r==="running"||r==="active",t=o?"member-dot working":r==="paused"?"member-dot paused":r==="killed"?"member-dot killed":"member-dot",i=n.activity||(o?"Executing slice tasks…":r==="waiting"?"Standing by on board":r);return`<div class="member-row" data-member-filter="${S(n.name)}" title="Click to filter Board posts by @${S(n.name)}">
+  </div>`}function tv(n){return n.trim()}function Ga(n){const e=zt(n.model||n.name),r=(n.status||"waiting").toLowerCase(),o=r==="working"||r==="running"||r==="active",t=o?"member-dot working":r==="paused"?"member-dot paused":r==="killed"?"member-dot killed":"member-dot",i=n.activity||(o?"Executing slice tasks…":r==="waiting"?"Standing by on board":r);return`<div class="member-row" data-member-filter="${S(n.name)}" title="Click to filter Board posts by @${S(n.name)}">
     <div class="member-tile fam-${e}">
       ${Nd(e)}
       <span class="${t}"></span>
@@ -485,21 +485,16 @@ container holding the app. Specify either width or maxWidth, and either height o
   </div>`}const iv=1500,ov=3200,h={connected:!1,loading:!0,snap:null,selectedRunDir:"",tab:"overview",tabChosenByUser:!1,membersSearch:"",showAdvisoryNotes:!1,reelIndex:0,lightboxIdx:null,mediaCache:new Map,mediaInFlight:new Set,boardFilter:{query:"",filtersOpen:!1,fromAgent:"",toMention:"",channel:"",follow:!0,hiddenAgents:new Set,expandedSeqs:new Set,showJumpLatest:!1},graph:{live:!0,cursor:0,playing:!1,speed:1,hideInactive:!1,expandAll:!1},toastText:"",toastTimer:null},fe=new ra({name:"Triad Swarm",version:"2.0.0"},{});let wr=null,Xt=null,xr=!1;function Dr(n){if(n==="dark"||n==="light"){document.documentElement.dataset.theme=n;return}const e=document.createElement("span");e.style.cssText="position:absolute;visibility:hidden;color:var(--color-background-primary, var(--background, #f7f7f8))",document.documentElement.appendChild(e);const r=getComputedStyle(e).color;e.remove();const o=(r.match(/[\d.]+/g)||[]).map(Number);if(o.length>=3){const t=r.startsWith("color(")?1:255,[i,a,s]=o.slice(0,3).map(l=>l/t),c=.2126*i+.7152*a+.0722*s;document.documentElement.dataset.theme=c<.5?"dark":"light"}}function ye(n){h.toastText=n,h.toastTimer&&window.clearTimeout(h.toastTimer),Mr(),h.toastTimer=window.setTimeout(()=>{h.toastText="",Mr()},3200)}function Mr(){let n=document.getElementById("triad-toast");if(!h.toastText){n&&n.classList.add("hidden");return}n||(n=document.createElement("div"),n.id="triad-toast",n.className="toast",document.body.appendChild(n)),n.textContent=h.toastText,n.classList.remove("hidden")}function Pd(n){if(n.not_modified&&h.snap){h.snap.mission_status=n.mission_status,h.snap.lock_active=n.lock_active,h.snap.available_runs=n.available_runs;return}if(n.is_delta&&h.snap&&h.snap.run_dir===n.run_dir){const e=new Map;for(const o of h.snap.messages)e.set(o.seq,o);for(const o of n.messages)e.set(o.seq,o);const r=Array.from(e.values()).sort((o,t)=>o.seq-t.seq);h.snap={...n,is_delta:!1,messages:r}}else h.snap=n;n.run_dir&&(h.selectedRunDir=n.run_dir),n.initial_tab&&!h.tabChosenByUser&&(h.tab=n.initial_tab),h.graph.live&&h.snap&&(h.graph.cursor=h.snap.messages.length)}async function _r(n=!1){if(!(!h.connected||xr)){xr=!0;try{const e=h.snap,r=!!(e&&(!h.selectedRunDir||e.run_dir===h.selectedRunDir)),o=!n&&r&&e&&e.messages.length>0?e.messages[e.messages.length-1].seq:void 0,t=!n&&r&&e?e.etag:void 0,a=(await fe.callServerTool({name:"app_poll_board",arguments:{...h.selectedRunDir?{run_dir:h.selectedRunDir}:{},...t?{etag:t}:{},...typeof o=="number"?{since_seq:o}:{tail:220}}})).structuredContent;if(a){const s=!a.not_modified;Pd(a),h.loading=!1,s&&(K(),h.tab==="board"&&h.boardFilter.follow&&window.scrollTo({top:document.body.scrollHeight,behavior:"smooth"}))}}catch{}finally{xr=!1,av()}}}function av(){wr&&window.clearTimeout(wr);const n=h.snap?.has_run?iv:ov;wr=window.setTimeout(()=>{_r(!1)},n)}async function sv(){const n=h.snap?.view?.screenshots??[];if(n.length===0)return;const e=Math.max(0,Math.min(h.reelIndex,n.length-1)),r=n[e];if(!(!r||r.data_url||!r.path)&&!(h.mediaCache.has(r.path)||h.mediaInFlight.has(r.path))){h.mediaInFlight.add(r.path);try{const t=(await fe.callServerTool({name:"app_load_media",arguments:{...h.snap?.run_dir?{run_dir:h.snap.run_dir}:{},...h.snap?.workspace?{workspace:h.snap.workspace}:{},path:r.path}})).structuredContent;t?.data_url&&(h.mediaCache.set(r.path,t.data_url),K())}catch{}finally{h.mediaInFlight.delete(r.path)}}}async function cv(n){const e=Yg(h.snap?.workspace??null,n);try{(await fe.request.bind(fe)({method:"com.google.antigravity/toggle-aux-pane",params:{tabType:"fileView",uri:e}},um({isError:lm().optional()}).passthrough()))?.isError&&ye(`Could not open file view on this surface: ${n}`)}catch{ye(`File preview is only available inside a workspace conversation pane (${n}).`)}}async function ht(n,e={}){try{const o=(await fe.callServerTool({name:"app_control_mission",arguments:{...h.snap?.run_dir?{run_dir:h.snap.run_dir}:{},...h.snap?.workspace?{workspace:h.snap.workspace}:{},action:n,...e}})).structuredContent;ye(o?.message||`Mission action "${n}" applied.`),await _r(!0)}catch(r){ye(`Action failed: ${r instanceof Error?r.message:String(r)}`)}}function lv(n){h.tab="board",h.tabChosenByUser=!0,h.boardFilter.expandedSeqs.add(n),K(),requestAnimationFrame(()=>{const e=document.getElementById(`msg-seq-${n}`);e?(e.scrollIntoView({behavior:"smooth",block:"center"}),e.classList.remove("target"),e.offsetWidth,e.classList.add("target")):ye(`Post #${n} is outside the current loaded window.`)})}function Pe(){if(Xt&&(window.clearInterval(Xt),Xt=null),!h.graph.playing)return;const n=Math.max(140,Math.round(900/h.graph.speed));Xt=window.setInterval(()=>{const e=h.snap?.messages.length??0;if(e!==0){if(h.graph.cursor>=e){h.graph.playing=!1,h.graph.live=!0,Pe(),K();return}h.graph.cursor+=1,K()}},n)}function uv(){const n=document.getElementById("triad-graph-svg");if(!n)return;const e=n.cloneNode(!0),o=new XMLSerializer().serializeToString(e),t=new Blob([o],{type:"image/svg+xml;charset=utf-8"}),i=URL.createObjectURL(t),a=document.createElement("a");a.href=i,a.download=`triad-swarm-${h.snap?.mission_id||"graph"}.svg`,document.body.appendChild(a),a.click(),a.remove(),window.setTimeout(()=>URL.revokeObjectURL(i),2e3),ye("Exported @mention topology SVG.")}function dv(n){const e=h.connected?fe.getHostCapabilities():void 0,r=!!(e&&"message"in e&&e.message);return`<div class="empty-wrap">
     <div class="empty-card">
       ${oe.triadHero}
-      <h2 class="empty-title">No active Triad Swarm in this workspace</h2>
+      <h2 class="empty-title">No swarm in this workspace</h2>
       <p class="empty-body">
-        Start a heterogeneous swarm with <code>/triad</code> in chat. Gemini 4 Carbon maps the repository into a ≤2KB Context Pack, Claude Fable orchestrates Wave 0 &amp; parallel Git worktrees, and Codex Astra runs blind convergence review.
+        Start a swarm with <code>/triad</code> in chat to coordinate parallel worktrees and blind review from your configured models.
       </p>
-      <div class="empty-triad-pills">
-        <span class="model-badge fam-gemini">Gemini 4 Carbon · 1M</span>
-        <span class="model-badge fam-claude">Claude Fable / Opus · 20x</span>
-        <span class="model-badge fam-codex">GPT-6.2 Astra · 5x</span>
-      </div>
       ${r?`<div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;justify-content:center">
-              <button type="button" class="pri-btn" id="empty-run-doctor">Run /triad Readiness Doctor</button>
+              <button type="button" class="pri-btn" id="empty-run-doctor">Check Runtime Readiness</button>
             </div>`:""}
       <div class="empty-hint">
         <span class="live-dot" style="background:var(--sw-fg-faint)"></span>
-        <span>${n?.engine_installed?"triad-engine binary detected · watching .triad/runs/":"Standing by for mission bus (.triad/runs/)"}</span>
+        <span>${n?.engine_installed?"Watching for a swarm":"Standing by for mission bus (.triad/runs/)"}</span>
       </div>
     </div>
   </div>`}function K(){const n=document.getElementById("app");if(!n)return;const e=document.activeElement,r=e?.id||"",o=e&&"value"in e?e.value:"",t=e?.selectionStart??null;if(h.loading&&!h.snap)return;const i=h.snap;if(!i||!i.has_run){n.innerHTML=dv(i),Ka();return}h.tab==="overview"&&sv();const a=h.connected?fe.getHostCapabilities():void 0,s=!!(a&&"message"in a&&a.message),c=!!(a&&"updateModelContext"in a&&a.updateModelContext),l=i.members_state?.title||i.view?.headline||i.mission_id||"Triad Swarm",u=(i.view?.tier||i.members_state?.tier||"M").toUpperCase(),d=i.mission_status||"running",k=d==="running"?"Live":d==="paused"?"Paused":d==="escalated"?"Escalated":d==="completed"?"Completed":d,_=(i.view?.attention.length??0)+i.pending_events.length,m=i.members_state?.members.length??0,y=(i.view?.reviews?.locked_r1_issues.length??0)+(i.view?.reviews?.findings.filter(v=>v.severity.startsWith("P0")||v.severity.startsWith("P1")).length??0);let I="";h.tab==="overview"?I=rv(i,{reelIndex:h.reelIndex,mediaCache:h.mediaCache,canSendMessage:s}):h.tab==="board"?I=Xg(i,h.boardFilter):h.tab==="members"?I=nv(i,h.membersSearch):h.tab==="graph"?I=ev(i,h.graph):h.tab==="arena"&&(I=Qg(i,{showAdvisoryNotes:h.showAdvisoryNotes,canAttachContext:c}));let x="";if(h.lightboxIdx!==null&&i.view?.screenshots[h.lightboxIdx]){const v=i.view.screenshots[h.lightboxIdx],T=v.data_url||(v.path?h.mediaCache.get(v.path):"")||"";T&&(x=`<div class="lightbox" id="triad-lightbox">

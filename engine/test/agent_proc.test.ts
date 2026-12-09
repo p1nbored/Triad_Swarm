@@ -36,7 +36,7 @@ test("claude command line: subscription-safe flags, never --bare", () => {
 
 test("codex command line: sandbox by access level, prompt on stdin, never the sandbox bypass", () => {
   const readonly = buildCodexArgs(base, call({ schema: { type: "object" } }), { lastMessage: "/tmp/last.txt", schema: "/tmp/schema.json" });
-  assert.deepEqual(readonly, ["exec", "-m", "gpt-6.2-astra", "-s", "read-only", "--json", "--ephemeral", "-C", "/repo/wt", "-o", "/tmp/last.txt", "--output-schema", "/tmp/schema.json", "-"]);
+  assert.deepEqual(readonly, ["exec", "-m", "astra", "-s", "read-only", "--json", "--ephemeral", "-C", "/repo/wt", "-o", "/tmp/last.txt", "--output-schema", "/tmp/schema.json", "-"]);
   const worker = buildCodexArgs(base, call({ access: "write", skipGitCheck: true }), { lastMessage: "/tmp/last.txt" });
   assert.deepEqual(worker.slice(3, 5), ["-s", "workspace-write"]);
   assert.ok(worker.includes("--skip-git-repo-check"));
@@ -181,7 +181,7 @@ test("runner: a 429 holds the provider, then the same call is retried and succee
   const outcome = await runner.run(call({ agent: "be-astra", model: "astra", cwd: dir, access: "write", prompt: "[triad role=worker]" }));
   assert.equal(outcome.ok, true);
   assert.equal(outcome.text, "second try worked");
-  assert.deepEqual(events, ["start:be-astra:0", "pause:codex-5x:be-astra", "resume:codex-5x", "start:be-astra:1", "finish:be-astra:true"]);
+  assert.deepEqual(events, ["start:be-astra:0", "pause:codex:be-astra", "resume:codex", "start:be-astra:1", "finish:be-astra:true"]);
   assert.equal(runner.invocations, 2);
 });
 

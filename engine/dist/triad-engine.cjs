@@ -465,9 +465,9 @@ var ThrottledEmitter = class {
   }
 };
 function inferProvider(model) {
-  if (/astra|gpt|codex/i.test(model)) return "codex-5x";
-  if (/gemini|carbon|flash/i.test(model)) return "gemini-5x";
-  return "claude-20x";
+  if (/astra|gpt|codex/i.test(model)) return "codex";
+  if (/gemini|antigravity|host|flash/i.test(model)) return "antigravity";
+  return "claude";
 }
 var MembersEmitter = class extends ThrottledEmitter {
   file;
@@ -3166,7 +3166,7 @@ async function browserQa(mission, dag, cwd) {
         return { verdict: null, screenshots: [] };
       }
     }
-    mission.ensureMember("gemini-vision", "browser-qa", { board_model: "gemini-flash", provider: "gemini-5x" });
+    mission.ensureMember("gemini-vision", "browser-qa", { board_model: "browser-subagent", provider: "antigravity" });
     mission.members.upsert("gemini-vision", { status: "working", activity: `Live QA on ${plan.url}` });
     const event = mission.mailbox.emit("NEED_BROWSER_QA", {
       url: plan.url,
@@ -3204,7 +3204,7 @@ async function browserQa(mission, dag, cwd) {
         seq: post.seq
       });
     });
-    return { verdict: coerceExternalVerdict(reply, "gemini-vision", "gemini-flash", "browser-qa"), screenshots: shots };
+    return { verdict: coerceExternalVerdict(reply, "gemini-vision", "browser-subagent", "browser-qa"), screenshots: shots };
   } finally {
     if (server?.pid) {
       try {
@@ -3216,7 +3216,8 @@ async function browserQa(mission, dag, cwd) {
   }
 }
 async function securityAudit(mission, bundle, sensitive) {
-  mission.ensureMember("gemini-redteam", "security-auditor", { board_model: "gemini-4-carbon", provider: "gemini-5x" });
+  const hostModel = mission.brief.host_model || mission.members.get("gemini-liaison")?.model || "host-auditor";
+  mission.ensureMember("gemini-redteam", "security-auditor", { board_model: hostModel, provider: "antigravity" });
   mission.members.upsert("gemini-redteam", { status: "working", activity: `Red-team audit of ${sensitive.length} sensitive file(s)` });
   const event = mission.mailbox.emit("NEED_SECURITY_AUDIT", {
     bundle_path: bundle.file,
@@ -3224,7 +3225,7 @@ async function securityAudit(mission, bundle, sensitive) {
     changed_files: bundle.changedFiles,
     objective: mission.brief.objective,
     severity_rule: "Report P0_CRITICAL / P1_BLOCKING only with a concrete repro_scenario; everything else is P2_ADVISORY or P3_NIT.",
-    response_shape: { reviewer: "gemini-carbon-redteam", model: "gemini-4-carbon", verdict: "APPROVED_WITH_NOTES | CHANGES_REQUESTED", findings: [] }
+    response_shape: { reviewer: "host-redteam", model: hostModel, verdict: "APPROVED_WITH_NOTES | CHANGES_REQUESTED", findings: [] }
   });
   mission.post("fable-master", `@gemini-liaison Security red-team audit requested for sensitive paths (event \`${event.event_id}\`).`);
   const reply = await mission.mailbox.awaitResponse(event.event_id, {
@@ -3236,7 +3237,7 @@ async function securityAudit(mission, bundle, sensitive) {
     mission.view.raise({ id: "security-audit-timeout", kind: "warning", title: "Security audit did not reply in time", detail: "Blind review continues with the model reviewers only." });
     return null;
   }
-  return coerceExternalVerdict(reply, "gemini-redteam", "gemini-4-carbon", "security-auditor");
+  return coerceExternalVerdict(reply, "gemini-redteam", hostModel, "security-auditor");
 }
 async function runBlindReview(mission, dag, opts) {
   const { cfg } = mission;
@@ -3797,7 +3798,8 @@ Do not substitute an SVG, a gradient or a placeholder. If you cannot generate im
   const viaGemini = async (rel, brief) => {
     const dest = (0, import_node_path14.join)(worktree.path, rel);
     owners.add("gemini-liaison");
-    mission.ensureMember("gemini-liaison", "liaison", { board_model: "gemini-4-carbon", provider: "gemini-5x" });
+    const hostModel = mission.brief.host_model || mission.members.get("gemini-liaison")?.model || "host-liaison";
+    mission.ensureMember("gemini-liaison", "liaison", { board_model: hostModel, provider: "antigravity" });
     const event = mission.mailbox.emit("NEED_IMAGE_GEN", {
       slice_id: slice.id,
       brief,
@@ -4330,11 +4332,17 @@ ${brief.objective}`, cfg.models.tiers.trivial_keywords).length > 0;
   return { dag: cfg.schemas.assert("dag_plan", dag), model };
 }
 var SOURCES = ["gemini", "claude", "gpt"];
-var AUTHORS = {
-  gemini: { author: "Gemini 4 Carbon", model: "gemini-4-carbon", member: "gemini-liaison" },
-  claude: { author: "Claude Fable", model: "claude-fable", member: "rfc-fable" },
-  gpt: { author: "GPT-6.2 Astra", model: "codex-astra", member: "rfc-astra" }
-};
+function resolveAuthors(mission) {
+  const { cfg } = mission;
+  const claudeSpec = modelSpec(cfg, cfg.models.routing.rfc.claude);
+  const gptSpec = modelSpec(cfg, cfg.models.routing.rfc.gpt);
+  const hostModel = mission.brief.host_model || mission.members.get("gemini-liaison")?.model || "host-liaison";
+  return {
+    gemini: { author: hostModel, model: hostModel, member: "gemini-liaison" },
+    claude: { author: claudeSpec.display_name, model: claudeSpec.board_model, member: "rfc-fable" },
+    gpt: { author: gptSpec.display_name, model: gptSpec.board_model, member: "rfc-astra" }
+  };
+}
 var PROPOSAL_RULES = `You are one of three architects answering the same brief independently. You cannot see the other proposals; do not ask for them.
 
 Design the smallest architecture that fully meets the brief:
@@ -4378,10 +4386,10 @@ function coerceProposal(raw) {
   if (typeof r.test_strategy === "string") proposal.test_strategy = r.test_strategy;
   return proposal;
 }
-function card(source, proposal) {
+function card(meta, proposal) {
   return {
-    author: AUTHORS[source].author,
-    model: AUTHORS[source].model,
+    author: meta.author,
+    model: meta.model,
     summary: proposal.summary,
     architecture: proposal.architecture,
     key_decisions: proposal.key_decisions,
@@ -4430,8 +4438,9 @@ function patchView(mission, patch) {
 async function runRfcArena(mission, scoutDir) {
   const { cfg } = mission;
   const routing = cfg.models.routing;
+  const authors = resolveAuthors(mission);
   mission.setPhase(1, "Tri-Model Parallel RFC Arena");
-  mission.ensureMember("gemini-liaison", "liaison", { board_model: "gemini-4-carbon", provider: "gemini-5x" });
+  mission.ensureMember("gemini-liaison", "liaison", { board_model: authors.gemini.model, provider: "antigravity" });
   mission.ensureMember("rfc-fable", "architect", routing.rfc.claude);
   mission.ensureMember("rfc-astra", "architect", routing.rfc.gpt);
   const dispatch2 = mission.post(
@@ -4440,17 +4449,17 @@ async function runRfcArena(mission, scoutDir) {
   );
   const proposals = {};
   const accept = (source, proposal) => {
-    const stamped = { ...proposal, author: AUTHORS[source].author, model: AUTHORS[source].model };
+    const stamped = { ...proposal, author: authors[source].author, model: authors[source].model };
     proposals[source] = cfg.schemas.assert("proposal", stamped);
     mission.writeArtifact(`proposal_${source}.json`, stamped);
-    patchView(mission, { [source]: card(source, stamped) });
-    mission.post(AUTHORS[source].member, `Proposal submitted (#${dispatch2.seq}): ${truncate(stamped.summary, 500)}`, { refs: [dispatch2.seq] });
+    patchView(mission, { [source]: card(authors[source], stamped) });
+    mission.post(authors[source].member, `Proposal submitted (#${dispatch2.seq}): ${truncate(stamped.summary, 500)}`, { refs: [dispatch2.seq] });
   };
   for (const source of SOURCES) {
     const saved = mission.readArtifact(`proposal_${source}.json`);
     if (saved && cfg.schemas.issues("proposal", saved).length === 0) {
       proposals[source] = saved;
-      patchView(mission, { [source]: card(source, saved) });
+      patchView(mission, { [source]: card(authors[source], saved) });
     }
   }
   const authorSections = () => [
@@ -4492,7 +4501,7 @@ async function runRfcArena(mission, scoutDir) {
     if (proposals[source]) return;
     try {
       const proposal = await mission.ask({
-        agent: AUTHORS[source].member,
+        agent: authors[source].member,
         role: "proposal",
         model,
         cwd: scoutDir,
@@ -4508,9 +4517,9 @@ async function runRfcArena(mission, scoutDir) {
       mission.view.raise({
         id: `rfc-${source}-missing`,
         kind: "warning",
-        title: `${AUTHORS[source].author} did not produce a proposal`,
+        title: `${authors[source].author} did not produce a proposal`,
         detail: truncate(err.message, 300),
-        agent: AUTHORS[source].member
+        agent: authors[source].member
       });
     }
   };
@@ -4551,7 +4560,8 @@ async function runRfcArena(mission, scoutDir) {
           critiques: Array.isArray(raw.critiques) ? raw.critiques.map((c) => c && typeof c === "object" ? { ...c, target: toSource(c.target) } : c) : raw.critiques
         })
       });
-      stress.reviewer = "GPT-6.2 Astra (-s read-only)";
+      const stressDisplay = `${modelSpec(cfg, routing.stress_test).display_name} (-s read-only)`;
+      stress.reviewer = stressDisplay;
       mission.writeArtifact("stress_test.json", stress);
     } catch (err) {
       if (err instanceof MissionAborted) throw err;
@@ -4560,9 +4570,10 @@ async function runRfcArena(mission, scoutDir) {
     }
   }
   if (stress) {
+    const stressDisplay = `${modelSpec(cfg, routing.stress_test).display_name} (-s read-only)`;
     patchView(mission, {
       stress_test: {
-        reviewer: stress.reviewer ?? "GPT-6.2 Astra (-s read-only)",
+        reviewer: stress.reviewer ?? stressDisplay,
         critiques: stress.critiques.map((c) => `[${c.target}] ${c.issue}`),
         pruned_complexity: stress.pruned_complexity,
         recommended_base: stress.recommended_base
@@ -4633,7 +4644,7 @@ async function runRfcArena(mission, scoutDir) {
   });
   mission.post(
     "fable-master",
-    `Synthesis complete. Base Winner: **${AUTHORS[plan.base_winner].author}**. ${truncate(plan.summary, 400)}` + (plan.adopted_from_others.length ? ` Adopted ${plan.adopted_from_others.length} idea(s) from the other proposals.` : ""),
+    `Synthesis complete. Base Winner: **${authors[plan.base_winner].author}**. ${truncate(plan.summary, 400)}` + (plan.adopted_from_others.length ? ` Adopted ${plan.adopted_from_others.length} idea(s) from the other proposals.` : ""),
     { refs: [dispatch2.seq] }
   );
   return plan;

@@ -498,7 +498,7 @@ async function browserQa(mission: Mission, dag: DagPlan, cwd: string): Promise<{
         return { verdict: null, screenshots: [] };
       }
     }
-    mission.ensureMember("gemini-vision", "browser-qa", { board_model: "gemini-flash", provider: "gemini-5x" });
+    mission.ensureMember("gemini-vision", "browser-qa", { board_model: "browser-subagent", provider: "antigravity" });
     mission.members.upsert("gemini-vision", { status: "working", activity: `Live QA on ${plan.url}` });
     const event = mission.mailbox.emit("NEED_BROWSER_QA", {
       url: plan.url,
@@ -536,7 +536,7 @@ async function browserQa(mission: Mission, dag: DagPlan, cwd: string): Promise<{
         seq: post.seq,
       });
     });
-    return { verdict: coerceExternalVerdict(reply, "gemini-vision", "gemini-flash", "browser-qa"), screenshots: shots };
+    return { verdict: coerceExternalVerdict(reply, "gemini-vision", "browser-subagent", "browser-qa"), screenshots: shots };
   } finally {
     if (server?.pid) {
       try {
@@ -549,7 +549,8 @@ async function browserQa(mission: Mission, dag: DagPlan, cwd: string): Promise<{
 }
 
 async function securityAudit(mission: Mission, bundle: ReviewBundle, sensitive: string[]): Promise<BlindVerdict | null> {
-  mission.ensureMember("gemini-redteam", "security-auditor", { board_model: "gemini-4-carbon", provider: "gemini-5x" });
+  const hostModel = mission.brief.host_model || mission.members.get("gemini-liaison")?.model || "host-auditor";
+  mission.ensureMember("gemini-redteam", "security-auditor", { board_model: hostModel, provider: "antigravity" });
   mission.members.upsert("gemini-redteam", { status: "working", activity: `Red-team audit of ${sensitive.length} sensitive file(s)` });
   const event = mission.mailbox.emit("NEED_SECURITY_AUDIT", {
     bundle_path: bundle.file,
@@ -557,7 +558,7 @@ async function securityAudit(mission: Mission, bundle: ReviewBundle, sensitive: 
     changed_files: bundle.changedFiles,
     objective: mission.brief.objective,
     severity_rule: "Report P0_CRITICAL / P1_BLOCKING only with a concrete repro_scenario; everything else is P2_ADVISORY or P3_NIT.",
-    response_shape: { reviewer: "gemini-carbon-redteam", model: "gemini-4-carbon", verdict: "APPROVED_WITH_NOTES | CHANGES_REQUESTED", findings: [] },
+    response_shape: { reviewer: "host-redteam", model: hostModel, verdict: "APPROVED_WITH_NOTES | CHANGES_REQUESTED", findings: [] },
   });
   mission.post("fable-master", `@gemini-liaison Security red-team audit requested for sensitive paths (event \`${event.event_id}\`).`);
   const reply = await mission.mailbox.awaitResponse(event.event_id, {
@@ -569,7 +570,7 @@ async function securityAudit(mission: Mission, bundle: ReviewBundle, sensitive: 
     mission.view.raise({ id: "security-audit-timeout", kind: "warning", title: "Security audit did not reply in time", detail: "Blind review continues with the model reviewers only." });
     return null;
   }
-  return coerceExternalVerdict(reply, "gemini-redteam", "gemini-4-carbon", "security-auditor");
+  return coerceExternalVerdict(reply, "gemini-redteam", hostModel, "security-auditor");
 }
 
 /**

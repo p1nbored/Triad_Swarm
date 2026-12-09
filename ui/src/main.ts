@@ -344,25 +344,20 @@ function renderEmptyState(snap: BoardPollSnapshot | null): string {
   return `<div class="empty-wrap">
     <div class="empty-card">
       ${ICONS.triadHero}
-      <h2 class="empty-title">No active Triad Swarm in this workspace</h2>
+      <h2 class="empty-title">No swarm in this workspace</h2>
       <p class="empty-body">
-        Start a heterogeneous swarm with <code>/triad</code> in chat. Gemini 4 Carbon maps the repository into a ≤2KB Context Pack, Claude Fable orchestrates Wave 0 &amp; parallel Git worktrees, and Codex Astra runs blind convergence review.
+        Start a swarm with <code>/triad</code> in chat to coordinate parallel worktrees and blind review from your configured models.
       </p>
-      <div class="empty-triad-pills">
-        <span class="model-badge fam-gemini">Gemini 4 Carbon · 1M</span>
-        <span class="model-badge fam-claude">Claude Fable / Opus · 20x</span>
-        <span class="model-badge fam-codex">GPT-6.2 Astra · 5x</span>
-      </div>
       ${
         canMsg
           ? `<div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;justify-content:center">
-              <button type="button" class="pri-btn" id="empty-run-doctor">Run /triad Readiness Doctor</button>
+              <button type="button" class="pri-btn" id="empty-run-doctor">Check Runtime Readiness</button>
             </div>`
           : ""
       }
       <div class="empty-hint">
         <span class="live-dot" style="background:var(--sw-fg-faint)"></span>
-        <span>${snap?.engine_installed ? "triad-engine binary detected · watching .triad/runs/" : "Standing by for mission bus (.triad/runs/)"}</span>
+        <span>${snap?.engine_installed ? "Watching for a swarm" : "Standing by for mission bus (.triad/runs/)"}</span>
       </div>
     </div>
   </div>`;

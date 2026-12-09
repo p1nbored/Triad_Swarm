@@ -14964,8 +14964,8 @@ function readNormalizedMembers(runDir) {
   };
 }
 function normalizeMemberRecord(name, m) {
-  const model = typeof m.model === "string" ? m.model : "fable";
-  const defaultProvider = model.includes("astra") || model.includes("gpt") || model.includes("codex") ? "codex-5x" : model.includes("gemini") || model.includes("carbon") || model.includes("flash") ? "gemini-5x" : "claude-20x";
+  const model = typeof m.model === "string" ? m.model : "worker";
+  const defaultProvider = model.includes("codex") || model.includes("gpt") || model.includes("astra") ? "codex" : model.includes("gemini") || model.includes("antigravity") || model.includes("host") ? "antigravity" : "claude";
   return {
     name,
     role: typeof m.role === "string" ? m.role : "worker",
@@ -14996,20 +14996,20 @@ function normalizeProposalCard(fallbackAuthor, fallbackModel, raw) {
 function normalizeProposals(raw) {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw;
-  let gemini = normalizeProposalCard("Gemini 4 Carbon", "gemini-4-carbon", obj.gemini);
-  let claude = normalizeProposalCard("Claude Fable", "claude-fable", obj.claude ?? obj.fable);
-  let gpt = normalizeProposalCard("GPT-6.2 Astra", "codex-astra", obj.gpt ?? obj.astra ?? obj.codex);
+  let gemini = normalizeProposalCard("Proposal A", "host", obj.gemini);
+  let claude = normalizeProposalCard("Proposal B", "claude", obj.claude ?? obj.fable);
+  let gpt = normalizeProposalCard("Proposal C", "codex", obj.gpt ?? obj.astra ?? obj.codex);
   if (Array.isArray(raw)) {
     for (const entry of raw) {
       if (!entry || typeof entry !== "object") continue;
       const e = entry;
       const tag = String(e.author ?? e.model ?? e.source ?? "").toLowerCase();
-      if (tag.includes("gemini") || tag.includes("carbon")) {
-        gemini = normalizeProposalCard("Gemini 4 Carbon", "gemini-4-carbon", e);
+      if (tag.includes("gemini") || tag.includes("host") || tag.includes("antigravity")) {
+        gemini = normalizeProposalCard("Proposal A", "host", e);
       } else if (tag.includes("astra") || tag.includes("gpt") || tag.includes("codex")) {
-        gpt = normalizeProposalCard("GPT-6.2 Astra", "codex-astra", e);
+        gpt = normalizeProposalCard("Proposal C", "codex", e);
       } else {
-        claude = normalizeProposalCard("Claude Fable", "claude-fable", e);
+        claude = normalizeProposalCard("Proposal B", "claude", e);
       }
     }
   }
@@ -15025,7 +15025,7 @@ function normalizeProposals(raw) {
       return String(item);
     };
     stress_test = {
-      reviewer: typeof st.reviewer === "string" ? st.reviewer : "GPT-6.2 Astra (-s read-only)",
+      reviewer: typeof st.reviewer === "string" ? st.reviewer : "read-only reviewer",
       critiques: Array.isArray(st.critiques) ? st.critiques.map(formatCritique) : Array.isArray(st.findings) ? st.findings.map(formatCritique) : typeof st.summary === "string" ? [st.summary] : [],
       pruned_complexity: Array.isArray(st.pruned_complexity) ? st.pruned_complexity.map(String) : void 0,
       recommended_base: typeof st.recommended_base === "string" ? st.recommended_base : void 0
@@ -15037,7 +15037,7 @@ function normalizeProposals(raw) {
     const sy = synRaw;
     const baseWinner = typeof sy.base_winner === "string" ? sy.base_winner : "claude";
     synthesis = {
-      synthesizer: typeof sy.synthesizer === "string" ? sy.synthesizer : "Claude Fable Master",
+      synthesizer: typeof sy.synthesizer === "string" ? sy.synthesizer : "coordinator",
       base_winner: baseWinner,
       adopted_from_others: Array.isArray(sy.adopted_from_others) ? sy.adopted_from_others.filter((x) => Boolean(x && typeof x === "object")).map((x) => ({
         source: String(x.source ?? "peer"),
@@ -15343,7 +15343,25 @@ function buildBoardPollSnapshot(paths2, options) {
   };
 }
 function bootstrapMissionRunFiles(params) {
-  const { workspace, missionId, runDir, title, objective, tier, contextPackPath, acceptanceCriteria, conversationId } = params;
+  const {
+    pluginRoot,
+    workspace,
+    missionId,
+    runDir,
+    title,
+    objective,
+    tier,
+    hostModel,
+    contextPackPath,
+    acceptanceCriteria,
+    conversationId
+  } = params;
+  const modelsCfg = safeReadJson((0, import_node_path2.resolve)(pluginRoot, "models.json"));
+  const masterAlias = modelsCfg?.routing?.master || "master";
+  const masterSpec = modelsCfg?.models?.[masterAlias];
+  const masterBoardModel = masterSpec?.board_model || masterSpec?.slug || masterAlias;
+  const masterProvider = masterSpec?.provider || "claude";
+  const resolvedHostModel = hostModel?.trim() || process.env.ANTIGRAVITY_MODEL || "host";
   (0, import_node_fs2.mkdirSync)((0, import_node_path2.resolve)(runDir, "beads"), { recursive: true });
   (0, import_node_fs2.mkdirSync)((0, import_node_path2.resolve)(runDir, "events", "outbox"), { recursive: true });
   (0, import_node_fs2.mkdirSync)((0, import_node_path2.resolve)(runDir, "events", "inbox"), { recursive: true });
@@ -15355,6 +15373,7 @@ function bootstrapMissionRunFiles(params) {
     title,
     objective,
     tier,
+    host_model: resolvedHostModel,
     context_pack_path: contextPackPath ?? null,
     acceptance_criteria: acceptanceCriteria ?? [],
     conversation_id: conversationId ?? null,
@@ -15369,8 +15388,8 @@ function bootstrapMissionRunFiles(params) {
       members: {
         "gemini-liaison": {
           role: "liaison",
-          model: "gemini-4-carbon",
-          provider: "gemini-5x",
+          model: resolvedHostModel,
+          provider: "antigravity",
           status: "waiting",
           activity: "Context pack delivered \xB7 watching event mailbox",
           steps: 1,
@@ -15379,8 +15398,8 @@ function bootstrapMissionRunFiles(params) {
         },
         "fable-master": {
           role: "coordinator",
-          model: "claude-fable",
-          provider: "claude-20x",
+          model: masterBoardModel,
+          provider: masterProvider,
           status: "working",
           activity: "Booting stateless Ralph Loop supervisor",
           steps: 1,
@@ -15396,7 +15415,7 @@ function bootstrapMissionRunFiles(params) {
       ts: now,
       agent: "gemini-liaison",
       role: "liaison",
-      model: "gemini-4-carbon",
+      model: resolvedHostModel,
       text: `@fable-master Dispatched **${title}** (\`Tier ${tier}\`).
 
 ${objective}${contextPackPath ? `
@@ -15704,6 +15723,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             conversation_id: {
               type: "string",
               description: "Owning Antigravity conversation ID for hook scoping."
+            },
+            host_model: {
+              type: "string",
+              description: "Optional name of the active host model acting as liaison."
             }
           },
           required: ["workspace", "title", "objective"]
@@ -15805,7 +15828,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       {
         name: "triad_doctor",
         title: "Check Triad Swarm Readiness",
-        description: "Verify Claude 20x and Codex 5x OAuth subscription readiness, API key isolation, Git version, and triad-engine availability.",
+        description: "Verify Claude and Codex OAuth subscription readiness, API key isolation, Git version, and triad-engine availability.",
         inputSchema: {
           type: "object",
           properties: {
@@ -16005,15 +16028,18 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const contextPackPath = typeof args.context_pack_path === "string" ? args.context_pack_path : void 0;
       const acceptanceCriteria = Array.isArray(args.acceptance_criteria) ? args.acceptance_criteria.map(String) : [];
       const conversationId = typeof args.conversation_id === "string" ? args.conversation_id : void 0;
+      const hostModel = typeof args.host_model === "string" ? args.host_model : void 0;
       const missionId = makeMissionId(title);
       const runDir = (0, import_node_path3.resolve)(workspace, ".triad", "runs", missionId);
       const { briefPath } = bootstrapMissionRunFiles({
+        pluginRoot: paths.pluginRoot,
         workspace,
         missionId,
         runDir,
         title,
         objective,
         tier,
+        hostModel,
         contextPackPath,
         acceptanceCriteria,
         conversationId

@@ -30,6 +30,7 @@ export interface MissionBrief {
   acceptance_criteria?: string[];
   constraints?: string[];
   conversation_id?: string | null;
+  host_model?: string;
   created_at?: string;
   base_ref?: string;
   gates?: Partial<GateCommands>;

@@ -181,6 +181,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               type: "string",
               description: "Owning Antigravity conversation ID for hook scoping.",
             },
+            host_model: {
+              type: "string",
+              description: "Optional name of the active host model acting as liaison.",
+            },
           },
           required: ["workspace", "title", "objective"],
         },
@@ -285,7 +289,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         name: "triad_doctor",
         title: "Check Triad Swarm Readiness",
         description:
-          "Verify Claude 20x and Codex 5x OAuth subscription readiness, API key isolation, Git version, and triad-engine availability.",
+          "Verify Claude and Codex OAuth subscription readiness, API key isolation, Git version, and triad-engine availability.",
         inputSchema: {
           type: "object",
           properties: {
@@ -526,17 +530,21 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         : [];
       const conversationId =
         typeof args.conversation_id === "string" ? args.conversation_id : undefined;
+      const hostModel =
+        typeof args.host_model === "string" ? args.host_model : undefined;
 
       const missionId = makeMissionId(title);
       const runDir = resolve(workspace, ".triad", "runs", missionId);
 
       const { briefPath } = bootstrapMissionRunFiles({
+        pluginRoot: paths.pluginRoot,
         workspace,
         missionId,
         runDir,
         title,
         objective,
         tier,
+        hostModel,
         contextPackPath,
         acceptanceCriteria,
         conversationId,

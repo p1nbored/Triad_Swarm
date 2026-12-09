@@ -3,11 +3,7 @@ import type { BoardPollSnapshot, MemberInfo } from "./types.js";
 import { esc, fmtTime } from "./utils.js";
 
 function formatProviderLabel(provider: string): string {
-  const p = provider.toLowerCase();
-  if (p.includes("claude")) return "Claude 20x · OAuth";
-  if (p.includes("codex") || p.includes("gpt")) return "Codex 5x · OAuth";
-  if (p.includes("gemini")) return "Gemini 5x · Host";
-  return provider;
+  return provider.trim();
 }
 
 function renderMemberRow(m: MemberInfo): string {

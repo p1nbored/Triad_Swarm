@@ -2,11 +2,11 @@
   "name": "triad-swarm",
   "displayName": "Triad Swarm",
   "version": "2.0.0",
-  "description": "Heterogeneous tri-model swarm harness orchestrating Gemini 4 Carbon, Claude Fable/Opus/Sonnet, and Codex Astra with Wave 0 contract freeze, 4-layer blind review convergence, and a live 5-tab Aux Pane.",
+  "description": "Heterogeneous multi-model swarm harness orchestrating Antigravity, Claude Code, and Codex with Wave 0 contract freeze, 4-layer blind review convergence, and a live 5-tab Aux Pane.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/triad Map this repository into a 2KB context pack and run a readiness check across Claude and Codex subscriptions",
     "/triad Design and implement a full-stack feature with tri-model RFC synthesis, Wave 0 contracts, and live browser QA",
-    "/triad Reproduce and fix a complex bug using Red-to-Green TDD and blind Astra + Fable review"
+    "/triad Reproduce and fix a complex bug using Red-to-Green TDD and blind cross-model review"
   ]
 }

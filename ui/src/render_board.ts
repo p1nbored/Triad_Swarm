@@ -152,7 +152,7 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
     <div class="feed" id="board-feed">${rowsHtml}</div>
 
     <form class="steer-bar" id="board-steer-form">
-      <input id="board-steer-input" type="text" placeholder="Inject human steering note to @fable-master…" autocomplete="off" />
+      <input id="board-steer-input" type="text" placeholder="Post a steering note or @mention to the board…" autocomplete="off" />
       <button type="submit" class="pri-btn">Inject</button>
     </form>
 

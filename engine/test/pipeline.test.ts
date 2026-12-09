@@ -574,10 +574,10 @@ test("Tier L: RFC arena, Wave 0, squads, blind review, delta fix, delta review, 
     assert.ok(by(role).every((c) => c.readonly && c.wants_schema), `${role} must be read-only with a schema`);
   }
   for (const role of ["wave0", "worker", "backend_core", "backend_integration", "delta_fix"]) assert.ok(by(role).every((c) => !c.readonly), `${role} must be able to write`);
-  assert.deepEqual(by("stress_test").map((c) => [c.runtime, c.model]), [["codex", "gpt-6.2-astra"]]);
+  assert.deepEqual(by("stress_test").map((c) => [c.runtime, c.model]), [["codex", "astra"]]);
   assert.deepEqual(by("proposal").map((c) => c.runtime).sort(), ["claude", "codex"]);
-  assert.deepEqual(by("review").map((c) => c.model).sort(), ["fable", "gpt-6.2-astra"]);
-  assert.deepEqual([by("worker")[0].model, by("backend_core")[0].model, by("backend_integration")[0].model], ["opus", "gpt-6.2-astra", "fable"]);
+  assert.deepEqual(by("review").map((c) => c.model).sort(), ["astra", "fable"]);
+  assert.deepEqual([by("worker")[0].model, by("backend_core")[0].model, by("backend_integration")[0].model], ["opus", "astra", "fable"]);
   // Workers run inside their own worktree, never in the user's checkout.
   for (const c of [...by("worker"), ...by("backend_core"), ...by("backend_integration"), ...by("wave0"), ...by("delta_fix")]) {
     assert.ok(c.cwd.startsWith(join(run.repo, ".triad", "worktrees") + "/"), `${c.role} ran in ${c.cwd}`);
@@ -659,7 +659,7 @@ test("Tier M: the Master's OVERRULE_AND_APPROVE veto is recorded with its reason
   const calls = assertCleanCalls(run);
   assert.deepEqual(calls.map((c) => c.role).sort(), ["dag_plan", "dag_plan", "judge", "review", "review", "worker"]);
   const text = board(run.runDir).map((m) => m.text).join("\n");
-  assert.match(text, /claude-20x\*\* hit a rate limit/);
+  assert.match(text, /claude\*\* hit a rate limit/);
   assert.match(text, /OVERRULE_AND_APPROVE/);
   assertBusShape(run);
   assertUntouchedCheckout(run);

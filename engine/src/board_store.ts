@@ -262,9 +262,9 @@ abstract class ThrottledEmitter {
 }
 
 function inferProvider(model: string): string {
-  if (/astra|gpt|codex/i.test(model)) return "codex-5x";
-  if (/gemini|carbon|flash/i.test(model)) return "gemini-5x";
-  return "claude-20x";
+  if (/astra|gpt|codex/i.test(model)) return "codex";
+  if (/gemini|antigravity|host|flash/i.test(model)) return "antigravity";
+  return "claude";
 }
 
 export class MembersEmitter extends ThrottledEmitter {

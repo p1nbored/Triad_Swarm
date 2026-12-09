@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PromptSection } from "./beads_state";
-import type { ModelsConfig } from "./config";
+import { modelSpec, type ModelsConfig } from "./config";
 import { MissionAborted } from "./control";
 import { truncate } from "./fsx";
 import { Mission, StepFailure, roleTag } from "./mission";
@@ -134,11 +134,18 @@ export function fastTrackDag(mission: Mission): { dag: DagPlan; model: ModelAlia
 // ---------------------------------------------------------------- RFC arena
 
 const SOURCES: ProposalSource[] = ["gemini", "claude", "gpt"];
-const AUTHORS: Record<ProposalSource, { author: string; model: string; member: string }> = {
-  gemini: { author: "Gemini 4 Carbon", model: "gemini-4-carbon", member: "gemini-liaison" },
-  claude: { author: "Claude Fable", model: "claude-fable", member: "rfc-fable" },
-  gpt: { author: "GPT-6.2 Astra", model: "codex-astra", member: "rfc-astra" },
-};
+
+function resolveAuthors(mission: Mission): Record<ProposalSource, { author: string; model: string; member: string }> {
+  const { cfg } = mission;
+  const claudeSpec = modelSpec(cfg, cfg.models.routing.rfc.claude);
+  const gptSpec = modelSpec(cfg, cfg.models.routing.rfc.gpt);
+  const hostModel = mission.brief.host_model || mission.members.get("gemini-liaison")?.model || "host-liaison";
+  return {
+    gemini: { author: hostModel, model: hostModel, member: "gemini-liaison" },
+    claude: { author: claudeSpec.display_name, model: claudeSpec.board_model, member: "rfc-fable" },
+    gpt: { author: gptSpec.display_name, model: gptSpec.board_model, member: "rfc-astra" },
+  };
+}
 
 const PROPOSAL_RULES = `You are one of three architects answering the same brief independently. You cannot see the other proposals; do not ask for them.
 
@@ -188,10 +195,10 @@ export function coerceProposal(raw: unknown): Proposal | null {
   return proposal;
 }
 
-function card(source: ProposalSource, proposal: Proposal): ProposalCard {
+function card(meta: { author: string; model: string }, proposal: Proposal): ProposalCard {
   return {
-    author: AUTHORS[source].author,
-    model: AUTHORS[source].model,
+    author: meta.author,
+    model: meta.model,
     summary: proposal.summary,
     architecture: proposal.architecture,
     key_decisions: proposal.key_decisions,
@@ -243,8 +250,9 @@ function patchView(mission: Mission, patch: Partial<ViewProposals>): void {
 export async function runRfcArena(mission: Mission, scoutDir: string): Promise<MasterPlan> {
   const { cfg } = mission;
   const routing = cfg.models.routing;
+  const authors = resolveAuthors(mission);
   mission.setPhase(1, "Tri-Model Parallel RFC Arena");
-  mission.ensureMember("gemini-liaison", "liaison", { board_model: "gemini-4-carbon", provider: "gemini-5x" });
+  mission.ensureMember("gemini-liaison", "liaison", { board_model: authors.gemini.model, provider: "antigravity" });
   mission.ensureMember("rfc-fable", "architect", routing.rfc.claude);
   mission.ensureMember("rfc-astra", "architect", routing.rfc.gpt);
 
@@ -255,11 +263,11 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
 
   const proposals: Partial<Record<ProposalSource, Proposal>> = {};
   const accept = (source: ProposalSource, proposal: Proposal): void => {
-    const stamped: Proposal = { ...proposal, author: AUTHORS[source].author, model: AUTHORS[source].model };
+    const stamped: Proposal = { ...proposal, author: authors[source].author, model: authors[source].model };
     proposals[source] = cfg.schemas.assert<Proposal>("proposal", stamped);
     mission.writeArtifact(`proposal_${source}.json`, stamped);
-    patchView(mission, { [source]: card(source, stamped) });
-    mission.post(AUTHORS[source].member, `Proposal submitted (#${dispatch.seq}): ${truncate(stamped.summary, 500)}`, { refs: [dispatch.seq] });
+    patchView(mission, { [source]: card(authors[source], stamped) });
+    mission.post(authors[source].member, `Proposal submitted (#${dispatch.seq}): ${truncate(stamped.summary, 500)}`, { refs: [dispatch.seq] });
   };
 
   // A resumed supervisor reuses proposals that already landed on disk.
@@ -267,7 +275,7 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
     const saved = mission.readArtifact<Proposal>(`proposal_${source}.json`);
     if (saved && cfg.schemas.issues("proposal", saved).length === 0) {
       proposals[source] = saved;
-      patchView(mission, { [source]: card(source, saved) });
+      patchView(mission, { [source]: card(authors[source], saved) });
     }
   }
 
@@ -314,7 +322,7 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
     if (proposals[source]) return;
     try {
       const proposal = await mission.ask<Proposal>({
-        agent: AUTHORS[source].member,
+        agent: authors[source].member,
         role: "proposal",
         model,
         cwd: scoutDir,
@@ -330,9 +338,9 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
       mission.view.raise({
         id: `rfc-${source}-missing`,
         kind: "warning",
-        title: `${AUTHORS[source].author} did not produce a proposal`,
+        title: `${authors[source].author} did not produce a proposal`,
         detail: truncate((err as Error).message, 300),
-        agent: AUTHORS[source].member,
+        agent: authors[source].member,
       });
     }
   };
@@ -379,7 +387,8 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
             : raw.critiques,
         }),
       });
-      stress.reviewer = "GPT-6.2 Astra (-s read-only)";
+      const stressDisplay = `${modelSpec(cfg, routing.stress_test).display_name} (-s read-only)`;
+      stress.reviewer = stressDisplay;
       mission.writeArtifact("stress_test.json", stress);
     } catch (err) {
       if (err instanceof MissionAborted) throw err;
@@ -389,9 +398,10 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
     }
   }
   if (stress) {
+    const stressDisplay = `${modelSpec(cfg, routing.stress_test).display_name} (-s read-only)`;
     patchView(mission, {
       stress_test: {
-        reviewer: stress.reviewer ?? "GPT-6.2 Astra (-s read-only)",
+        reviewer: stress.reviewer ?? stressDisplay,
         critiques: stress.critiques.map((c) => `[${c.target}] ${c.issue}`),
         pruned_complexity: stress.pruned_complexity,
         recommended_base: stress.recommended_base,
@@ -470,7 +480,7 @@ export async function runRfcArena(mission: Mission, scoutDir: string): Promise<M
   });
   mission.post(
     "fable-master",
-    `Synthesis complete. Base Winner: **${AUTHORS[plan.base_winner].author}**. ${truncate(plan.summary, 400)}` +
+    `Synthesis complete. Base Winner: **${authors[plan.base_winner].author}**. ${truncate(plan.summary, 400)}` +
       (plan.adopted_from_others.length ? ` Adopted ${plan.adopted_from_others.length} idea(s) from the other proposals.` : ""),
     { refs: [dispatch.seq] }
   );

@@ -98,15 +98,15 @@ export function renderArenaHtml(
       <span class="phase-step-badge">Tier ${esc(snap.view?.tier || snap.members_state?.tier || "M")}</span>
     </div>
     <div class="arena-grid">
-      ${renderProposalColumn("Proposal A · Gemini 4 Carbon", "fam-gemini", proposals?.gemini)}
-      ${renderProposalColumn("Proposal B · Claude Fable", "fam-claude", proposals?.claude)}
-      ${renderProposalColumn("Proposal C · GPT-6.2 Astra", "fam-codex", proposals?.gpt)}
+      ${renderProposalColumn("Proposal A", "fam-gemini", proposals?.gemini)}
+      ${renderProposalColumn("Proposal B", "fam-claude", proposals?.claude)}
+      ${renderProposalColumn("Proposal C", "fam-codex", proposals?.gpt)}
     </div>
     ${
       proposals?.stress_test
         ? `<div class="card" style="margin-top:8px">
             <div class="sec-head">
-              <span class="card-lbl">Astra Anti-Overengineering Stress Test (-s read-only)</span>
+              <span class="card-lbl">Anti-Overengineering Stress Test${proposals.stress_test.reviewer ? ` · ${esc(proposals.stress_test.reviewer)}` : ""}</span>
               ${
                 proposals.stress_test.recommended_base
                   ? `<span class="model-badge fam-codex">Recommended: ${esc(proposals.stress_test.recommended_base)}</span>`
@@ -123,7 +123,7 @@ export function renderArenaHtml(
       proposals?.synthesis
         ? `<div class="card" style="margin-top:8px">
             <div class="sec-head">
-              <span class="card-lbl">Fable Master Synthesis (master_plan.json)</span>
+              <span class="card-lbl">Master Plan Synthesis${proposals.synthesis.synthesizer ? ` · ${esc(proposals.synthesis.synthesizer)}` : ""}</span>
               <span class="winner-tag">Base: ${esc(proposals.synthesis.base_winner)}</span>
             </div>
             <p style="margin:4px 0;font-size:var(--text-xs)">${esc(proposals.synthesis.summary)}</p>
@@ -181,7 +181,7 @@ export function renderArenaHtml(
           ? `<div class="alert-banner info" style="margin-bottom:8px">
               <span class="alert-dot"></span>
               <div class="alert-body">
-                <div class="alert-title">Fable Master Pragmatic Veto (OVERRULE_AND_APPROVE)</div>
+                <div class="alert-title">Master Pragmatic Veto (OVERRULE_AND_APPROVE)</div>
                 <div class="alert-detail">${esc(reviews.overrule_reason)}</div>
               </div>
             </div>`
