@@ -9,7 +9,106 @@
 
 ---
 
-## 2. Model Routing & Role Matrix
+## 2. Architecture & Execution Topology
+
+### 2.1 End-to-End Execution Flow
+```mermaid
+flowchart TD
+    User["User (Intent / Architecture Approval / Walkthrough)"] <-->|"Clarify & Report"| Carbon["AGY: Gemini 4 Carbon (Liaison + 1M Context Cartographer)"]
+
+    Carbon -->|"Emit <=2KB context_pack.md"| Triage{"Adaptive Triage (Tier S / M / L / XL)"}
+
+    Triage -->|"Tier L / XL: Blind Parallel RFC"| Arena["Tri-Model RFC Arena: Gemini | Claude Fable | GPT Astra"]
+    Arena -->|"Astra Stress Test -> Fable Base-Winner Synthesis"| Wave0["Wave 0: Freeze Shared Types & Interface Stubs"]
+    Triage -->|"Tier M: Skip RFC Committee"| Wave0
+    Triage -->|"Tier S: <=30 LOC Fast-Track"| Fast["Single Slice (Opus / Sonnet) + Local Gate"]
+
+    Wave0 -->|"Ralph Loop (<15% Context + .triad/beads/ Cards)"| Master["CC Master: Claude Fable (DAG Wave Dispatcher)"]
+
+    Master -->|"1. Frontend & UI (SVG/CSS Code-First)"| SqFE["FE Squad: Fable Lead + Opus Subagents"]
+    Master -->|"2. Backend (Frozen Contract -> Core Engine)"| SqBE["BE Squad: Codex Astra Core + Fable Integration"]
+    Master -->|"3. Hardest Core (Red-to-Green + Parallel Arena)"| SqHard["Core Squad: Fable vs Astra Dual Worktrees"]
+    Master -->|"4. Medium Feature / Refactor"| SqMed["Medium Squad: Claude Opus Worktree"]
+    Master -->|"5. Trivial Config / Types / Docs"| SqLite["Trivial Squad: Claude Sonnet Worktree"]
+    Master -->|"6. Raster Assets / Live Browser / Live Docs"| SqMulti["Multimodal Squad: GPT+Gemini Image | AGY Browser QA | Flash Scout"]
+
+    SqFE -->|"Compile + Test + Anti-Cheat Pass"| Recon["Isolated Reconciliation Worktree"]
+    SqBE -->|"Compile + Test + Anti-Cheat Pass"| Recon
+    SqHard -->|"Red-to-Green + Benchmark Winner"| Recon
+    SqMed -->|"Local Hard Gate Pass"| Recon
+    SqLite -->|"Static Check Pass"| Recon
+    SqMulti -->|"Assets + localhost Screenshots"| Recon
+
+    Recon -->|"De-biased Diff Bundle"| BlindRev["Holistic Blind Review: Astra (-s read-only) + Isolated Fable + (Cond.) Gemini Vision & Carbon Security"]
+    Fast --> BlindRev
+
+    BlindRev -->|"4-Layer Convergence Lock"| Judge["CC Master Fable: Next-Step Verdict"]
+
+    Judge -->|"P0/P1 Concrete Repro (Round <= 2 Delta Fix)"| Master
+    Judge -->|"2-Round Cap Hit or Spec Ambiguity"| Carbon
+    Judge -->|"APPROVED / OVERRULE_AND_APPROVE -> Extract Ratchet"| Carbon
+```
+
+### 2.2 Cross-Process Control & UI Data Bus
+```mermaid
+flowchart LR
+    subgraph AGY["Antigravity Host (Workstream A)"]
+        Chat["Gemini 4 Carbon + hooks.json Guard"]
+        MCP["agy-server (MCP Tools + MCP App Resource)"]
+        Pane["Aux Pane UI (Overview | Board | Members | Graph | Reviews)"]
+        NativeSub["Native Subagents (browser / image-generator / Flash)"]
+    end
+
+    subgraph Bus[".triad/runs/<mission_id>/ (Shared File Bus)"]
+        Board["board.jsonl + members.json + view.json"]
+        Beads["beads/mission_state.json + handoff_*.json"]
+        Mailbox["events/outbox/*.req.json & events/inbox/*.res.json"]
+    end
+
+    subgraph CLI["Claude & Codex Harness (Workstream B)"]
+        Engine["triad-engine Supervisor"]
+        CC["claude CLI (fable / opus / sonnet)"]
+        CX["codex CLI (astra -s read-only / exec)"]
+    end
+
+    Chat -->|"triad_start_mission"| MCP
+    MCP -->|"spawn / control"| Engine
+    Engine -->|"append / atomic write"| Board
+    Engine <-->|"stateless Ralph Loop"| Beads
+    Pane <-->|"ETag delta poll & human control"| MCP
+    MCP -->|"read"| Board
+    Engine -->|"emit async request"| Mailbox
+    Mailbox -->|"reactive wakeup"| Chat
+    Chat -->|"invoke_subagent"| NativeSub
+    NativeSub -->|"reply-event"| Mailbox
+    Engine -->|"clean OAuth env"| CC
+    Engine -->|"clean OAuth env"| CX
+```
+
+### 2.3 4-Layer Blind Review Convergence State Machine
+```mermaid
+stateDiagram-v2
+    [*] --> LocalAntiCheatGate
+    LocalAntiCheatGate --> WorkerRepair: Compile/Test Fail, Path Violation, or .skip Mock Cheat
+    WorkerRepair --> LocalAntiCheatGate
+    LocalAntiCheatGate --> BlindReviewR1: 0-Token Gate Green
+    BlindReviewR1 --> ApprovedWithNotes: Only P2/P3 Nits (Non-Blocking)
+    BlindReviewR1 --> MasterJudge: P0/P1 with Concrete Repro (Locks locked_r1_issues)
+    MasterJudge --> OverruledApproved: Master Vetoes Out-of-Scope Over-Engineering
+    MasterJudge --> DeltaFixWave: Valid P0/P1 (Round <= 2)
+    DeltaFixWave --> LocalAntiCheatGate
+    LocalAntiCheatGate --> DeltaReviewR2: Checks ONLY locked_r1_issues + Patch Regressions
+    DeltaReviewR2 --> ApprovedWithNotes: R1 Issues Resolved & No New Crash
+    DeltaReviewR2 --> MasterJudge: Unresolved P0/P1
+    MasterJudge --> UserEscalation: Round > 2 Circuit Breaker Hit
+    ApprovedWithNotes --> RatchetAndReport
+    OverruledApproved --> RatchetAndReport
+    RatchetAndReport --> [*]
+```
+
+---
+
+## 3. Model Routing & Role Matrix
 
 | Role / Tier | Bound Runtime & Model | Input Contract | Core Responsibilities & Output |
 | :--- | :--- | :--- | :--- |
@@ -27,9 +126,9 @@
 
 ---
 
-## 3. Cross-Harness Shared Contract (AGY ↔ Claude Boundary)
+## 4. Cross-Harness Shared Contract (AGY ↔ Claude Boundary)
 
-### 3.1 Repository Layout
+### 4.1 Repository Layout
 ```text
 /Users/taojuguo/.gemini/antigravity/scratch/triad-swarm/
 ├── PLAN.md                          # Engineering build specification (English)
@@ -46,7 +145,7 @@
 └── engine/                          # [Claude Owned] Core Harness Engine (exposes engine/bin/triad-engine CLI)
 ```
 
-### 3.2 Runtime File State Bus (`<workspace>/.triad/runs/<mission_id>/`)
+### 4.2 Runtime File State Bus (`<workspace>/.triad/runs/<mission_id>/`)
 1. **`board.jsonl`** (Append-only, 1 JSON object per line):
    `{"seq":1,"ts":"ISO8601","agent":"fable-master","role":"coordinator","model":"claude-fable","text":"@be-astra implement frozen contract #1","mentions":["be-astra"],"refs":[1],"channel":"main"}`
 2. **`members.json`** (Atomic write-replace):
@@ -59,7 +158,7 @@
    - `events/outbox/<event_id>.req.json`: Written by `engine` with `type` ∈ `NEED_GEMINI_PROPOSAL | NEED_BROWSER_QA | NEED_IMAGE_GEN | NEED_SECURITY_AUDIT | USER_ESCALATION | MISSION_COMPLETE` and `payload`.
    - `events/inbox/<event_id>.res.json`: Written by AGY upon fulfilling the request to resume `engine`.
 
-### 3.3 `engine/bin/triad-engine` CLI Contract (Invoked by `agy-server`)
+### 4.3 `engine/bin/triad-engine` CLI Contract (Invoked by `agy-server`)
 - `triad-engine doctor --json`: Verifies `claude` / `codex` OAuth subscription sessions (ensuring no API key override), Git version, and model reachability.
 - `triad-engine start --workspace <path> --mission-file <brief.json> --run-dir <dir>`: Spawns background supervisor daemon and returns `{"mission_id","pid","run_dir"}` immediately.
 - `triad-engine reply-event --run-dir <dir> --event-id <id> --file <res.json>`: Delivers Gemini proposal or subagent (`browser` / image / security) output back to the supervisor.
@@ -68,7 +167,7 @@
 
 ---
 
-## 4. 4-Layer Anti-Nitpick Blind Review Protocol (Mandatory Shared Invariant)
+## 5. 4-Layer Anti-Nitpick Blind Review Protocol (Mandatory Shared Invariant)
 1. **Concrete Repro Threshold**: Review Schema strictly separates `P0_CRITICAL` / `P1_BLOCKING` (requires an explicit `repro_scenario` proving crash, security flaw, or contract violation) from `P2_ADVISORY` / `P3_NIT`. Zero `P0/P1` findings automatically resolve to `APPROVED_WITH_NOTES` (non-blocking).
 2. **Round 2 Delta-Only Scope Lock**: Round 1 locks `locked_r1_issues[]`. Round 2 prompts and validators strictly restrict checks to verifying `locked_r1_issues[]` fixes and regressions on newly touched lines, discarding new nitpicks on untouched code.
 3. **Master Pragmatic Veto**: `Fable` Master may issue `OVERRULE_AND_APPROVE` against out-of-scope over-engineering findings (recording `overrule_reason` into the final report).
@@ -76,7 +175,7 @@
 
 ---
 
-## 5. Split Workstream Checklists
+## 6. Split Workstream Checklists
 
 ### Workstream A: Antigravity (AGY) Build Scope (Execute in New AGY Session)
 1. **Plugin Manifests & Lifecycle Guardrails**:
@@ -107,16 +206,16 @@
    - Provision `.triad/worktrees/<slice_id>` per slice, enforce `owned_paths` boundary checks, and verify merges inside an isolated Reconciliation Worktree before fast-forwarding the integration branch.
 5. **6-Squad Runners (`engine/src/squad_runners.ts`)**:
    - Build subscription-clean subprocess runner (stripping API keys; streaming `claude --output-format stream-json --forward-subagent-text` and `codex exec --json` into live `Members` activity lines).
-   - Implement Section 2 routing: Frontend `Fable` + `--agents` `Opus` (SVG-first), Backend `Fable -> Astra` contract-to-engine pipeline, Hardest `Red-to-Green` + dual-worktree Arena, Medium `Opus`, Trivial `Sonnet`, plus `events/outbox/` triggers for GPT+Gemini dual image arena and AGY `browser` QA.
+   - Implement Section 3 routing: Frontend `Fable` + `--agents` `Opus` (SVG-first), Backend `Fable -> Astra` contract-to-engine pipeline, Hardest `Red-to-Green` + dual-worktree Arena, Medium `Opus`, Trivial `Sonnet`, plus `events/outbox/` triggers for GPT+Gemini dual image arena and AGY `browser` QA.
 6. **Local Anti-Cheat Gate, Blind Review & Ratchet (`engine/src/review_ratchet.ts`)**:
    - Local gate: run compile/lint/tests + static scan rejecting `.skip` / `.only` / empty assertions (0 review tokens burned on failure).
-   - Holistic blind review: assemble de-biased review bundle (Contract + Raw Diff + Test Proof only), run `codex exec -m astra -s read-only` and fresh read-only `claude -p --model fable` in parallel, enforce Section 4's 4-Layer Convergence Lock & `Fable` Master judgment, and extract `ratchet_rule` from fixed `P0/P1` bugs.
+   - Holistic blind review: assemble de-biased review bundle (Contract + Raw Diff + Test Proof only), run `codex exec -m astra -s read-only` and fresh read-only `claude -p --model fable` in parallel, enforce Section 5's 4-Layer Convergence Lock & `Fable` Master judgment, and extract `ratchet_rule` from fixed `P0/P1` bugs.
 7. **CLI Entrypoint & Tests (`engine/bin/triad-engine`)**:
-   - Wire all Section 3.3 CLI subcommands and pass unit + mock-pipeline integration tests (`doctor` -> `start` -> `report`).
+   - Wire all Section 4.3 CLI subcommands and pass unit + mock-pipeline integration tests (`doctor` -> `start` -> `report`).
 
 ---
 
-## 6. Joint Integration Acceptance Checklist
+## 7. Joint Integration Acceptance Checklist
 1. `triad-engine doctor --json` confirms clean OAuth subscription auth for both Claude 20x and Codex 5x with zero API key leakage.
 2. `Triad Swarm` Aux Pane opens from Antigravity's `+` header menu and adapts cleanly to light/dark themes.
 3. `Tier S` run bypasses tri-model planning and completes end-to-end within 90 seconds.
