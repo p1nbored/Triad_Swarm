@@ -6,7 +6,7 @@ import {
   renderBeeSpriteHtml,
 } from "./pixel_bee.js";
 import type { SwarmPollSnapshot, ConfiguredModelOption, MemberInfo, TranscriptEvent } from "./types.js";
-import { esc, fmtTime, renderSafeMarkdown } from "./utils.js";
+import { effortLabel, modelDisplay, esc, fmtTime, renderSafeMarkdown } from "./utils.js";
 
 export interface MembersUiState {
   transcriptMember: string | null;
@@ -23,6 +23,12 @@ function modelLabel(model: ConfiguredModelOption) {
   const label = effort && !model.display_name.toLowerCase().includes(effort)
     ? `${model.display_name} (${effort})` : model.display_name;
   return esc(`${label} · ${model.runtime}`);
+}
+
+const efforts = ["low", "medium", "high", "xhigh", "max"];
+function effortOptions(current?: string | null) {
+  return efforts.map(value =>
+    `<option value="${value}" ${current === value ? "selected" : ""}>${effortLabel(value)}</option>`).join("");
 }
 
 function drawer(m: MemberInfo, ui: MembersUiState) {
@@ -48,14 +54,14 @@ function renderMemberRow(
   const fam = detectModelFamily(m.model || m.name, m.provider);
   const st = (m.status || "waiting").toLowerCase();
   const isRetired = Boolean(m.killed || st === "killed");
-  const isWorking = !isRetired && (st === "working" || st === "running" || st === "active");
+  const isWorking = !isRetired && st === "working";
   const isQueen = isQueenMember(m.name, m.role);
 
   const dotCls = isRetired
     ? "member-dot killed"
     : isWorking
       ? "member-dot working"
-      : st === "paused" || (m.unread_count ?? 0) > 0
+      : m.error || (m.unread_count ?? 0) > 0
         ? "member-dot paused"
         : "member-dot";
 
@@ -73,8 +79,9 @@ function renderMemberRow(
 
   const unread = m.unread_count ?? 0;
   const canKill = !closed && !isRetired && !isQueen && !!m.model_alias;
-  const canSwitchModel = canKill && (st === "waiting" || st === "stopped") && modelOptions.length > 0;
+  const canSwitchModel = canKill && !m.active_pid && (st === "waiting" || st === "stopped") && modelOptions.length > 0;
 
+  const custom = !modelOptions.some(opt => opt.board_model === m.model) && m.reasoning_effort;
   const extraTags: string[] = [];
   if (unread > 0 && !isRetired) {
     extraTags.push(`<span class="unread-pill">${unread} unread</span>`);
@@ -103,7 +110,7 @@ function renderMemberRow(
       <div class="member-head">
         <div class="member-name-wrap">
           <span class="member-name">@${esc(m.name)}</span>
-          <span class="model-badge fam-${fam}">${esc(m.model)}</span>
+          <span class="model-badge fam-${fam}">${esc(modelDisplay(m.model, modelOptions))}</span>
           ${m.provider ? `<span class="prov-badge">${esc(m.provider)}</span>` : ""}
           <span class="prov-badge" style="border-style:dashed">${esc(m.role)}</span>
           ${extraTags.join("")}
@@ -127,15 +134,16 @@ function renderMemberRow(
               ${
                 canSwitchModel
                   ? `<select class="select-pill" data-switch-model="${esc(m.name)}" aria-label="Switch model for @${esc(m.name)}" title="Switch worker model (keeps conversation)">
+                      ${custom ? `<option value="" selected disabled>Model: ${esc(modelDisplay(m.model, modelOptions))}</option>` : ""}
                       ${modelOptions
                         .map((opt) => {
-                          const selected =
-                            opt.alias === m.model_alias ||
-                            opt.board_model === m.model ||
-                            opt.alias === m.model;
+                          const selected = !custom && (opt.board_model === m.model || opt.alias === m.model_alias);
                           return `<option value="${esc(opt.alias)}" ${selected ? "selected" : ""}>Model: ${modelLabel(opt)}</option>`;
                         })
                         .join("")}
+                    </select>
+                    <select class="select-pill" data-switch-effort="${esc(m.name)}" aria-label="Thinking Effort for @${esc(m.name)}" title="Thinking Effort">
+                      ${effortOptions(m.reasoning_effort)}
                     </select>`
                   : ""
               }
@@ -157,10 +165,10 @@ export function renderMembersHtml(snap: SwarmPollSnapshot, ui: MembersUiState): 
   const roster = (snap.members_state?.members ?? []).filter((m) => m.name !== "user");
   const modelOptions = snap.configured_models;
 
-  const q = ui.search.trim().toLowerCase();
+  const q = ui.search.trim().replace(/^@/, "").toLowerCase();
   const filtered = roster.filter((m) => {
     if (!q) return true;
-    return `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${m.added_by || ""}`
+    return `${m.name} ${m.role} ${m.model} ${modelDisplay(m.model, modelOptions)} ${m.provider} ${m.activity} ${m.added_by || ""}`
       .toLowerCase()
       .includes(q);
   });
@@ -171,7 +179,7 @@ export function renderMembersHtml(snap: SwarmPollSnapshot, ui: MembersUiState): 
   const coords = active.filter((m) => isQueenMember(m.name, m.role));
   const workers = active.filter((m) => !coords.includes(m));
 
-  const forkableMembers = roster.filter(m => !m.killed && m.status !== "killed");
+  const forkableMembers = roster.filter(m => !m.killed && m.status !== "killed" && m.provider !== "system");
   const addDrawerHtml = ui.addOpen && snap.status !== "closed"
     ? `<form class="card add-worker-form" id="members-add-form" style="margin-bottom:14px">
         <div class="sec-head">
@@ -191,7 +199,7 @@ export function renderMembersHtml(snap: SwarmPollSnapshot, ui: MembersUiState): 
                   ? modelOptions
                       .map(
                         (opt) =>
-                          `<option value="${esc(opt.alias)}">${modelLabel(opt)}</option>`
+                          `<option value="${esc(opt.alias)}" ${opt.alias === snap.default_model ? "selected" : ""}>${modelLabel(opt)}</option>`
                       )
                       .join("")
                   : `<option value="">Default configured worker model</option>`
@@ -199,10 +207,17 @@ export function renderMembersHtml(snap: SwarmPollSnapshot, ui: MembersUiState): 
             </select>
           </label>
           <label class="field-lbl">
+            <span>Thinking Effort</span>
+            <select id="add-worker-effort" class="select-pill" style="max-width:none;height:30px">
+              <option value="">Preset default</option>
+              ${effortOptions()}
+            </select>
+          </label>
+          <label class="field-lbl">
             <span>Workspace Mode</span>
             <select id="add-worker-ws" class="select-pill" style="max-width:none;height:30px">
-              <option value="share">share (isolated git worktree)</option>
               <option value="inherit">inherit (shared workspace)</option>
+              <option value="share">share (isolated git worktree)</option>
               <option value="branch">branch (isolated git clone)</option>
             </select>
           </label>
@@ -219,7 +234,7 @@ export function renderMembersHtml(snap: SwarmPollSnapshot, ui: MembersUiState): 
             <select id="add-worker-fork" class="select-pill" style="max-width:none;height:30px">
               <option value="">Fresh worker context</option>
               ${forkableMembers
-                .map((m) => `<option value="${esc(m.name)}">Fork memory from @${esc(m.name)} (${esc(m.model)})</option>`)
+                .map((m) => `<option value="${esc(m.name)}">Fork ${m.name === "coordinator" ? "board context" : "memory"} from @${esc(m.name)} (${esc(modelDisplay(m.model, modelOptions))})</option>`)
                 .join("")}
             </select>
           </label>

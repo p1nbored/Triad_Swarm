@@ -1,6 +1,17 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import {
+  mkdirSync,
+  readdirSync,
+  cpSync,
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 import { withFileLock } from "./fsx";
 import type { WorkspaceMode } from "./types";
 
@@ -20,7 +31,8 @@ export function ensureGitExclude(cwd: string, names: string[] = []) {
     const prefix = git(cwd, "rev-parse", "--show-prefix");
     const wanted = ["/.swarm/", ...(prefix ? [`/${prefix}.swarm/`] : []), ...names.map((name) => "/" + name)];
     const missing = wanted.filter((line) => !raw.split(/\r?\n/).includes(line));
-    if (missing.length) appendFileSync(file, (raw && !raw.endsWith("\n") ? "\n" : "") + missing.join("\n") + "\n");
+    if (missing.length)
+      appendFileSync(file, (raw && !raw.endsWith("\n") ? "\n" : "") + missing.join("\n") + "\n");
   });
 }
 function memberPath(swarmDir: string, member: string) {
@@ -29,6 +41,66 @@ function memberPath(swarmDir: string, member: string) {
   if (lstatSync(parent).isSymbolicLink()) throw new Error("Unexpected worktrees symlink");
   return resolve(parent, member);
 }
+function copyFolder(source: string, path: string) {
+  let entries = 0,
+    bytes = 0;
+  mkdirSync(path);
+  for (const name of readdirSync(source)) {
+    if (name === ".swarm" || name === ".git") continue;
+    cpSync(join(source, name), join(path, name), {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter(file) {
+        if ([".swarm", ".git"].includes(basename(file))) return false;
+        const stat = lstatSync(file);
+        if (stat.isFile()) bytes += stat.size;
+        if (++entries > 100_000 || bytes > 4 * 1024 ** 3)
+          throw new Error("Workspace exceeds isolated copy limits");
+        return true;
+      },
+    });
+  }
+}
+
+// Replay index and worktree separately so the caller's staging boundary survives.
+function copyLocalChanges(root: string, path: string) {
+  const maxBuffer = 128 * 1024 * 1024;
+  for (const staged of [true, false]) {
+    const patch = execFileSync(
+      "git",
+      [
+        "diff",
+        "--binary",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        ...(staged ? ["--cached", "HEAD"] : []),
+        "--",
+      ],
+      { cwd: root, maxBuffer },
+    );
+    if (patch.length)
+      execFileSync("git", ["apply", "--whitespace=nowarn", ...(staged ? ["--index"] : [])], {
+        cwd: path,
+        input: patch,
+      });
+  }
+  const files = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer,
+  });
+  for (const name of files.split("\0")) {
+    if (!name || name.split(sep).includes(".swarm")) continue;
+    const source = join(root, name);
+    if (lstatSync(source).isDirectory()) continue;
+    cpSync(source, join(path, name), { verbatimSymlinks: true });
+  }
+}
+
 export function provisionMemberWorkspace(
   workspace: string,
   swarmDir: string,
@@ -39,23 +111,27 @@ export function provisionMemberWorkspace(
 ): { path: string; branch: string | null } {
   if (mode === "inherit") return { path: callerCwd || workspace, branch: null };
   const head = probe(workspace, "rev-parse", "--verify", "HEAD");
-  if (!head) return { path: workspace, branch: null };
-  const root = git(workspace, "rev-parse", "--show-toplevel");
-  const deps = symlinks.filter((name) => existsSync(join(workspace, name)) && !git(workspace, "ls-files", "--", name));
-  ensureGitExclude(workspace, deps);
   const path = memberPath(swarmDir, member);
   if (lstatSync(path, { throwIfNoEntry: false })) throw new Error(`Workspace already exists: ${path}`);
   const branch = `swarm/${basename(swarmDir)}/${member}`;
   try {
-    if (mode === "share") git(workspace, "worktree", "add", "--force", "-B", branch, path, head);
+    if (!head) {
+      copyFolder(workspace, path);
+      return { path, branch: null };
+    }
+    const root = git(workspace, "rev-parse", "--show-toplevel");
+    const deps = symlinks.filter((name) => existsSync(join(root, name)) && !git(root, "ls-files", "--", name));
+    ensureGitExclude(root, deps);
+    if (mode === "share") git(root, "worktree", "add", "-b", branch, path, head);
     else {
       git(workspace, "clone", "--local", "--no-hardlinks", "--", root, path);
-      git(path, "checkout", "-B", branch, head);
+      git(path, "checkout", "-b", branch, head);
       ensureGitExclude(path, deps);
     }
+    copyLocalChanges(root, path);
     for (const name of deps) {
       const dest = join(path, name);
-      if (!lstatSync(dest, { throwIfNoEntry: false })) symlinkSync(join(workspace, name), dest, "dir");
+      if (!lstatSync(dest, { throwIfNoEntry: false })) symlinkSync(join(root, name), dest, "dir");
     }
     return { path, branch };
   } catch (err) {
@@ -80,7 +156,6 @@ export function cleanupMemberWorkspace(
     throw new Error("Unexpected worktree location");
   if (mode === "share") probe(workspace, "worktree", "remove", "--force", path);
   rmSync(path, { recursive: true, force: true });
-  if (mode === "share") git(workspace, "worktree", "prune");
 }
 
 export function inspectMemberWorkspace(path: string) {

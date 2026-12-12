@@ -18,7 +18,7 @@ function options(paths: ServerPaths) {
 
 export function initialize(paths: ServerPaths, workspace: string, title?: string) {
   const args = ["init", "--workspace", workspace];
-  if (title) args.push("--title", title);
+  if (title) args.push("--title=" + title);
   return JSON.parse(execFileSync(paths.engineBinPath, args, options(paths))) as {
     ok: true;
     swarm_dir: string;

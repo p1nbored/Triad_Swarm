@@ -28,7 +28,7 @@ test("channel tokens are unique and reserved names are rejected", () => {
   assert.equal(validateChannelName("#API"), "api");
   for (const role of ["coordinator", "narrator", "monitor"])
     assert.deepEqual(effectiveChannels(role, null, "x"), ["*"]);
-  assert.deepEqual(effectiveChannels("liaison", null, "x"), []);
+  assert.deepEqual(effectiveChannels("helper", null, "x"), []);
 });
 test("control records replay historical visibility, channel addressing and both wake modes", (t) => {
   const { dir, manage, roster } = sandbox(t);
@@ -66,4 +66,21 @@ test("control records replay historical visibility, channel addressing and both 
     msgs.filter((m) => m.control).map((m) => m.control!.op),
     ["create", "subscribe", "subscribe", "unsubscribe", "archive"],
   );
+});
+
+test("implicit channels wake only from creation, main includes everyone and shards have no phantom recipients", (t) => {
+  const { manage, dir, roster } = sandbox(t);
+  manage({ action: "add", name: "fix", n: 2, brief: "Check" });
+  const post = (text: string, channel = "main") => boardPost({ swarmDir: dir, agent: "user", text, channel });
+  assert.throws(() => post("invalid", "##bad"));
+  post("@#implicit early");
+  post("now", "implicit");
+  post("@#implicit later");
+  assert.deepEqual(
+    inbox("coordinator", roster().coordinator, new BoardStore(dir).readAll()).waking.map((m) => m.text),
+    ["@#implicit later"],
+  );
+  assert.deepEqual(post("@#main hello").woke_members, ["coordinator", "fix-1", "fix-2"]);
+  assert.deepEqual(post("@FIX @fix-1 @fix猫 #10000000 #0").message.mentions, ["fix-1", "fix-2"]);
+  assert.deepEqual(new BoardStore(dir).readAll().at(-1)?.refs, [10000000]);
 });

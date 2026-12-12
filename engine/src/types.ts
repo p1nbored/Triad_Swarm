@@ -45,6 +45,8 @@ export interface MemberRecord {
   steps: number;
   last_read_seq: number;
   last_nudged_seq?: number;
+  read_seqs?: number[];
+  quota_paused_at?: number;
   wake_mode?: WakeMode;
   wait_since?: string | null;
   channels?: string[] | null;
@@ -53,6 +55,7 @@ export interface MemberRecord {
   worktree_path?: string | null;
   branch_name?: string | null;
   model_alias?: string;
+  reasoning_effort?: string | null;
   session_id?: string | null;
   session_runtime?: Runtime | null;
   forked_from?: string | null;
@@ -70,6 +73,7 @@ export interface MembersDoc {
   title: string;
   status: "active" | "closed";
   daemon_pid?: number | null;
+  codex_server_pid?: number | null;
   created_at: string;
   updated_at: string;
   channels: ChannelInfo[];
@@ -103,7 +107,6 @@ export interface AttentionAlert {
   detail?: string;
   agent?: string;
   seq?: number;
-  resume_at?: string;
   ts: string;
 }
 

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
 import { withFileLock } from "../../engine/src/fsx";
+import { boardWait } from "../../engine/src/swarm_ops";
 import { engine, initialize } from "./engine_bridge";
 import {
   discover,
@@ -21,8 +22,9 @@ const paths = resolveServerPaths(process.argv.slice(2));
 const server = new McpServer({ name: "triad-swarm", version: "1.0.0" });
 const uri = "ui://triad-swarm/board.html";
 const mimeType = "text/html;profile=mcp-app";
-server.registerResource("Swarm", uri, { mimeType }, () => ({
-  contents: [{ uri, mimeType, text: readFileSync(paths.uiHtmlPath, "utf8") }],
+const _meta = { ui: { csp: { connectDomains: [], resourceDomains: [], frameDomains: [], baseUriDomains: [] } } };
+server.registerResource("Swarm", uri, { mimeType, _meta }, () => ({
+  contents: [{ uri, mimeType, _meta, text: readFileSync(paths.uiHtmlPath, "utf8") }],
 }));
 
 const opt = z.string().optional();
@@ -32,14 +34,21 @@ const target = {
   swarm_dir: opt.describe("Explicit <workspace>/.swarm/<swarm_id> directory."),
 };
 const mode = z.enum(["inherit", "share", "branch"]);
+const effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
 const manageFields = {
   ...target,
   name: opt.describe("Worker roster name for add, model or kill."),
   brief: opt.describe("Public assignment posted on the board."),
-  model: opt.describe("Configured model alias, slug or display name."),
+  model: opt.describe("Configured model alias, slug or display name (default: opus-high)."),
+  effort: effort
+    .optional()
+    .describe("Optional thinking/reasoning effort override (low, medium, high, xhigh, max)."),
+  reasoning_effort: effort.optional().describe("Alias for effort."),
   n: count.min(1).optional().describe("Number of homogeneous workers. Use n or tasks."),
   tasks: z.array(z.string()).optional().describe("One assignment per numbered worker shard."),
-  workspace: z.union([mode, z.string().refine(isAbsolute, "Expected workspace mode or absolute path")]).optional(),
+  workspace: z
+    .union([mode, z.string().refine(isAbsolute, "Expected workspace mode or absolute path")])
+    .optional(),
   workspace_mode: mode.optional().describe("Alias for workspace. The default mode is inherit."),
   fork: opt.describe("Existing member, including coordinator, whose context to fork."),
   title: opt,
@@ -178,6 +187,32 @@ server.registerTool(
 );
 
 server.registerTool(
+  "board_wait",
+  {
+    description: "Wait for coordinator mentions or any visible post. Use park for an immediate zero-token wait.",
+    inputSchema: {
+      ...target,
+      since_seq: count.optional(),
+      wake_mode: z.enum(["mentions", "anything"]).optional(),
+      timeout_ms: count.max(180000).optional(),
+      park: z.boolean().optional(),
+    },
+    _meta: model,
+  },
+  async (args) => {
+    const swarmDir = locate(args);
+    const data = await boardWait({
+      swarmDir,
+      agent: "coordinator",
+      sinceSeq: args.since_seq,
+      wakeMode: args.wake_mode,
+      timeoutMs: args.timeout_ms,
+      park: args.park,
+    });
+    return result({ ...data, swarm_dir: swarmDir, watcher_script: paths.watcher_script });
+  },
+);
+server.registerTool(
   "swarm_overview",
   {
     description: "Publish the goal, work groups and screenshot timeline to Overview.",
@@ -231,7 +266,7 @@ server.registerTool(
     title: "Swarm",
     description: "Open the live Swarm pane.",
     inputSchema: {
-      workspace_dir: opt,
+      ...target,
       swarm_id: opt,
       tab: z.enum(["overview", "board", "members", "graph"]).optional(),
     },
@@ -247,7 +282,8 @@ server.registerTool(
   },
   (args) => {
     const data = poll(paths, args);
-    if (data.swarm_dir && (args.workspace_dir || args.swarm_id)) remember(paths, data.swarm_dir);
+    if (data.swarm_dir && (args.workspace_dir || args.swarm_dir || args.swarm_id))
+      remember(paths, data.swarm_dir);
     return result({ ...data, initial_tab: args.tab }, "Swarm pane");
   },
 );

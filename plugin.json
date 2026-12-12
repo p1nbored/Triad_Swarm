@@ -2,7 +2,7 @@
   "name": "triad-swarm",
   "displayName": "Triad Swarm",
   "version": "1.0.0",
-  "description": "Pure Antigravity native /swarm experience powered by external Claude Code and OpenAI Codex CLI workers — shared P2P message board, channels, isolated Git worktrees, live transcripts, and 4-tab Hive UI.",
+  "description": "Coordinate Claude Code and Codex CLI workers in Antigravity with a shared board, channels, isolated working copies, live transcripts and a four-tab Swarm pane.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/triad Check Claude Code and Codex CLI OAuth readiness and list available swarm models",

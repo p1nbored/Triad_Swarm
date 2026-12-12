@@ -1,3 +1,15 @@
+import type { ConfiguredModelOption } from "./types";
+
+export const effortLabel = (value: string) => value === "xhigh" ? "XHigh" : value[0].toUpperCase() + value.slice(1);
+
+export function modelDisplay(model: string, options: ConfiguredModelOption[]) {
+  const exact = options.find(opt => opt.board_model === model);
+  if (exact) return exact.display_name;
+  const match = /^(.*)-(low|medium|high|xhigh|max)$/.exec(model);
+  const preset = match && options.find(opt => opt.board_model === match[1] + "-" + opt.reasoning_effort);
+  return preset ? preset.display_name.replace(/\s*\([^)]+\)$/, "") + ` (${effortLabel(match[2])})` : model;
+}
+
 export function esc(val: unknown): string {
   return String(val ?? "").replace(/[&<>"']/g, (c) => {
     switch (c) {
@@ -65,8 +77,8 @@ export function renderSafeMarkdown(text: string): string {
 
   html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
 
-  html = html.replace(/(^|[^\w&#@-])(@#[a-z\d_-]+|@[a-z\d_-]+|#\d+)(?![\w-])/gi, (_match, pre, token: string) => {
-    if (token.startsWith("@#")) return `${pre}<button class="mention chan" data-select-channel="${token.slice(2)}">${token}</button>`;
+  html = html.replace(/(^|[^\p{L}\p{Nd}_&#@-])(@#[a-z][a-z\d-]{0,23}|@[a-z\d][a-z\d_-]{0,23}|#\d+)(?![\p{L}\p{Nd}_-])/giu, (_match, pre, token: string) => {
+    if (token.startsWith("@#")) return `${pre}<button class="mention chan" data-select-channel="${token.slice(2).toLowerCase()}">${token}</button>`;
     if (token.startsWith("@")) return `${pre}<button class="mention" data-insert-mention="${token}">${token}</button>`;
     return `${pre}<button class="seq-pill" data-jump-seq="${token.slice(1)}">${token}</button>`;
   });
@@ -109,5 +121,5 @@ export function toFileUri(workspace: string | null, filePath: string): string {
     : workspace
       ? `${workspace.replace(/\/+$/, "")}/${clean.replace(/^\.?\//, "")}`
       : clean;
-  return `file://${encodeURI(abs)}`;
+  return `file://${encodeURI(abs).replaceAll("#", "%23").replaceAll("?", "%3F")}`;
 }

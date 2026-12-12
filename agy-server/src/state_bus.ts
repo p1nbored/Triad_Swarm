@@ -6,7 +6,7 @@ import { BoardStore, readMembersDoc, readOverviewDoc, readTranscript } from "../
 import { computeMemberBoardView, effectiveChannels } from "../../engine/src/channels";
 import { atomicWriteJson, withFileLock, readJson, isPidAlive } from "../../engine/src/fsx";
 import type { MembersDoc } from "../../engine/src/types";
-import type { EngineConfig } from "../../engine/src/config";
+import { loadConfig } from "../../engine/src/config";
 import type { SwarmSummaryEntry, SwarmPollSnapshot } from "./types";
 
 export function resolveServerPaths(argv: string[]) {
@@ -19,14 +19,12 @@ export function resolveServerPaths(argv: string[]) {
   const pluginRoot = path(
     flag("plugin-root"),
     env.SWARM_PLUGIN_ROOT,
-    env.TRIAD_PLUGIN_ROOT,
     env.PLUGIN_ROOT,
     resolve(__dirname, "../.."),
   );
   const dataDir = path(
     flag("data-dir"),
     env.SWARM_PLUGIN_DATA,
-    env.TRIAD_PLUGIN_DATA,
     env.PLUGIN_DATA,
     join(homedir(), ".gemini/antigravity/triad-swarm-data"),
   );
@@ -34,7 +32,7 @@ export function resolveServerPaths(argv: string[]) {
   return {
     pluginRoot,
     dataDir,
-    uiHtmlPath: path(env.SWARM_UI_HTML, env.TRIAD_UI_HTML, join(pluginRoot, "ui/dist/board.html")),
+    uiHtmlPath: path(env.SWARM_UI_HTML, join(pluginRoot, "ui/dist/board.html")),
     engineBinPath: join(pluginRoot, "engine/bin/swarm-engine"),
     watcher_script: join(pluginRoot, "skills/triad/scripts/watch_board.mjs"),
   };
@@ -125,8 +123,7 @@ export function discover(paths: ServerPaths, args: Target) {
   return { workspace: selected?.workspace ?? workspace, selected, swarms };
 }
 export function modelCatalog(paths: ServerPaths, all = true) {
-  const file = process.env.SWARM_MODELS_FILE || join(paths.pluginRoot, "models.json");
-  const cfg: EngineConfig = JSON.parse(readFileSync(file, "utf8"));
+  const cfg = loadConfig(join(paths.pluginRoot, "engine"));
   return {
     ok: true,
     action: "models",
@@ -154,7 +151,7 @@ export function poll(paths: ServerPaths, args: Target & { since_seq?: number; ta
         dir,
         ...["members.json", "overview.json", "board.jsonl"].map((f) => {
           const st = statSync(join(dir, f));
-          return st.size + ":" + st.mtimeMs;
+          return [st.ino, st.size, st.mtimeMs].join(":");
         }),
       ].join("|")
     : "empty";
@@ -172,6 +169,7 @@ export function poll(paths: ServerPaths, args: Target & { since_seq?: number; ta
     channels: effectiveChannels(m.role, m.channels, name),
     unread_count: computeMemberBoardView(name, m, board, doc!.channels).unreadCount,
   }));
+  const catalog = modelCatalog(paths);
   return {
     ...metadata,
     etag,
@@ -185,7 +183,8 @@ export function poll(paths: ServerPaths, args: Target & { since_seq?: number; ta
     messages_offset: board.length - messages.length,
     channels: doc?.channels ?? [],
     members_state: doc ? { title: doc.title, channels: doc.channels, members } : null,
-    configured_models: modelCatalog(paths).models,
+    default_model: catalog.default_model,
+    configured_models: catalog.models,
     overview: dir ? readOverviewDoc(dir) : null,
   } satisfies SwarmPollSnapshot;
 }

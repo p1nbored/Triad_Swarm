@@ -5,8 +5,8 @@ import {
   isQueenMember,
   renderBeeSpriteHtml,
 } from "./pixel_bee.js";
-import type { BoardMessage, SwarmPollSnapshot, MemberInfo, OverviewGroup } from "./types.js";
-import { esc } from "./utils.js";
+import type { BoardMessage, SwarmPollSnapshot, MemberInfo } from "./types.js";
+import { esc, modelDisplay } from "./utils.js";
 
 export interface HiveUiState {
   zoom: number;
@@ -113,17 +113,17 @@ function wrapCellTitle(title: string, maxChars: number): string[] {
     lines.length = 2;
     lines[1] = `${lines[1].slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
   }
-  return lines.length > 0 ? lines : ["Cell"];
+  return lines.length ? lines.map(line => line.length > maxChars ? line.slice(0, maxChars - 1) + "…" : line) : ["Cell"];
 }
 
 function collectRoster(snap: SwarmPollSnapshot): Map<string, MemberInfo> {
   const map = new Map<string, MemberInfo>();
   for (const m of snap.members_state?.members ?? []) {
-    if (m.name === "monitor" || m.name === "user") continue;
+    if (m.provider === "system" || m.name === "user") continue;
     map.set(m.name, m);
   }
   for (const msg of snap.messages) {
-    if (msg.agent === "monitor" || msg.agent === "user" || msg.agent === "system") continue;
+    if (msg.role === "monitor" || msg.agent === "user" || msg.agent === "system") continue;
     if (!map.has(msg.agent)) {
       map.set(msg.agent, {
         name: msg.agent,
@@ -196,6 +196,7 @@ function computeHiveRuntime(
   const born = new Set<string>(leaders);
 
   slice.forEach((msg, idx) => {
+    if (msg.control || msg.kind === "system") return;
     born.add(msg.agent);
     lastPostIdx.set(msg.agent, idx);
     for (const t of msg.mentions) {
@@ -227,7 +228,7 @@ function computeHiveRuntime(
       );
       if (finished) {
         st = isQueenMember(name, info.role) ? "idle" : "done";
-      } else if (raw === "working" || raw === "running" || raw === "active") {
+      } else if (raw === "working") {
         st = "working";
         if (li >= 0 && slice[li]?.agent && slice[li].agent !== name) {
           who = slice[li].agent;
@@ -278,7 +279,8 @@ function computeHiveRuntime(
     runtime.set(name, { st, who, info });
   }
 
-  const beam = slice.length > 0 ? slice[slice.length - 1] : null;
+  const latest = slice.at(-1);
+  const beam = latest && !latest.control && latest.kind !== "system" ? latest : null;
   return { members: runtime, leaders, workers, beam };
 }
 
@@ -711,7 +713,7 @@ export function renderHiveMapHtml(
       const left = Math.round(pos.x - dims[0] / 2);
       const top = Math.round(pos.y - dims[1] / 2);
       const lbl = statusLabel(m.st, m.who);
-      const tip = `@${name} (${m.info.model}) · ${lbl}`;
+      const tip = `@${name} (${modelDisplay(m.info.model, snap.configured_models)}) · ${lbl}`;
 
       return `<button type="button"
         class="hv-bee ${m.st} ${pos.size}"
@@ -749,7 +751,7 @@ export function renderHiveMapHtml(
                       <div style="flex:1;min-width:0">
                         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                           <strong>@${esc(n)}</strong>
-                          <span class="model-badge">${esc(m.info.model)}</span>
+                          <span class="model-badge">${esc(modelDisplay(m.info.model, snap.configured_models))}</span>
                           <span class="prov-badge">${esc(m.info.role)}</span>
                         </div>
                         <div class="ts" style="margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">

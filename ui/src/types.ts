@@ -34,6 +34,7 @@ export interface SwarmPollSnapshot {
   channels: MembersDoc["channels"];
   members_state: (Pick<MembersDoc, "title" | "channels"> & { members: MemberInfo[] }) | null;
   overview: OverviewDoc | null;
+  default_model?: string;
   configured_models: ConfiguredModelOption[];
   available_swarms: SwarmSummaryEntry[];
   server_time: string;

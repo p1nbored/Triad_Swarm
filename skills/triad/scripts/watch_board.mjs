@@ -72,18 +72,29 @@ function main() {
       const unread_messages = posts.filter(
         (m) => m.seq > since && m.agent !== "coordinator" && !m.control && m.kind !== "control",
       );
+      // Replay channel lifetimes. The coordinator subscribes to every active channel.
+      const active = new Set(["main"]);
+      const addressed = new Set();
+      for (const m of posts) {
+        if (m.control?.op === "archive") active.delete(m.control.channel);
+        else if (m.channel) active.add(m.channel);
+        if (m.channel_mentions?.some((ch) => active.has(ch))) addressed.add(m.seq);
+      }
       const wake = unread_messages.some(
         (m) =>
-          args["wake-mode"] === "anything" ||
-          m.all ||
-          m.mentions?.includes("coordinator") ||
-          /(?<![\p{L}\p{Nd}_-])@(?:coordinator|all)(?![\p{L}\p{Nd}_-])/iu.test(m.text) ||
-          (m.agent === "monitor" && m.text.startsWith("[stall]")),
+          m.kind !== "system" &&
+          (args["wake-mode"] === "anything" ||
+            addressed.has(m.seq) ||
+            m.all ||
+            m.mentions?.includes("coordinator") ||
+            /(?<![\p{L}\p{Nd}_-])@(?:coordinator|all)(?![\p{L}\p{Nd}_-])/iu.test(m.text) ||
+            (["monitor", "system"].includes(m.agent) && m.text.startsWith("[stall]"))),
       );
       const settled =
         workers.length &&
         !working.size &&
-        (observedSettle || unread_messages.some((m) => workers.some((w) => w.name === m.agent)));
+        (observedSettle ||
+          unread_messages.some((m) => m.kind !== "system" && workers.some((w) => w.name === m.agent)));
       const status =
         doc.status === "closed"
           ? "swarm_closed"

@@ -56,13 +56,14 @@ async function fixture(t) {
   return { tmp, workspace, data, client, call, connect };
 }
 
-test("ten tools expose the native pane entrypoints and exact visibility", async (t) => {
+test("eleven tools expose the native pane entrypoints and exact visibility", async (t) => {
   const { client } = await fixture(t);
   const { tools } = await client.listTools();
   const names = [
     "swarm",
     "board_post",
     "board_read",
+    "board_wait",
     "swarm_overview",
     "swarm_pane",
     "app_poll_swarm",
@@ -98,6 +99,12 @@ test("resource serves the built single-file Swarm app", async (t) => {
     contents: [res],
   } = await client.readResource({ uri });
   assert.equal(res.mimeType, "text/html;profile=mcp-app");
+  assert.deepEqual(res._meta.ui.csp, {
+    connectDomains: [],
+    resourceDomains: [],
+    frameDomains: [],
+    baseUriDomains: [],
+  });
   assert.equal(res.text, readFileSync(join(root, "ui/dist/board.html"), "utf8"));
   assert.match(res.text, /<title>Swarm<\/title>/);
 });
@@ -192,10 +199,12 @@ test("CLI worker add, live transcript, channel subscriptions, hot-swap, kill and
     name: "reader",
     brief: "Read files",
     model: "opus",
+    reasoning_effort: "low",
     workspace: "inherit",
   });
   assert.deepEqual(add.added, ["reader"]);
   assert.equal(add.watcher_script, watcher);
+  assert.equal(add.display_name, "Claude Opus 5.5 (Low)");
   async function waitForTurn() {
     for (let i = 0; i < 100; i++) {
       const snap = await call("app_poll_swarm");
@@ -205,7 +214,10 @@ test("CLI worker add, live transcript, channel subscriptions, hot-swap, kill and
     }
     assert.fail("Worker did not finish");
   }
-  assert.equal((await waitForTurn()).daemon_alive, true);
+  const initial = await waitForTurn();
+  assert.equal(initial.daemon_alive, true);
+  assert.equal(initial.default_model, "opus-high");
+  assert.equal(initial.members_state.members.find((m) => m.name === "reader").reasoning_effort, "low");
   const page = await call("app_get_transcript", { member: "reader", since_index: 1, limit: 2 });
   assert.equal(page.offset, 1);
   assert.equal(page.events.length, 2);
@@ -219,9 +231,10 @@ test("CLI worker add, live transcript, channel subscriptions, hot-swap, kill and
   await call("board_post", { channel: "audit", text: "Visible after subscription" });
   const snap = await call("app_poll_swarm");
   assert.equal(snap.members_state.members.find((m) => m.name === "reader").unread_count, 1);
-  await call("app_manage_swarm", { action: "model", name: "reader", model: "astra" });
+  await call("app_manage_swarm", { action: "model", name: "reader", model: "astra", effort: "xhigh" });
   const status = await call("swarm", { action: "status" });
-  assert.equal(status.members.find((m) => m.name === "reader").model_alias, "astra");
+  assert.equal(status.members.find((m) => m.name === "reader").model_alias, "astra-xhigh");
+  assert.equal(status.members.find((m) => m.name === "reader").reasoning_effort, "xhigh");
   await call("swarm", { action: "kill", name: "reader" });
   assert.equal(
     (await call("app_poll_swarm")).members_state.members.find((m) => m.name === "reader").status,
@@ -293,6 +306,27 @@ test("watcher wakes for mentions, monitor stalls, any post, worker settlement, c
   const post = (seq, agent, text) =>
     writeFileSync(join(dir, "board.jsonl"), JSON.stringify({ seq, agent, text }) + "\n");
   state("working");
+  writeFileSync(
+    join(dir, "board.jsonl"),
+    JSON.stringify({
+      seq: 2,
+      agent: "reader",
+      text: "@#ops",
+      channel: "ops",
+      channel_mentions: ["ops"],
+    }) + "\n",
+  );
+  assert.equal((await run()).status, "mentions");
+  writeFileSync(
+    join(dir, "board.jsonl"),
+    JSON.stringify({
+      seq: 2,
+      agent: "system",
+      kind: "system",
+      text: "@coordinator ended @reader.",
+    }) + "\n",
+  );
+  assert.equal((await run("--timeout-sec", "0")).status, "watch_window_elapsed");
   post(2, "reader", "@coordinator ready");
   assert.equal((await run()).status, "mentions");
   post(2, "reader", "@all ready");
@@ -333,4 +367,48 @@ test("concurrent hosts auto-initialize one swarm and keep workspace selection is
     [first.swarm_dir],
   );
   assert.equal((await call("app_poll_swarm")).available_swarms.length, 2);
+});
+
+test("host board_wait parks, wakes on channel addresses and any post, and respects closure", async (t) => {
+  const { workspace, call } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace, title: "-board" });
+  const target = { swarm_dir };
+  assert.equal((await call("swarm_pane", target)).members_state.title, "-board");
+  assert((await call("board_wait", { ...target, park: true })).parked);
+  assert.equal((await call("swarm", { action: "status" })).members[0].status, "waiting");
+  await call("app_board_post", { text: "@#ops wake", channel: "ops" });
+  const wake = await call("board_wait", { ...target, timeout_ms: 0 });
+  assert(wake.woke);
+  assert.equal(wake.messages[0].text, "@#ops wake");
+  assert.equal((await call("swarm", { action: "status" })).members[0].status, "working");
+  const waiting = call("board_wait", { wake_mode: "anything", timeout_ms: 2500 });
+  await delay(100);
+  await call("app_board_post", { text: "plain" });
+  assert.equal((await waiting).messages[0].text, "plain");
+  assert((await call("board_wait", { timeout_ms: 5 })).timed_out);
+  await call("swarm", { action: "close" });
+  assert.equal((await call("board_wait")).reason, "closed");
+});
+
+test("plugin, packages, MCP and UI ship as 1.0.0 with the configured entrypoints", async (t) => {
+  const { client } = await fixture(t);
+  const json = (path) => JSON.parse(readFileSync(join(root, path)));
+  const plugin = json("plugin.json");
+  assert.equal(plugin.version, "1.0.0");
+  for (const pkg of ["engine", "ui", "agy-server"]) {
+    assert.equal(json(pkg + "/package.json").version, plugin.version);
+    const lock = json(pkg + "/package-lock.json");
+    assert.equal(lock.version, plugin.version);
+    assert.equal(lock.packages[""].version, plugin.version);
+  }
+  assert.equal(client.getServerVersion().version, plugin.version);
+  const logo = readFileSync(join(root, plugin.logo), "utf8");
+  assert.match(logo, /^<svg /);
+  assert.doesNotMatch(logo, /<script|<foreignObject|href=/i);
+  const { triad_swarm } = json("mcp_config.json").mcpServers;
+  assert.equal(triad_swarm.command, "node");
+  assert.equal(triad_swarm.args[0], "${PLUGIN_ROOT}/agy-server/dist/index.cjs");
+  assert.equal(triad_swarm.env.SWARM_UI_HTML, "${PLUGIN_ROOT}/ui/dist/board.html");
+  assert.match(readFileSync(join(root, "rules/AGENTS.md"), "utf8"), /skills\/triad\/SKILL.md/);
+  assert.match(readFileSync(join(root, "skills/triad/SKILL.md"), "utf8"), /board_wait/);
 });

@@ -1,5 +1,5 @@
 /*
- * Triad Swarm Aux Pane UI — 1:1 Native Swarm aesthetic + MCP Apps host theme sync.
+ * Triad Swarm Aux Pane UI — MCP Apps host theme sync.
  * Maps both MCP App standard variables (--color-background-*, --color-text-*, --color-border-*)
  * and Antigravity sidecar fallback tokens (--background, --foreground, --card, --primary).
  */
@@ -167,7 +167,7 @@ pre code { padding: 0; background: none; }
 }
 
 /* ------------------------------------------------------------------ */
-/* Sticky Header & Tabs (1:1 Native Swarm)                             */
+/* Sticky Header & Tabs                             */
 /* ------------------------------------------------------------------ */
 .header {
   position: sticky; top: 0; z-index: 20;
@@ -1216,3 +1216,9 @@ button.mention { border: 0; font: inherit; cursor: pointer; }
 .event-command pre { background: var(--sw-fill); border-radius: var(--r-sm); padding: 6px; }
 .event-error { color: var(--sw-error); }
 .event-system { color: var(--sw-fg-muted); }
+
+.search, .search input, .field-lbl, .member-name-wrap, .steer-bar input { min-width: 0; }
+.field-lbl select { width: 100%; }
+.msg-to, .hv-bee-row, .transcript .sec-head { flex-wrap: wrap; }
+.msg-who, .member-name-wrap, .hv-card, .goal-title, .replay-caption { overflow-wrap: anywhere; }
+.member-actions select { max-width: 100%; }

@@ -2980,7 +2980,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve3.call(this, root, ref);
+      let _sch = resolve4.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a = root.localRefs) === null || _a === void 0 ? void 0 : _a[ref];
         const { schemaId } = this.opts;
@@ -3007,7 +3007,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve3(root, ref) {
+    function resolve4(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3871,7 +3871,7 @@ var require_fast_uri = __commonJS({
       }
       return uri2;
     }
-    function resolve3(baseURI, relativeURI, options2) {
+    function resolve4(baseURI, relativeURI, options2) {
       const schemelessOptions = options2 ? Object.assign({ scheme: "null" }, options2) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4262,7 +4262,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve3,
+      resolve: resolve4,
       resolveComponent,
       equal,
       serialize,
@@ -4454,8 +4454,8 @@ var require_core = __commonJS({
           this.errors = v.errors;
         return valid;
       }
-      compile(schema, _meta) {
-        const sch = this._addSchema(schema, _meta);
+      compile(schema, _meta2) {
+        const sch = this._addSchema(schema, _meta2);
         return sch.validate || this._compileSchemaEnv(sch);
       }
       compileAsync(schema, meta) {
@@ -4464,9 +4464,9 @@ var require_core = __commonJS({
         }
         const { loadSchema } = this.opts;
         return runCompileAsync.call(this, schema, meta);
-        async function runCompileAsync(_schema, _meta) {
+        async function runCompileAsync(_schema, _meta2) {
           await loadMetaSchema.call(this, _schema.$schema);
-          const sch = this._addSchema(_schema, _meta);
+          const sch = this._addSchema(_schema, _meta2);
           return sch.validate || _compileAsync.call(this, sch);
         }
         async function loadMetaSchema($ref) {
@@ -4509,10 +4509,10 @@ var require_core = __commonJS({
         }
       }
       // Adds schema to the instance
-      addSchema(schema, key, _meta, _validateSchema = this.opts.validateSchema) {
+      addSchema(schema, key, _meta2, _validateSchema = this.opts.validateSchema) {
         if (Array.isArray(schema)) {
           for (const sch of schema)
-            this.addSchema(sch, void 0, _meta, _validateSchema);
+            this.addSchema(sch, void 0, _meta2, _validateSchema);
           return this;
         }
         let id;
@@ -4525,7 +4525,7 @@ var require_core = __commonJS({
         }
         key = (0, resolve_1.normalizeId)(key || id);
         this._checkUnique(key);
-        this.schemas[key] = this._addSchema(schema, _meta, key, _validateSchema, true);
+        this.schemas[key] = this._addSchema(schema, _meta2, key, _validateSchema, true);
         return this;
       }
       // Add schema that will be used to validate other schemas
@@ -8028,7 +8028,7 @@ var ZodType = class {
     const result2 = await (isAsync(maybeAsyncResult) ? maybeAsyncResult : Promise.resolve(maybeAsyncResult));
     return handleResult(ctx, result2);
   }
-  refine(check2, message) {
+  refine(check3, message) {
     const getIssueProperties = (val) => {
       if (typeof message === "string" || typeof message === "undefined") {
         return { message };
@@ -8039,7 +8039,7 @@ var ZodType = class {
       }
     };
     return this._refinement((val, ctx) => {
-      const result2 = check2(val);
+      const result2 = check3(val);
       const setError = () => ctx.addIssue({
         code: ZodIssueCode.custom,
         ...getIssueProperties(val)
@@ -8062,9 +8062,9 @@ var ZodType = class {
       }
     });
   }
-  refinement(check2, refinementData) {
+  refinement(check3, refinementData) {
     return this._refinement((val, ctx) => {
-      if (!check2(val)) {
+      if (!check3(val)) {
         ctx.addIssue(typeof refinementData === "function" ? refinementData(val, ctx) : refinementData);
         return false;
       } else {
@@ -8286,70 +8286,70 @@ var ZodString = class _ZodString2 extends ZodType {
     }
     const status = new ParseStatus();
     let ctx = void 0;
-    for (const check2 of this._def.checks) {
-      if (check2.kind === "min") {
-        if (input.data.length < check2.value) {
+    for (const check3 of this._def.checks) {
+      if (check3.kind === "min") {
+        if (input.data.length < check3.value) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.too_small,
-            minimum: check2.value,
+            minimum: check3.value,
             type: "string",
             inclusive: true,
             exact: false,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "max") {
-        if (input.data.length > check2.value) {
+      } else if (check3.kind === "max") {
+        if (input.data.length > check3.value) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.too_big,
-            maximum: check2.value,
+            maximum: check3.value,
             type: "string",
             inclusive: true,
             exact: false,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "length") {
-        const tooBig = input.data.length > check2.value;
-        const tooSmall = input.data.length < check2.value;
+      } else if (check3.kind === "length") {
+        const tooBig = input.data.length > check3.value;
+        const tooSmall = input.data.length < check3.value;
         if (tooBig || tooSmall) {
           ctx = this._getOrReturnCtx(input, ctx);
           if (tooBig) {
             addIssueToContext(ctx, {
               code: ZodIssueCode.too_big,
-              maximum: check2.value,
+              maximum: check3.value,
               type: "string",
               inclusive: true,
               exact: true,
-              message: check2.message
+              message: check3.message
             });
           } else if (tooSmall) {
             addIssueToContext(ctx, {
               code: ZodIssueCode.too_small,
-              minimum: check2.value,
+              minimum: check3.value,
               type: "string",
               inclusive: true,
               exact: true,
-              message: check2.message
+              message: check3.message
             });
           }
           status.dirty();
         }
-      } else if (check2.kind === "email") {
+      } else if (check3.kind === "email") {
         if (!emailRegex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "email",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "emoji") {
+      } else if (check3.kind === "emoji") {
         if (!emojiRegex) {
           emojiRegex = new RegExp(_emojiRegex, "u");
         }
@@ -8358,61 +8358,61 @@ var ZodString = class _ZodString2 extends ZodType {
           addIssueToContext(ctx, {
             validation: "emoji",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "uuid") {
+      } else if (check3.kind === "uuid") {
         if (!uuidRegex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "uuid",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "nanoid") {
+      } else if (check3.kind === "nanoid") {
         if (!nanoidRegex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "nanoid",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "cuid") {
+      } else if (check3.kind === "cuid") {
         if (!cuidRegex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "cuid",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "cuid2") {
+      } else if (check3.kind === "cuid2") {
         if (!cuid2Regex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "cuid2",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "ulid") {
+      } else if (check3.kind === "ulid") {
         if (!ulidRegex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "ulid",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "url") {
+      } else if (check3.kind === "url") {
         try {
           new URL(input.data);
         } catch {
@@ -8420,153 +8420,153 @@ var ZodString = class _ZodString2 extends ZodType {
           addIssueToContext(ctx, {
             validation: "url",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "regex") {
-        check2.regex.lastIndex = 0;
-        const testResult = check2.regex.test(input.data);
+      } else if (check3.kind === "regex") {
+        check3.regex.lastIndex = 0;
+        const testResult = check3.regex.test(input.data);
         if (!testResult) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "regex",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "trim") {
+      } else if (check3.kind === "trim") {
         input.data = input.data.trim();
-      } else if (check2.kind === "includes") {
-        if (!input.data.includes(check2.value, check2.position)) {
+      } else if (check3.kind === "includes") {
+        if (!input.data.includes(check3.value, check3.position)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.invalid_string,
-            validation: { includes: check2.value, position: check2.position },
-            message: check2.message
+            validation: { includes: check3.value, position: check3.position },
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "toLowerCase") {
+      } else if (check3.kind === "toLowerCase") {
         input.data = input.data.toLowerCase();
-      } else if (check2.kind === "toUpperCase") {
+      } else if (check3.kind === "toUpperCase") {
         input.data = input.data.toUpperCase();
-      } else if (check2.kind === "startsWith") {
-        if (!input.data.startsWith(check2.value)) {
+      } else if (check3.kind === "startsWith") {
+        if (!input.data.startsWith(check3.value)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.invalid_string,
-            validation: { startsWith: check2.value },
-            message: check2.message
+            validation: { startsWith: check3.value },
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "endsWith") {
-        if (!input.data.endsWith(check2.value)) {
+      } else if (check3.kind === "endsWith") {
+        if (!input.data.endsWith(check3.value)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.invalid_string,
-            validation: { endsWith: check2.value },
-            message: check2.message
+            validation: { endsWith: check3.value },
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "datetime") {
-        const regex = datetimeRegex(check2);
+      } else if (check3.kind === "datetime") {
+        const regex = datetimeRegex(check3);
         if (!regex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.invalid_string,
             validation: "datetime",
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "date") {
+      } else if (check3.kind === "date") {
         const regex = dateRegex;
         if (!regex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.invalid_string,
             validation: "date",
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "time") {
-        const regex = timeRegex(check2);
+      } else if (check3.kind === "time") {
+        const regex = timeRegex(check3);
         if (!regex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.invalid_string,
             validation: "time",
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "duration") {
+      } else if (check3.kind === "duration") {
         if (!durationRegex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "duration",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "ip") {
-        if (!isValidIP(input.data, check2.version)) {
+      } else if (check3.kind === "ip") {
+        if (!isValidIP(input.data, check3.version)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "ip",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "jwt") {
-        if (!isValidJWT(input.data, check2.alg)) {
+      } else if (check3.kind === "jwt") {
+        if (!isValidJWT(input.data, check3.alg)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "jwt",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "cidr") {
-        if (!isValidCidr(input.data, check2.version)) {
+      } else if (check3.kind === "cidr") {
+        if (!isValidCidr(input.data, check3.version)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "cidr",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "base64") {
+      } else if (check3.kind === "base64") {
         if (!base64Regex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "base64",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "base64url") {
+      } else if (check3.kind === "base64url") {
         if (!base64urlRegex.test(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             validation: "base64url",
             code: ZodIssueCode.invalid_string,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
       } else {
-        util.assertNever(check2);
+        util.assertNever(check3);
       }
     }
     return { status: status.value, value: input.data };
@@ -8578,10 +8578,10 @@ var ZodString = class _ZodString2 extends ZodType {
       ...errorUtil.errToObj(message)
     });
   }
-  _addCheck(check2) {
+  _addCheck(check3) {
     return new _ZodString2({
       ...this._def,
-      checks: [...this._def.checks, check2]
+      checks: [...this._def.checks, check3]
     });
   }
   email(message) {
@@ -8846,67 +8846,67 @@ var ZodNumber = class _ZodNumber extends ZodType {
     }
     let ctx = void 0;
     const status = new ParseStatus();
-    for (const check2 of this._def.checks) {
-      if (check2.kind === "int") {
+    for (const check3 of this._def.checks) {
+      if (check3.kind === "int") {
         if (!util.isInteger(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.invalid_type,
             expected: "integer",
             received: "float",
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "min") {
-        const tooSmall = check2.inclusive ? input.data < check2.value : input.data <= check2.value;
+      } else if (check3.kind === "min") {
+        const tooSmall = check3.inclusive ? input.data < check3.value : input.data <= check3.value;
         if (tooSmall) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.too_small,
-            minimum: check2.value,
+            minimum: check3.value,
             type: "number",
-            inclusive: check2.inclusive,
+            inclusive: check3.inclusive,
             exact: false,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "max") {
-        const tooBig = check2.inclusive ? input.data > check2.value : input.data >= check2.value;
+      } else if (check3.kind === "max") {
+        const tooBig = check3.inclusive ? input.data > check3.value : input.data >= check3.value;
         if (tooBig) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.too_big,
-            maximum: check2.value,
+            maximum: check3.value,
             type: "number",
-            inclusive: check2.inclusive,
+            inclusive: check3.inclusive,
             exact: false,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "multipleOf") {
-        if (floatSafeRemainder(input.data, check2.value) !== 0) {
+      } else if (check3.kind === "multipleOf") {
+        if (floatSafeRemainder(input.data, check3.value) !== 0) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.not_multiple_of,
-            multipleOf: check2.value,
-            message: check2.message
+            multipleOf: check3.value,
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "finite") {
+      } else if (check3.kind === "finite") {
         if (!Number.isFinite(input.data)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.not_finite,
-            message: check2.message
+            message: check3.message
           });
           status.dirty();
         }
       } else {
-        util.assertNever(check2);
+        util.assertNever(check3);
       }
     }
     return { status: status.value, value: input.data };
@@ -8937,10 +8937,10 @@ var ZodNumber = class _ZodNumber extends ZodType {
       ]
     });
   }
-  _addCheck(check2) {
+  _addCheck(check3) {
     return new _ZodNumber({
       ...this._def,
-      checks: [...this._def.checks, check2]
+      checks: [...this._def.checks, check3]
     });
   }
   int(message) {
@@ -9075,45 +9075,45 @@ var ZodBigInt = class _ZodBigInt extends ZodType {
     }
     let ctx = void 0;
     const status = new ParseStatus();
-    for (const check2 of this._def.checks) {
-      if (check2.kind === "min") {
-        const tooSmall = check2.inclusive ? input.data < check2.value : input.data <= check2.value;
+    for (const check3 of this._def.checks) {
+      if (check3.kind === "min") {
+        const tooSmall = check3.inclusive ? input.data < check3.value : input.data <= check3.value;
         if (tooSmall) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.too_small,
             type: "bigint",
-            minimum: check2.value,
-            inclusive: check2.inclusive,
-            message: check2.message
+            minimum: check3.value,
+            inclusive: check3.inclusive,
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "max") {
-        const tooBig = check2.inclusive ? input.data > check2.value : input.data >= check2.value;
+      } else if (check3.kind === "max") {
+        const tooBig = check3.inclusive ? input.data > check3.value : input.data >= check3.value;
         if (tooBig) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.too_big,
             type: "bigint",
-            maximum: check2.value,
-            inclusive: check2.inclusive,
-            message: check2.message
+            maximum: check3.value,
+            inclusive: check3.inclusive,
+            message: check3.message
           });
           status.dirty();
         }
-      } else if (check2.kind === "multipleOf") {
-        if (input.data % check2.value !== BigInt(0)) {
+      } else if (check3.kind === "multipleOf") {
+        if (input.data % check3.value !== BigInt(0)) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.not_multiple_of,
-            multipleOf: check2.value,
-            message: check2.message
+            multipleOf: check3.value,
+            message: check3.message
           });
           status.dirty();
         }
       } else {
-        util.assertNever(check2);
+        util.assertNever(check3);
       }
     }
     return { status: status.value, value: input.data };
@@ -9153,10 +9153,10 @@ var ZodBigInt = class _ZodBigInt extends ZodType {
       ]
     });
   }
-  _addCheck(check2) {
+  _addCheck(check3) {
     return new _ZodBigInt({
       ...this._def,
-      checks: [...this._def.checks, check2]
+      checks: [...this._def.checks, check3]
     });
   }
   positive(message) {
@@ -9276,35 +9276,35 @@ var ZodDate = class _ZodDate extends ZodType {
     }
     const status = new ParseStatus();
     let ctx = void 0;
-    for (const check2 of this._def.checks) {
-      if (check2.kind === "min") {
-        if (input.data.getTime() < check2.value) {
+    for (const check3 of this._def.checks) {
+      if (check3.kind === "min") {
+        if (input.data.getTime() < check3.value) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.too_small,
-            message: check2.message,
+            message: check3.message,
             inclusive: true,
             exact: false,
-            minimum: check2.value,
+            minimum: check3.value,
             type: "date"
           });
           status.dirty();
         }
-      } else if (check2.kind === "max") {
-        if (input.data.getTime() > check2.value) {
+      } else if (check3.kind === "max") {
+        if (input.data.getTime() > check3.value) {
           ctx = this._getOrReturnCtx(input, ctx);
           addIssueToContext(ctx, {
             code: ZodIssueCode.too_big,
-            message: check2.message,
+            message: check3.message,
             inclusive: true,
             exact: false,
-            maximum: check2.value,
+            maximum: check3.value,
             type: "date"
           });
           status.dirty();
         }
       } else {
-        util.assertNever(check2);
+        util.assertNever(check3);
       }
     }
     return {
@@ -9312,10 +9312,10 @@ var ZodDate = class _ZodDate extends ZodType {
       value: new Date(input.data.getTime())
     };
   }
-  _addCheck(check2) {
+  _addCheck(check3) {
     return new _ZodDate({
       ...this._def,
-      checks: [...this._def.checks, check2]
+      checks: [...this._def.checks, check3]
     });
   }
   min(minDate, message) {
@@ -11176,10 +11176,10 @@ function cleanParams(params, data) {
   const p2 = typeof p === "string" ? { message: p } : p;
   return p2;
 }
-function custom(check2, _params = {}, fatal) {
-  if (check2)
+function custom(check3, _params = {}, fatal) {
+  if (check3)
     return ZodAny.create().superRefine((data, ctx) => {
-      const r = check2(data);
+      const r = check3(data);
       if (r instanceof Promise) {
         return r.then((r2) => {
           if (!r2) {
@@ -13850,8 +13850,8 @@ var $ZodRegistry = class {
     this._map = /* @__PURE__ */ new Map();
     this._idmap = /* @__PURE__ */ new Map();
   }
-  add(schema, ..._meta) {
-    const meta = _meta[0];
+  add(schema, ..._meta2) {
+    const meta = _meta2[0];
     this._map.set(schema, meta);
     if (meta && typeof meta === "object" && "id" in meta) {
       if (this._idmap.has(meta.id)) {
@@ -15413,7 +15413,7 @@ var ZodType2 = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
   inst.parseAsync = async (data, params) => parseAsync2(inst, data, params, { callee: inst.parseAsync });
   inst.safeParseAsync = async (data, params) => safeParseAsync3(inst, data, params);
   inst.spa = inst.safeParseAsync;
-  inst.refine = (check2, params) => inst.check(refine(check2, params));
+  inst.refine = (check3, params) => inst.check(refine(check3, params));
   inst.superRefine = (refinement) => inst.check(superRefine(refinement));
   inst.overwrite = (fn) => inst.check(_overwrite(fn));
   inst.optional = () => optional(inst);
@@ -17664,38 +17664,38 @@ function parseBigintDef(def, refs) {
   };
   if (!def.checks)
     return res;
-  for (const check2 of def.checks) {
-    switch (check2.kind) {
+  for (const check3 of def.checks) {
+    switch (check3.kind) {
       case "min":
         if (refs.target === "jsonSchema7") {
-          if (check2.inclusive) {
-            setResponseValueAndErrors(res, "minimum", check2.value, check2.message, refs);
+          if (check3.inclusive) {
+            setResponseValueAndErrors(res, "minimum", check3.value, check3.message, refs);
           } else {
-            setResponseValueAndErrors(res, "exclusiveMinimum", check2.value, check2.message, refs);
+            setResponseValueAndErrors(res, "exclusiveMinimum", check3.value, check3.message, refs);
           }
         } else {
-          if (!check2.inclusive) {
+          if (!check3.inclusive) {
             res.exclusiveMinimum = true;
           }
-          setResponseValueAndErrors(res, "minimum", check2.value, check2.message, refs);
+          setResponseValueAndErrors(res, "minimum", check3.value, check3.message, refs);
         }
         break;
       case "max":
         if (refs.target === "jsonSchema7") {
-          if (check2.inclusive) {
-            setResponseValueAndErrors(res, "maximum", check2.value, check2.message, refs);
+          if (check3.inclusive) {
+            setResponseValueAndErrors(res, "maximum", check3.value, check3.message, refs);
           } else {
-            setResponseValueAndErrors(res, "exclusiveMaximum", check2.value, check2.message, refs);
+            setResponseValueAndErrors(res, "exclusiveMaximum", check3.value, check3.message, refs);
           }
         } else {
-          if (!check2.inclusive) {
+          if (!check3.inclusive) {
             res.exclusiveMaximum = true;
           }
-          setResponseValueAndErrors(res, "maximum", check2.value, check2.message, refs);
+          setResponseValueAndErrors(res, "maximum", check3.value, check3.message, refs);
         }
         break;
       case "multipleOf":
-        setResponseValueAndErrors(res, "multipleOf", check2.value, check2.message, refs);
+        setResponseValueAndErrors(res, "multipleOf", check3.value, check3.message, refs);
         break;
     }
   }
@@ -17751,15 +17751,15 @@ var integerDateParser = (def, refs) => {
   if (refs.target === "openApi3") {
     return res;
   }
-  for (const check2 of def.checks) {
-    switch (check2.kind) {
+  for (const check3 of def.checks) {
+    switch (check3.kind) {
       case "min":
         setResponseValueAndErrors(
           res,
           "minimum",
-          check2.value,
+          check3.value,
           // This is in milliseconds
-          check2.message,
+          check3.message,
           refs
         );
         break;
@@ -17767,9 +17767,9 @@ var integerDateParser = (def, refs) => {
         setResponseValueAndErrors(
           res,
           "maximum",
-          check2.value,
+          check3.value,
           // This is in milliseconds
-          check2.message,
+          check3.message,
           refs
         );
         break;
@@ -17915,118 +17915,118 @@ function parseStringDef(def, refs) {
     type: "string"
   };
   if (def.checks) {
-    for (const check2 of def.checks) {
-      switch (check2.kind) {
+    for (const check3 of def.checks) {
+      switch (check3.kind) {
         case "min":
-          setResponseValueAndErrors(res, "minLength", typeof res.minLength === "number" ? Math.max(res.minLength, check2.value) : check2.value, check2.message, refs);
+          setResponseValueAndErrors(res, "minLength", typeof res.minLength === "number" ? Math.max(res.minLength, check3.value) : check3.value, check3.message, refs);
           break;
         case "max":
-          setResponseValueAndErrors(res, "maxLength", typeof res.maxLength === "number" ? Math.min(res.maxLength, check2.value) : check2.value, check2.message, refs);
+          setResponseValueAndErrors(res, "maxLength", typeof res.maxLength === "number" ? Math.min(res.maxLength, check3.value) : check3.value, check3.message, refs);
           break;
         case "email":
           switch (refs.emailStrategy) {
             case "format:email":
-              addFormat(res, "email", check2.message, refs);
+              addFormat(res, "email", check3.message, refs);
               break;
             case "format:idn-email":
-              addFormat(res, "idn-email", check2.message, refs);
+              addFormat(res, "idn-email", check3.message, refs);
               break;
             case "pattern:zod":
-              addPattern(res, zodPatterns.email, check2.message, refs);
+              addPattern(res, zodPatterns.email, check3.message, refs);
               break;
           }
           break;
         case "url":
-          addFormat(res, "uri", check2.message, refs);
+          addFormat(res, "uri", check3.message, refs);
           break;
         case "uuid":
-          addFormat(res, "uuid", check2.message, refs);
+          addFormat(res, "uuid", check3.message, refs);
           break;
         case "regex":
-          addPattern(res, check2.regex, check2.message, refs);
+          addPattern(res, check3.regex, check3.message, refs);
           break;
         case "cuid":
-          addPattern(res, zodPatterns.cuid, check2.message, refs);
+          addPattern(res, zodPatterns.cuid, check3.message, refs);
           break;
         case "cuid2":
-          addPattern(res, zodPatterns.cuid2, check2.message, refs);
+          addPattern(res, zodPatterns.cuid2, check3.message, refs);
           break;
         case "startsWith":
-          addPattern(res, RegExp(`^${escapeLiteralCheckValue(check2.value, refs)}`), check2.message, refs);
+          addPattern(res, RegExp(`^${escapeLiteralCheckValue(check3.value, refs)}`), check3.message, refs);
           break;
         case "endsWith":
-          addPattern(res, RegExp(`${escapeLiteralCheckValue(check2.value, refs)}$`), check2.message, refs);
+          addPattern(res, RegExp(`${escapeLiteralCheckValue(check3.value, refs)}$`), check3.message, refs);
           break;
         case "datetime":
-          addFormat(res, "date-time", check2.message, refs);
+          addFormat(res, "date-time", check3.message, refs);
           break;
         case "date":
-          addFormat(res, "date", check2.message, refs);
+          addFormat(res, "date", check3.message, refs);
           break;
         case "time":
-          addFormat(res, "time", check2.message, refs);
+          addFormat(res, "time", check3.message, refs);
           break;
         case "duration":
-          addFormat(res, "duration", check2.message, refs);
+          addFormat(res, "duration", check3.message, refs);
           break;
         case "length":
-          setResponseValueAndErrors(res, "minLength", typeof res.minLength === "number" ? Math.max(res.minLength, check2.value) : check2.value, check2.message, refs);
-          setResponseValueAndErrors(res, "maxLength", typeof res.maxLength === "number" ? Math.min(res.maxLength, check2.value) : check2.value, check2.message, refs);
+          setResponseValueAndErrors(res, "minLength", typeof res.minLength === "number" ? Math.max(res.minLength, check3.value) : check3.value, check3.message, refs);
+          setResponseValueAndErrors(res, "maxLength", typeof res.maxLength === "number" ? Math.min(res.maxLength, check3.value) : check3.value, check3.message, refs);
           break;
         case "includes": {
-          addPattern(res, RegExp(escapeLiteralCheckValue(check2.value, refs)), check2.message, refs);
+          addPattern(res, RegExp(escapeLiteralCheckValue(check3.value, refs)), check3.message, refs);
           break;
         }
         case "ip": {
-          if (check2.version !== "v6") {
-            addFormat(res, "ipv4", check2.message, refs);
+          if (check3.version !== "v6") {
+            addFormat(res, "ipv4", check3.message, refs);
           }
-          if (check2.version !== "v4") {
-            addFormat(res, "ipv6", check2.message, refs);
+          if (check3.version !== "v4") {
+            addFormat(res, "ipv6", check3.message, refs);
           }
           break;
         }
         case "base64url":
-          addPattern(res, zodPatterns.base64url, check2.message, refs);
+          addPattern(res, zodPatterns.base64url, check3.message, refs);
           break;
         case "jwt":
-          addPattern(res, zodPatterns.jwt, check2.message, refs);
+          addPattern(res, zodPatterns.jwt, check3.message, refs);
           break;
         case "cidr": {
-          if (check2.version !== "v6") {
-            addPattern(res, zodPatterns.ipv4Cidr, check2.message, refs);
+          if (check3.version !== "v6") {
+            addPattern(res, zodPatterns.ipv4Cidr, check3.message, refs);
           }
-          if (check2.version !== "v4") {
-            addPattern(res, zodPatterns.ipv6Cidr, check2.message, refs);
+          if (check3.version !== "v4") {
+            addPattern(res, zodPatterns.ipv6Cidr, check3.message, refs);
           }
           break;
         }
         case "emoji":
-          addPattern(res, zodPatterns.emoji(), check2.message, refs);
+          addPattern(res, zodPatterns.emoji(), check3.message, refs);
           break;
         case "ulid": {
-          addPattern(res, zodPatterns.ulid, check2.message, refs);
+          addPattern(res, zodPatterns.ulid, check3.message, refs);
           break;
         }
         case "base64": {
           switch (refs.base64Strategy) {
             case "format:binary": {
-              addFormat(res, "binary", check2.message, refs);
+              addFormat(res, "binary", check3.message, refs);
               break;
             }
             case "contentEncoding:base64": {
-              setResponseValueAndErrors(res, "contentEncoding", "base64", check2.message, refs);
+              setResponseValueAndErrors(res, "contentEncoding", "base64", check3.message, refs);
               break;
             }
             case "pattern:zod": {
-              addPattern(res, zodPatterns.base64, check2.message, refs);
+              addPattern(res, zodPatterns.base64, check3.message, refs);
               break;
             }
           }
           break;
         }
         case "nanoid": {
-          addPattern(res, zodPatterns.nanoid, check2.message, refs);
+          addPattern(res, zodPatterns.nanoid, check3.message, refs);
         }
         case "toLowerCase":
         case "toUpperCase":
@@ -18034,7 +18034,7 @@ function parseStringDef(def, refs) {
           break;
         default:
           /* @__PURE__ */ ((_) => {
-          })(check2);
+          })(check3);
       }
     }
   }
@@ -18404,42 +18404,42 @@ function parseNumberDef(def, refs) {
   };
   if (!def.checks)
     return res;
-  for (const check2 of def.checks) {
-    switch (check2.kind) {
+  for (const check3 of def.checks) {
+    switch (check3.kind) {
       case "int":
         res.type = "integer";
-        addErrorMessage(res, "type", check2.message, refs);
+        addErrorMessage(res, "type", check3.message, refs);
         break;
       case "min":
         if (refs.target === "jsonSchema7") {
-          if (check2.inclusive) {
-            setResponseValueAndErrors(res, "minimum", check2.value, check2.message, refs);
+          if (check3.inclusive) {
+            setResponseValueAndErrors(res, "minimum", check3.value, check3.message, refs);
           } else {
-            setResponseValueAndErrors(res, "exclusiveMinimum", check2.value, check2.message, refs);
+            setResponseValueAndErrors(res, "exclusiveMinimum", check3.value, check3.message, refs);
           }
         } else {
-          if (!check2.inclusive) {
+          if (!check3.inclusive) {
             res.exclusiveMinimum = true;
           }
-          setResponseValueAndErrors(res, "minimum", check2.value, check2.message, refs);
+          setResponseValueAndErrors(res, "minimum", check3.value, check3.message, refs);
         }
         break;
       case "max":
         if (refs.target === "jsonSchema7") {
-          if (check2.inclusive) {
-            setResponseValueAndErrors(res, "maximum", check2.value, check2.message, refs);
+          if (check3.inclusive) {
+            setResponseValueAndErrors(res, "maximum", check3.value, check3.message, refs);
           } else {
-            setResponseValueAndErrors(res, "exclusiveMaximum", check2.value, check2.message, refs);
+            setResponseValueAndErrors(res, "exclusiveMaximum", check3.value, check3.message, refs);
           }
         } else {
-          if (!check2.inclusive) {
+          if (!check3.inclusive) {
             res.exclusiveMaximum = true;
           }
-          setResponseValueAndErrors(res, "maximum", check2.value, check2.message, refs);
+          setResponseValueAndErrors(res, "maximum", check3.value, check3.message, refs);
         }
         break;
       case "multipleOf":
-        setResponseValueAndErrors(res, "multipleOf", check2.value, check2.message, refs);
+        setResponseValueAndErrors(res, "multipleOf", check3.value, check3.message, refs);
         break;
     }
   }
@@ -19383,7 +19383,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
+        await new Promise((resolve4) => setTimeout(resolve4, pollInterval));
         options2?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -19400,7 +19400,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options2) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options2 ?? {};
-    return new Promise((resolve3, reject) => {
+    return new Promise((resolve4, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -19478,7 +19478,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve3(parseResult.data);
+            resolve4(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -19740,12 +19740,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve3, reject) => {
+    return new Promise((resolve4, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve3, interval);
+      const timeoutId = setTimeout(resolve4, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -20885,7 +20885,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
+      await new Promise((resolve4) => setTimeout(resolve4, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -21215,7 +21215,7 @@ var McpServer = class {
     }
     return registeredPrompt;
   }
-  _createRegisteredTool(name, title, description, inputSchema, outputSchema, annotations, execution, _meta, handler) {
+  _createRegisteredTool(name, title, description, inputSchema, outputSchema, annotations, execution, _meta2, handler) {
     validateAndWarnToolName(name);
     const registeredTool = {
       title,
@@ -21224,7 +21224,7 @@ var McpServer = class {
       outputSchema: getZodSchemaObject(outputSchema),
       annotations,
       execution,
-      _meta,
+      _meta: _meta2,
       handler,
       enabled: true,
       disable: () => registeredTool.update({ enabled: false }),
@@ -21301,8 +21301,8 @@ var McpServer = class {
     if (this._registeredTools[name]) {
       throw new Error(`Tool ${name} is already registered`);
     }
-    const { title, description, inputSchema, outputSchema, annotations, _meta } = config2;
-    return this._createRegisteredTool(name, title, description, inputSchema, outputSchema, annotations, { taskSupport: "forbidden" }, _meta, cb);
+    const { title, description, inputSchema, outputSchema, annotations, _meta: _meta2 } = config2;
+    return this._createRegisteredTool(name, title, description, inputSchema, outputSchema, annotations, { taskSupport: "forbidden" }, _meta2, cb);
   }
   prompt(name, ...rest) {
     if (this._registeredPrompts[name]) {
@@ -21549,20 +21549,20 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve3) => {
+    return new Promise((resolve4) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve3();
+        resolve4();
       } else {
-        this._stdout.once("drain", resolve3);
+        this._stdout.once("drain", resolve4);
       }
     });
   }
 };
 
 // src/index.ts
-var import_node_fs5 = require("node:fs");
-var import_node_path5 = require("node:path");
+var import_node_fs6 = require("node:fs");
+var import_node_path6 = require("node:path");
 var import_node_crypto = require("node:crypto");
 
 // ../engine/src/fsx.ts
@@ -21597,6 +21597,9 @@ function readJson(file) {
 }
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString();
+}
+function sleep(ms) {
+  return new Promise((resolve4) => setTimeout(resolve4, ms));
 }
 var sleepCell = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
@@ -21650,55 +21653,9 @@ function isPidAlive(pid) {
   }
 }
 
-// src/engine_bridge.ts
-var import_node_child_process = require("node:child_process");
-var import_node_fs2 = require("node:fs");
-var import_node_os = require("node:os");
-var import_node_path2 = require("node:path");
-var import_node_util = require("node:util");
-function options(paths2) {
-  const path = [process.env.PATH, (0, import_node_path2.join)((0, import_node_os.homedir)(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(
-    import_node_path2.delimiter
-  );
-  return {
-    env: { ...process.env, PATH: path, SWARM_ENGINE_ROOT: (0, import_node_path2.resolve)(paths2.pluginRoot, "engine") },
-    encoding: "utf8",
-    maxBuffer: 32 * 1024 * 1024
-  };
-}
-function initialize(paths2, workspace, title) {
-  const args = ["init", "--workspace", workspace];
-  if (title) args.push("--title", title);
-  return JSON.parse((0, import_node_child_process.execFileSync)(paths2.engineBinPath, args, options(paths2)));
-}
-async function engine(paths2, args, payload) {
-  const tmp = payload && (0, import_node_fs2.mkdtempSync)((0, import_node_path2.join)((0, import_node_os.tmpdir)(), "swarm-payload-"));
-  try {
-    if (tmp) {
-      const file = (0, import_node_path2.join)(tmp, "payload.json");
-      (0, import_node_fs2.writeFileSync)(file, JSON.stringify(payload), { mode: 384 });
-      args.push("--payload-file", file);
-    }
-    const result2 = await (0, import_node_util.promisify)(import_node_child_process.execFile)(paths2.engineBinPath, args, options(paths2));
-    return JSON.parse(result2.stdout);
-  } catch (err) {
-    const failure = err;
-    if (args[0] === "doctor" && failure.stdout?.trim()) return JSON.parse(failure.stdout);
-    throw new Error(failure.stderr?.trim() || failure.message);
-  } finally {
-    if (tmp) (0, import_node_fs2.rmSync)(tmp, { recursive: true, force: true });
-  }
-}
-
-// src/state_bus.ts
-var import_node_fs4 = require("node:fs");
-var import_node_url = require("node:url");
-var import_node_os2 = require("node:os");
-var import_node_path4 = require("node:path");
-
 // ../engine/src/board_store.ts
-var import_node_fs3 = require("node:fs");
-var import_node_path3 = require("node:path");
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = require("node:path");
 
 // ../engine/src/channels.ts
 var MAIN_CHANNEL = "main";
@@ -21838,6 +21795,8 @@ function activeChannelsAtEachMessage(registry3, msgs) {
   const archivedSeq = /* @__PURE__ */ new Map();
   for (const m of msgs) {
     const c = controlOfMessage(m);
+    const channel = channelOfMessage(m);
+    if (!createdSeq.has(channel)) createdSeq.set(channel, m.seq);
     if (c?.op === "create") createdSeq.set(c.channel, m.seq);
     if (c?.op === "archive") archivedSeq.set(c.channel, m.seq);
   }
@@ -21855,9 +21814,11 @@ function activeChannelsAtEachMessage(registry3, msgs) {
 }
 function mentionsMemberInContext(text, memberName, effSet, isActiveChannel) {
   if (mentionsMember(text, memberName)) return true;
+  const channels = extractChannelMentions(text);
+  if (channels.includes(MAIN_CHANNEL)) return true;
   if (!isActiveChannel) return false;
   const seesAll = effSet.includes(ALL_CHANNELS);
-  return extractChannelMentions(text).some(
+  return channels.some(
     (ch) => ch !== MAIN_CHANNEL && (seesAll || effSet.includes(ch)) && isActiveChannel(ch)
   );
 }
@@ -21874,6 +21835,7 @@ function computeMemberBoardView(memberName, member, msgs, registry3 = buildChann
   const sets = channelsAtEachMessage(memberName, member.channels, msgs);
   const active = activeChannelsAtEachMessage(registry3, msgs);
   const lastRead = member.last_read_seq ?? 0;
+  const read = new Set(member.read_seqs);
   const visible = [];
   const unread = [];
   for (let i = 0; i < msgs.length; i += 1) {
@@ -21881,22 +21843,40 @@ function computeMemberBoardView(memberName, member, msgs, registry3 = buildChann
     const eff = effectiveChannels(member.role, sets[i], memberName);
     if (!memberSeesMessage(memberName, eff, m, active[i])) continue;
     visible.push(m);
-    if (m.seq > lastRead && countsAsUnread(m) && m.agent !== memberName) {
+    if (m.seq > lastRead && !read.has(m.seq) && countsAsUnread(m) && m.agent !== memberName) {
       unread.push(m);
     }
   }
   return { visible, unread, unreadCount: unread.length, registry: registry3 };
 }
+function messageWakesMember(memberName, member, msg, registry3) {
+  if (member.status === "killed") return false;
+  if (msg.agent === memberName) return false;
+  if (!countsAsUnread(msg) || msg.kind === "system") return false;
+  const eff = effectiveChannels(member.role, member.channels, memberName);
+  const isActive = (ch) => {
+    const found = registry3.find((r) => r.name === ch);
+    return Boolean(found && !found.archived);
+  };
+  if (member.wake_mode === "anything" || member.quota_paused_at !== void 0) {
+    return memberSeesMessage(memberName, eff, msg, isActive);
+  }
+  return mentionsMemberInContext(msg.text, memberName, eff, isActive);
+}
 
 // ../engine/src/board_store.ts
 var TAIL_WINDOW = 64 * 1024;
-var MENTION_RE = /(?:^|[^\p{L}\p{Nd}_@-])@([A-Za-z0-9][A-Za-z0-9_-]*)/gu;
-var REF_RE = /(?:^|[^\w&])#(\d{1,7})\b/g;
+var MENTION_RE = /(?<![\p{L}\p{Nd}_-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{Nd}_-])/giu;
+var REF_RE = /(?<![\w&])#(\d+)\b/g;
 function extractMentions(text) {
-  return Array.from(new Set(Array.from(text.matchAll(MENTION_RE), (m) => m[1])));
+  return Array.from(new Set(Array.from(text.matchAll(MENTION_RE), (m) => m[1].toLowerCase())));
 }
 function extractRefs(text) {
-  return Array.from(new Set(Array.from(text.matchAll(REF_RE), (m) => Number(m[1]))));
+  return Array.from(
+    new Set(
+      Array.from(text.matchAll(REF_RE), (m) => Number(m[1])).filter((n) => n > 0 && Number.isSafeInteger(n))
+    )
+  );
 }
 function parseBoardLine(line) {
   try {
@@ -21911,8 +21891,8 @@ var BoardStore = class {
   lockDir;
   constructor(runDir) {
     ensureDir(runDir);
-    this.file = (0, import_node_path3.join)(runDir, "board.jsonl");
-    this.lockDir = (0, import_node_path3.join)(runDir, "board.jsonl.lock");
+    this.file = (0, import_node_path2.join)(runDir, "board.jsonl");
+    this.lockDir = (0, import_node_path2.join)(runDir, "board.jsonl.lock");
   }
   /** Allocate sequence numbers under the same lock as the append. */
   append(input) {
@@ -21924,7 +21904,7 @@ var BoardStore = class {
       const allFlag = rosterParsed ? rosterParsed.all : /(?:^|[^\w@/])@all\b/i.test(text);
       const chMentions = extractChannelMentions(text);
       const mergedMentions = Array.from(
-        /* @__PURE__ */ new Set([...input.mentions ?? [], ...rosterParsed ? rosterParsed.mentions : [], ...rawMentions])
+        /* @__PURE__ */ new Set([...input.mentions ?? [], ...rosterParsed?.mentions ?? rawMentions])
       );
       const message = {
         seq: lastSeq + 1,
@@ -21941,22 +21921,22 @@ var BoardStore = class {
         kind: input.kind ?? (input.control ? "control" : "post"),
         ...input.control ? { control: input.control } : {}
       };
-      (0, import_node_fs3.appendFileSync)(this.file, `${endsWithNewline ? "" : "\n"}${JSON.stringify(message)}
+      (0, import_node_fs2.appendFileSync)(this.file, `${endsWithNewline ? "" : "\n"}${JSON.stringify(message)}
 `, "utf8");
       return message;
     });
   }
   tailInfo() {
-    if (!(0, import_node_fs3.existsSync)(this.file)) return { lastSeq: 0, endsWithNewline: true };
-    const size = (0, import_node_fs3.statSync)(this.file).size;
+    if (!(0, import_node_fs2.existsSync)(this.file)) return { lastSeq: 0, endsWithNewline: true };
+    const size = (0, import_node_fs2.statSync)(this.file).size;
     if (size === 0) return { lastSeq: 0, endsWithNewline: true };
     const start = Math.max(0, size - TAIL_WINDOW);
     const buf = Buffer.alloc(size - start);
-    const fd = (0, import_node_fs3.openSync)(this.file, "r");
+    const fd = (0, import_node_fs2.openSync)(this.file, "r");
     try {
-      (0, import_node_fs3.readSync)(fd, buf, 0, buf.length, start);
+      (0, import_node_fs2.readSync)(fd, buf, 0, buf.length, start);
     } finally {
-      (0, import_node_fs3.closeSync)(fd);
+      (0, import_node_fs2.closeSync)(fd);
     }
     const chunk = buf.toString("utf8");
     const lines = chunk.split("\n");
@@ -21978,16 +21958,16 @@ var BoardStore = class {
    * for the next call, so a concurrent append is never half-consumed.
    */
   readFrom(offset = 0, afterSeq = 0) {
-    if (!(0, import_node_fs3.existsSync)(this.file)) return { messages: [], nextOffset: 0, lastSeq: afterSeq };
-    const size = (0, import_node_fs3.statSync)(this.file).size;
+    if (!(0, import_node_fs2.existsSync)(this.file)) return { messages: [], nextOffset: 0, lastSeq: afterSeq };
+    const size = (0, import_node_fs2.statSync)(this.file).size;
     if (offset > size) offset = 0;
     if (size === offset) return { messages: [], nextOffset: offset, lastSeq: afterSeq };
     const buf = Buffer.alloc(size - offset);
-    const fd = (0, import_node_fs3.openSync)(this.file, "r");
+    const fd = (0, import_node_fs2.openSync)(this.file, "r");
     try {
-      (0, import_node_fs3.readSync)(fd, buf, 0, buf.length, offset);
+      (0, import_node_fs2.readSync)(fd, buf, 0, buf.length, offset);
     } finally {
-      (0, import_node_fs3.closeSync)(fd);
+      (0, import_node_fs2.closeSync)(fd);
     }
     const lastNewline = buf.lastIndexOf(10);
     if (lastNewline < 0) return { messages: [], nextOffset: offset, lastSeq: afterSeq };
@@ -22003,63 +21983,259 @@ var BoardStore = class {
   }
 };
 function readDoc(dir, name) {
-  const doc = readJson((0, import_node_path3.join)(dir, name));
+  const doc = readJson((0, import_node_path2.join)(dir, name));
   if (!doc) throw new Error(`Missing or invalid ${name} in ${dir}`);
   return doc;
 }
 var readMembersDoc = (dir) => readDoc(dir, "members.json");
 var readOverviewDoc = (dir) => readDoc(dir, "overview.json");
+function mutateMembersDoc(dir, fn) {
+  return withFileLock((0, import_node_path2.join)(dir, "members.json.lock"), () => {
+    const doc = readMembersDoc(dir);
+    const result2 = fn(doc);
+    doc.updated_at = nowIso();
+    atomicWriteJson((0, import_node_path2.join)(dir, "members.json"), doc);
+    return result2;
+  });
+}
 function transcriptFile(dir, member) {
   if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(member)) throw new Error("Invalid transcript member");
-  return (0, import_node_path3.join)(dir, "transcripts", member + ".jsonl");
+  return (0, import_node_path2.join)(dir, "transcripts", member + ".jsonl");
 }
 function readTranscript(dir, member, opts = {}) {
   const file = transcriptFile(dir, member);
-  if (!(0, import_node_fs3.existsSync)(file)) return [];
-  const raw = (0, import_node_fs3.readFileSync)(file, "utf8");
+  if (!(0, import_node_fs2.existsSync)(file)) return [];
+  const raw = (0, import_node_fs2.readFileSync)(file, "utf8");
   const lines = raw.split("\n").slice(0, -1);
   const index = opts.sinceIndex ?? 0;
   const start = index < 0 ? Math.max(0, lines.length + index) : index;
   return lines.slice(start, opts.limit === void 0 ? void 0 : Math.max(0, start) + opts.limit).map((l) => JSON.parse(l));
 }
 
+// ../engine/src/config.ts
+var import_node_fs3 = require("node:fs");
+var import_node_path3 = require("node:path");
+var EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+function check2(ok, field) {
+  if (!ok) throw new Error(`Invalid models.json field: ${field}`);
+}
+var string3 = (v) => typeof v === "string" && !!v.trim();
+var strings = (v) => Array.isArray(v) && v.every(string3);
+var positive = (v) => Number.isSafeInteger(v) && Number(v) > 0;
+function loadConfig(root = (0, import_node_path3.resolve)(process.env.SWARM_ENGINE_ROOT || (0, import_node_path3.resolve)(__dirname, ".."))) {
+  const cfg = JSON.parse(
+    (0, import_node_fs3.readFileSync)(process.env.SWARM_MODELS_FILE || (0, import_node_path3.resolve)(root, "../models.json"), "utf8")
+  );
+  check2(cfg?.version === 2, "version");
+  check2(cfg.models && typeof cfg.models === "object" && !Array.isArray(cfg.models), "models");
+  check2(string3(cfg.default_model) && Object.hasOwn(cfg.models, cfg.default_model), "default_model");
+  for (const [alias, m] of Object.entries(cfg.models)) {
+    check2(
+      string3(alias) && m && ["claude", "codex"].includes(m.runtime) && m.provider === m.runtime && [m.slug, m.display_name, m.board_model].every(string3) && typeof m.suggested === "boolean" && (m.reasoning_effort === void 0 || EFFORT_LEVELS.some((level) => level === m.reasoning_effort)),
+      `models.${alias}`
+    );
+  }
+  for (const runtime of ["claude", "codex"]) {
+    const r = cfg.runtimes?.[runtime];
+    check2(
+      r && string3(r.bin) && [r.base_args, r.readonly_args, r.worker_args, r.forbidden_args].every(strings),
+      `runtimes.${runtime}`
+    );
+    const key = runtime.toUpperCase() + "_BIN";
+    r.bin = process.env["SWARM_" + key] || r.bin;
+    assertAllowedArgs(cfg, runtime, [...r.base_args, ...r.readonly_args, ...r.worker_args]);
+    check2(positive(cfg.concurrency?.per_runtime?.[runtime]), `concurrency.per_runtime.${runtime}`);
+  }
+  check2(strings(cfg.runtimes.claude.worker_allowed_tools), "worker_allowed_tools");
+  check2(strings(cfg.runtimes.codex.config_overrides), "config_overrides");
+  assertAllowedArgs(cfg, "codex", cfg.runtimes.codex.config_overrides);
+  check2(
+    strings(cfg.auth_isolation?.strip_env) && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"].every(
+      (k) => cfg.auth_isolation.strip_env.includes(k)
+    ),
+    "auth_isolation.strip_env"
+  );
+  check2(positive(cfg.concurrency.max_total), "concurrency.max_total");
+  for (const key of ["doctor_probe_ms", "worker_turn_ms", "idle_stall_ms", "daemon_idle_exit_ms"])
+    check2(positive(cfg.timeouts?.[key]), `timeouts.${key}`);
+  check2(string3(cfg.quota?.pattern), "quota.pattern");
+  new RegExp(cfg.quota.pattern, "i");
+  check2(
+    strings(cfg.worktree?.symlink_if_present) && cfg.worktree.symlink_if_present.every(
+      (n) => /^[\w.-]+$/.test(n) && ![".", "..", ".git", ".swarm"].includes(n)
+    ),
+    "worktree.symlink_if_present"
+  );
+  check2(
+    string3(cfg.worktree.commit_author?.name) && string3(cfg.worktree.commit_author?.email),
+    "worktree.commit_author"
+  );
+  return { ...cfg, cliBundle: (0, import_node_path3.resolve)(root, "dist/swarm-engine.cjs") };
+}
+function assertAllowedArgs(cfg, runtime, args) {
+  const forbidden = /* @__PURE__ */ new Set([
+    ...cfg.runtimes[runtime].forbidden_args,
+    ...runtime === "claude" ? ["--bare", "--strict-mcp-config", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"] : ["--dangerously-bypass-approvals-and-sandbox", "--yolo"]
+  ]);
+  for (const [i, arg] of args.entries())
+    if (forbidden.has(arg.split("=")[0]) || runtime === "claude" && (arg === "--permission-mode=bypassPermissions" || arg === "--permission-mode" && args[i + 1] === "bypassPermissions") || runtime === "codex" && /(?:\b|^-s)danger-full-access\b/i.test(arg))
+      throw new Error(`Forbidden ${runtime} flag: ${arg}`);
+}
+
+// ../engine/src/swarm_ops.ts
+function getMember(d, name) {
+  if (!Object.hasOwn(d.members, name)) throw new Error(`Unknown member @${name}`);
+  return d.members[name];
+}
+function inbox(name, m, all) {
+  if (!all.length || m.last_read_seq >= all[all.length - 1].seq || m.killed) return { unread: [], waking: [] };
+  const view = computeMemberBoardView(name, m, all);
+  const sets = channelsAtEachMessage(name, m.channels, all);
+  const activeAt = activeChannelsAtEachMessage(view.registry, all);
+  const indices = new Map(all.map((msg, i) => [msg.seq, i]));
+  const waking = view.unread.filter((msg) => {
+    if (m.quota_paused_at !== void 0) return msg.seq > m.quota_paused_at && msg.kind !== "system";
+    const i = indices.get(msg.seq);
+    const member = { ...m, channels: sets[i] };
+    if (!extractChannelMentions(msg.text).length) return messageWakesMember(name, member, msg, view.registry);
+    const registry3 = view.registry.filter((ch) => activeAt[i]?.(ch.name)).map((ch) => ({ ...ch, archived: false }));
+    return messageWakesMember(name, member, msg, registry3);
+  });
+  return { unread: view.unread, waking };
+}
+async function boardWait(opts) {
+  const { swarmDir, agent } = opts;
+  for (const n of [opts.timeoutMs, opts.sinceSeq])
+    if (n !== void 0 && (!Number.isSafeInteger(n) || n < 0)) throw new Error("Invalid wait parameter");
+  const board = new BoardStore(swarmDir);
+  const deadline = Date.now() + Math.min(18e4, Math.max(0, opts.timeoutMs ?? 3e4));
+  const initial = getMember(readMembersDoc(swarmDir), agent);
+  const baseline = opts.sinceSeq ?? initial.last_read_seq;
+  const mode2 = opts.wakeMode ?? initial.wake_mode ?? "mentions";
+  let head = -1;
+  for (; ; ) {
+    const snapshot = readMembersDoc(swarmDir);
+    const m = getMember(snapshot, agent);
+    if (m.killed || snapshot.status === "closed")
+      return { ok: false, woke: false, reason: m.killed ? "killed" : "closed", messages: [] };
+    if (board.headSeq() !== head) {
+      const result2 = mutateMembersDoc(swarmDir, (d) => {
+        const rec = getMember(d, agent);
+        if (rec.killed || d.status === "closed") return;
+        const msgs = board.readAll();
+        head = msgs.at(-1)?.seq ?? 0;
+        const { unread, waking } = inbox(
+          agent,
+          {
+            ...rec,
+            last_read_seq: baseline,
+            wake_mode: mode2,
+            read_seqs: opts.sinceSeq === void 0 ? rec.read_seqs : void 0
+          },
+          msgs
+        );
+        const woke = waking.length > 0;
+        Object.assign(rec, {
+          status: woke ? "working" : "waiting",
+          wake_mode: mode2,
+          wait_since: woke ? null : rec.wait_since ?? nowIso(),
+          activity: woke ? "Reading board" : "Waiting on board",
+          updated_at: nowIso()
+        });
+        if (woke) {
+          rec.last_read_seq = Math.max(rec.last_read_seq, head);
+          delete rec.read_seqs;
+        }
+        return { ok: true, woke, parked: !woke, head_seq: head, messages: woke ? unread : [], wake_mode: mode2 };
+      });
+      if (!result2) continue;
+      if (result2.woke || opts.park || opts.timeoutMs === 0) return result2;
+    }
+    if (Date.now() >= deadline)
+      return { ok: true, woke: false, parked: true, timed_out: true, head_seq: head, messages: [] };
+    await sleep(Math.min(100, deadline - Date.now()));
+  }
+}
+
+// src/engine_bridge.ts
+var import_node_child_process = require("node:child_process");
+var import_node_fs4 = require("node:fs");
+var import_node_os = require("node:os");
+var import_node_path4 = require("node:path");
+var import_node_util = require("node:util");
+function options(paths2) {
+  const path = [process.env.PATH, (0, import_node_path4.join)((0, import_node_os.homedir)(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(
+    import_node_path4.delimiter
+  );
+  return {
+    env: { ...process.env, PATH: path, SWARM_ENGINE_ROOT: (0, import_node_path4.resolve)(paths2.pluginRoot, "engine") },
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024
+  };
+}
+function initialize(paths2, workspace, title) {
+  const args = ["init", "--workspace", workspace];
+  if (title) args.push("--title=" + title);
+  return JSON.parse((0, import_node_child_process.execFileSync)(paths2.engineBinPath, args, options(paths2)));
+}
+async function engine(paths2, args, payload) {
+  const tmp = payload && (0, import_node_fs4.mkdtempSync)((0, import_node_path4.join)((0, import_node_os.tmpdir)(), "swarm-payload-"));
+  try {
+    if (tmp) {
+      const file = (0, import_node_path4.join)(tmp, "payload.json");
+      (0, import_node_fs4.writeFileSync)(file, JSON.stringify(payload), { mode: 384 });
+      args.push("--payload-file", file);
+    }
+    const result2 = await (0, import_node_util.promisify)(import_node_child_process.execFile)(paths2.engineBinPath, args, options(paths2));
+    return JSON.parse(result2.stdout);
+  } catch (err) {
+    const failure = err;
+    if (args[0] === "doctor" && failure.stdout?.trim()) return JSON.parse(failure.stdout);
+    throw new Error(failure.stderr?.trim() || failure.message);
+  } finally {
+    if (tmp) (0, import_node_fs4.rmSync)(tmp, { recursive: true, force: true });
+  }
+}
+
 // src/state_bus.ts
+var import_node_fs5 = require("node:fs");
+var import_node_url = require("node:url");
+var import_node_os2 = require("node:os");
+var import_node_path5 = require("node:path");
 function resolveServerPaths(argv) {
   const flag = (name) => {
     const prefix = "--" + name + "=";
     return argv.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
   };
-  const path = (...values) => (0, import_node_path4.resolve)(values.find((v) => v && !v.includes("${")));
+  const path = (...values) => (0, import_node_path5.resolve)(values.find((v) => v && !v.includes("${")));
   const env = process.env;
   const pluginRoot = path(
     flag("plugin-root"),
     env.SWARM_PLUGIN_ROOT,
-    env.TRIAD_PLUGIN_ROOT,
     env.PLUGIN_ROOT,
-    (0, import_node_path4.resolve)(__dirname, "../..")
+    (0, import_node_path5.resolve)(__dirname, "../..")
   );
   const dataDir = path(
     flag("data-dir"),
     env.SWARM_PLUGIN_DATA,
-    env.TRIAD_PLUGIN_DATA,
     env.PLUGIN_DATA,
-    (0, import_node_path4.join)((0, import_node_os2.homedir)(), ".gemini/antigravity/triad-swarm-data")
+    (0, import_node_path5.join)((0, import_node_os2.homedir)(), ".gemini/antigravity/triad-swarm-data")
   );
-  (0, import_node_fs4.mkdirSync)(dataDir, { recursive: true });
+  (0, import_node_fs5.mkdirSync)(dataDir, { recursive: true });
   return {
     pluginRoot,
     dataDir,
-    uiHtmlPath: path(env.SWARM_UI_HTML, env.TRIAD_UI_HTML, (0, import_node_path4.join)(pluginRoot, "ui/dist/board.html")),
-    engineBinPath: (0, import_node_path4.join)(pluginRoot, "engine/bin/swarm-engine"),
-    watcher_script: (0, import_node_path4.join)(pluginRoot, "skills/triad/scripts/watch_board.mjs")
+    uiHtmlPath: path(env.SWARM_UI_HTML, (0, import_node_path5.join)(pluginRoot, "ui/dist/board.html")),
+    engineBinPath: (0, import_node_path5.join)(pluginRoot, "engine/bin/swarm-engine"),
+    watcher_script: (0, import_node_path5.join)(pluginRoot, "skills/triad/scripts/watch_board.mjs")
   };
 }
 function registry2(paths2) {
-  return readJson((0, import_node_path4.join)(paths2.dataDir, "active_swarms.json")) ?? { swarms: [] };
+  return readJson((0, import_node_path5.join)(paths2.dataDir, "active_swarms.json")) ?? { swarms: [] };
 }
 var rosters = /* @__PURE__ */ new Map();
 function roster(dir) {
-  const st = (0, import_node_fs4.statSync)((0, import_node_path4.join)(dir, "members.json"));
+  const st = (0, import_node_fs5.statSync)((0, import_node_path5.join)(dir, "members.json"));
   const version2 = [st.ino, st.size, st.mtimeMs].join(":");
   const cached2 = rosters.get(dir);
   if (cached2?.version === version2) return cached2.doc;
@@ -22069,14 +22245,14 @@ function roster(dir) {
   return doc;
 }
 function summary(dir) {
-  const swarm_dir = (0, import_node_fs4.realpathSync)(dir);
+  const swarm_dir = (0, import_node_fs5.realpathSync)(dir);
   const { swarm_id, workspace, title, status, created_at, updated_at } = roster(swarm_dir);
-  if ((0, import_node_path4.basename)(dir) !== swarm_id || (0, import_node_path4.resolve)((0, import_node_fs4.realpathSync)(workspace), ".swarm", swarm_id) !== swarm_dir)
+  if ((0, import_node_path5.basename)(dir) !== swarm_id || (0, import_node_path5.resolve)((0, import_node_fs5.realpathSync)(workspace), ".swarm", swarm_id) !== swarm_dir)
     throw new Error("Invalid swarm directory: " + dir);
   return { swarm_dir, swarm_id, workspace, title, status, created_at, updated_at };
 }
 function remember(paths2, dir) {
-  const file = (0, import_node_path4.join)(paths2.dataDir, "active_swarms.json");
+  const file = (0, import_node_path5.join)(paths2.dataDir, "active_swarms.json");
   withFileLock(file + ".lock", () => {
     const entry = summary(dir);
     const old = registry2(paths2);
@@ -22084,22 +22260,22 @@ function remember(paths2, dir) {
       last_workspace: entry.workspace,
       last_swarm_dir: entry.swarm_dir,
       last_swarm_id: entry.swarm_id,
-      swarms: [entry, ...old.swarms.filter((s) => s.swarm_dir !== entry.swarm_dir && (0, import_node_fs4.existsSync)(s.swarm_dir))]
+      swarms: [entry, ...old.swarms.filter((s) => s.swarm_dir !== entry.swarm_dir && (0, import_node_fs5.existsSync)(s.swarm_dir))]
     });
   });
 }
 function discover(paths2, args) {
   const saved = registry2(paths2);
-  const explicit = args.swarm_dir ? summary((0, import_node_path4.resolve)(args.swarm_dir)) : void 0;
-  const workspace = args.workspace_dir ? (0, import_node_fs4.realpathSync)(args.workspace_dir) : explicit?.workspace ?? saved.last_workspace ?? process.cwd();
+  const explicit = args.swarm_dir ? summary((0, import_node_path5.resolve)(args.swarm_dir)) : void 0;
+  const workspace = args.workspace_dir ? (0, import_node_fs5.realpathSync)(args.workspace_dir) : explicit?.workspace ?? saved.last_workspace ?? process.cwd();
   if (explicit && workspace !== explicit.workspace) throw new Error("Swarm belongs to another workspace");
-  const parent = (0, import_node_path4.join)(workspace, ".swarm");
+  const parent = (0, import_node_path5.join)(workspace, ".swarm");
   const swarms = [];
-  if ((0, import_node_fs4.existsSync)(parent)) {
-    for (const ent of (0, import_node_fs4.readdirSync)(parent, { withFileTypes: true })) {
+  if ((0, import_node_fs5.existsSync)(parent)) {
+    for (const ent of (0, import_node_fs5.readdirSync)(parent, { withFileTypes: true })) {
       if (!ent.isDirectory()) continue;
       try {
-        swarms.push(summary((0, import_node_path4.join)(parent, ent.name)));
+        swarms.push(summary((0, import_node_path5.join)(parent, ent.name)));
       } catch {
       }
     }
@@ -22118,8 +22294,7 @@ function discover(paths2, args) {
   return { workspace: selected?.workspace ?? workspace, selected, swarms };
 }
 function modelCatalog(paths2, all = true) {
-  const file = process.env.SWARM_MODELS_FILE || (0, import_node_path4.join)(paths2.pluginRoot, "models.json");
-  const cfg = JSON.parse((0, import_node_fs4.readFileSync)(file, "utf8"));
+  const cfg = loadConfig((0, import_node_path5.join)(paths2.pluginRoot, "engine"));
   return {
     ok: true,
     action: "models",
@@ -22142,8 +22317,8 @@ function poll(paths2, args) {
   const etag = dir ? [
     dir,
     ...["members.json", "overview.json", "board.jsonl"].map((f) => {
-      const st = (0, import_node_fs4.statSync)((0, import_node_path4.join)(dir, f));
-      return st.size + ":" + st.mtimeMs;
+      const st = (0, import_node_fs5.statSync)((0, import_node_path5.join)(dir, f));
+      return [st.ino, st.size, st.mtimeMs].join(":");
     })
   ].join("|") : "empty";
   const doc = dir ? roster(dir) : null;
@@ -22157,6 +22332,7 @@ function poll(paths2, args) {
     channels: effectiveChannels(m.role, m.channels, name),
     unread_count: computeMemberBoardView(name, m, board, doc.channels).unreadCount
   }));
+  const catalog = modelCatalog(paths2);
   return {
     ...metadata,
     etag,
@@ -22170,14 +22346,15 @@ function poll(paths2, args) {
     messages_offset: board.length - messages.length,
     channels: doc?.channels ?? [],
     members_state: doc ? { title: doc.title, channels: doc.channels, members } : null,
-    configured_models: modelCatalog(paths2).models,
+    default_model: catalog.default_model,
+    configured_models: catalog.models,
     overview: dir ? readOverviewDoc(dir) : null
   };
 }
 function transcript(dir, member, since = 0, limit) {
   if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(member)) throw new Error("Invalid transcript member");
-  const file = (0, import_node_path4.join)(dir, "transcripts", member + ".jsonl");
-  if ((0, import_node_fs4.existsSync)(file) && (0, import_node_fs4.realpathSync)(file) !== file) throw new Error("Unexpected transcript symlink");
+  const file = (0, import_node_path5.join)(dir, "transcripts", member + ".jsonl");
+  if ((0, import_node_fs5.existsSync)(file) && (0, import_node_fs5.realpathSync)(file) !== file) throw new Error("Unexpected transcript symlink");
   const events = readTranscript(dir, member);
   const total = events.length;
   const offset = since < 0 ? Math.max(0, total + since) : Math.min(total, since);
@@ -22191,9 +22368,9 @@ function transcript(dir, member, since = 0, limit) {
 }
 function loadSafeMediaDataUrl(s, path) {
   if (path.startsWith("file://")) path = (0, import_node_url.fileURLToPath)(path);
-  const candidate = (0, import_node_path4.resolve)(s.swarm_dir, path);
-  const file = (0, import_node_fs4.realpathSync)((0, import_node_fs4.existsSync)(candidate) ? candidate : (0, import_node_path4.resolve)(s.workspace, path));
-  if (![s.workspace, s.swarm_dir].some((root) => file.startsWith((0, import_node_fs4.realpathSync)(root) + import_node_path4.sep)))
+  const candidate = (0, import_node_path5.resolve)(s.swarm_dir, path);
+  const file = (0, import_node_fs5.realpathSync)((0, import_node_fs5.existsSync)(candidate) ? candidate : (0, import_node_path5.resolve)(s.workspace, path));
+  if (![s.workspace, s.swarm_dir].some((root) => file.startsWith((0, import_node_fs5.realpathSync)(root) + import_node_path5.sep)))
     throw new Error("Media outside workspace");
   const mime = {
     ".png": "image/png",
@@ -22204,13 +22381,13 @@ function loadSafeMediaDataUrl(s, path) {
     ".avif": "image/avif",
     ".svg": "image/svg+xml"
   };
-  const type = mime[(0, import_node_path4.extname)(file).toLowerCase()];
-  const stat = (0, import_node_fs4.statSync)(file);
+  const type = mime[(0, import_node_path5.extname)(file).toLowerCase()];
+  const stat = (0, import_node_fs5.statSync)(file);
   if (!type || !stat.isFile() || stat.size > 8 * 1024 * 1024) throw new Error("Expected a screenshot up to 8 MiB");
   return {
     ok: true,
     mime_type: type,
-    data_url: "data:" + type + ";base64," + (0, import_node_fs4.readFileSync)(file).toString("base64")
+    data_url: "data:" + type + ";base64," + (0, import_node_fs5.readFileSync)(file).toString("base64")
   };
 }
 
@@ -22219,8 +22396,9 @@ var paths = resolveServerPaths(process.argv.slice(2));
 var server = new McpServer({ name: "triad-swarm", version: "1.0.0" });
 var uri = "ui://triad-swarm/board.html";
 var mimeType = "text/html;profile=mcp-app";
-server.registerResource("Swarm", uri, { mimeType }, () => ({
-  contents: [{ uri, mimeType, text: (0, import_node_fs5.readFileSync)(paths.uiHtmlPath, "utf8") }]
+var _meta = { ui: { csp: { connectDomains: [], resourceDomains: [], frameDomains: [], baseUriDomains: [] } } };
+server.registerResource("Swarm", uri, { mimeType, _meta }, () => ({
+  contents: [{ uri, mimeType, _meta, text: (0, import_node_fs6.readFileSync)(paths.uiHtmlPath, "utf8") }]
 }));
 var opt = external_exports.string().optional();
 var count = external_exports.number().int().nonnegative();
@@ -22229,14 +22407,17 @@ var target = {
   swarm_dir: opt.describe("Explicit <workspace>/.swarm/<swarm_id> directory.")
 };
 var mode = external_exports.enum(["inherit", "share", "branch"]);
+var effort = external_exports.enum(["low", "medium", "high", "xhigh", "max"]);
 var manageFields = {
   ...target,
   name: opt.describe("Worker roster name for add, model or kill."),
   brief: opt.describe("Public assignment posted on the board."),
-  model: opt.describe("Configured model alias, slug or display name."),
+  model: opt.describe("Configured model alias, slug or display name (default: opus-high)."),
+  effort: effort.optional().describe("Optional thinking/reasoning effort override (low, medium, high, xhigh, max)."),
+  reasoning_effort: effort.optional().describe("Alias for effort."),
   n: count.min(1).optional().describe("Number of homogeneous workers. Use n or tasks."),
   tasks: external_exports.array(external_exports.string()).optional().describe("One assignment per numbered worker shard."),
-  workspace: external_exports.union([mode, external_exports.string().refine(import_node_path5.isAbsolute, "Expected workspace mode or absolute path")]).optional(),
+  workspace: external_exports.union([mode, external_exports.string().refine(import_node_path6.isAbsolute, "Expected workspace mode or absolute path")]).optional(),
   workspace_mode: mode.optional().describe("Alias for workspace. The default mode is inherit."),
   fork: opt.describe("Existing member, including coordinator, whose context to fork."),
   title: opt,
@@ -22270,11 +22451,11 @@ function locate(args, auto = false) {
   }
   if (!auto || args.swarm_dir) return select();
   const key = (0, import_node_crypto.createHash)("sha256").update(discover(paths, args).workspace).digest("hex");
-  return withFileLock((0, import_node_path5.join)(paths.dataDir, key + ".init.lock"), select);
+  return withFileLock((0, import_node_path6.join)(paths.dataDir, key + ".init.lock"), select);
 }
 async function manage(args, fromApp = false) {
   const { action, workspace, workspace_mode, swarm_dir, workspace_dir, probe, ...fields } = args;
-  const absolute = workspace && (0, import_node_path5.isAbsolute)(workspace);
+  const absolute = workspace && (0, import_node_path6.isAbsolute)(workspace);
   const ctx = { workspace_dir: workspace_dir ?? (absolute ? workspace : void 0), swarm_dir };
   if (action === "doctor")
     return result(await engine(paths, ["doctor", "--json", ...probe === false ? ["--no-probe"] : []]));
@@ -22365,6 +22546,32 @@ server.registerTool(
   }
 );
 server.registerTool(
+  "board_wait",
+  {
+    description: "Wait for coordinator mentions or any visible post. Use park for an immediate zero-token wait.",
+    inputSchema: {
+      ...target,
+      since_seq: count.optional(),
+      wake_mode: external_exports.enum(["mentions", "anything"]).optional(),
+      timeout_ms: count.max(18e4).optional(),
+      park: external_exports.boolean().optional()
+    },
+    _meta: model
+  },
+  async (args) => {
+    const swarmDir = locate(args);
+    const data = await boardWait({
+      swarmDir,
+      agent: "coordinator",
+      sinceSeq: args.since_seq,
+      wakeMode: args.wake_mode,
+      timeoutMs: args.timeout_ms,
+      park: args.park
+    });
+    return result({ ...data, swarm_dir: swarmDir, watcher_script: paths.watcher_script });
+  }
+);
+server.registerTool(
   "swarm_overview",
   {
     description: "Publish the goal, work groups and screenshot timeline to Overview.",
@@ -22414,7 +22621,7 @@ server.registerTool(
     title: "Swarm",
     description: "Open the live Swarm pane.",
     inputSchema: {
-      workspace_dir: opt,
+      ...target,
       swarm_id: opt,
       tab: external_exports.enum(["overview", "board", "members", "graph"]).optional()
     },
@@ -22430,7 +22637,8 @@ server.registerTool(
   },
   (args) => {
     const data = poll(paths, args);
-    if (data.swarm_dir && (args.workspace_dir || args.swarm_id)) remember(paths, data.swarm_dir);
+    if (data.swarm_dir && (args.workspace_dir || args.swarm_dir || args.swarm_id))
+      remember(paths, data.swarm_dir);
     return result({ ...data, initial_tab: args.tab }, "Swarm pane");
   }
 );

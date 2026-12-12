@@ -362,9 +362,8 @@ export function beeDataUrl(
 export function memberStatusToBeeState(status?: string, killed?: boolean): BeeArtState {
   if (killed) return "landed";
   const st = (status || "waiting").toLowerCase();
-  if (st === "working" || st === "running" || st === "active") return "working";
-  if (st === "waiting_on" || st === "paused") return "waiting_on";
-  if (st === "waiting" || st === "parked" || st === "stopped") return "parked";
+  if (st === "working") return "working";
+  if (st === "waiting" || st === "stopped") return "parked";
   return "landed";
 }
 

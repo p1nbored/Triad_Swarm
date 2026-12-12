@@ -1,7 +1,7 @@
 import { ICONS } from "./icons.js";
 import { renderBeeBoardAvatarHtml } from "./pixel_bee.js";
 import type { BoardMessage, SwarmPollSnapshot, ChannelInfo } from "./types.js";
-import { esc, fmtTime, renderSafeMarkdown } from "./utils.js";
+import { modelDisplay, esc, fmtTime, renderSafeMarkdown } from "./utils.js";
 
 export interface BoardFilterState {
   query: string;
@@ -168,11 +168,11 @@ export function renderBoardHtml(snap: SwarmPollSnapshot, filter: BoardFilterStat
                 : "";
 
             return `${prefix}<article class="msg${compact ? " continuation" : ""}" id="msg-seq-${m.seq}" data-seq="${m.seq}">
-              ${compact ? "" : renderBeeBoardAvatarHtml(m.agent, m.role, m.model || m.role || m.agent)}
+              ${compact ? "" : renderBeeBoardAvatarHtml(m.agent, m.role, m.model ? modelDisplay(m.model, snap.configured_models) : m.role || m.agent)}
               <div class="msg-head">
                 <div class="msg-who">
                   <span class="msg-author">${esc(m.agent)}</span>
-                  ${m.model && m.model !== m.agent && m.model !== "human" ? `<span class="ts">${esc(m.model)}</span>` : ""}
+                  ${m.model && m.model !== m.agent && m.model !== "human" ? `<span class="ts">${esc(modelDisplay(m.model, snap.configured_models))}</span>` : ""}
                   ${toHtml}
                   ${chanPill}
                 </div>
@@ -237,7 +237,7 @@ export function renderBoardHtml(snap: SwarmPollSnapshot, filter: BoardFilterStat
     }
 
     ${
-      filter.newChannelOpen
+      filter.newChannelOpen && snap.status !== "closed"
         ? `<form class="new-chan-form" id="board-new-chan-form">
             <input id="new-chan-name" type="text" placeholder="channel-name (e.g. api-sync)" pattern="[a-z][a-z0-9\\-]{0,23}" required autocomplete="off" />
             <input id="new-chan-topic" type="text" placeholder="Optional topic…" autocomplete="off" />
@@ -258,7 +258,7 @@ export function renderBoardHtml(snap: SwarmPollSnapshot, filter: BoardFilterStat
     "@all",
     `@#${composeChannel}`,
     ...rosterMembers
-      .filter((m) => m.name !== "user" && m.name !== "monitor")
+      .filter((m) => m.name !== "user" && m.provider !== "system")
       .map((m) => `@${m.name}`),
   ];
 

@@ -1,3 +1,4 @@
+import { buildChannelRegistry, channelsAtEachMessage, effectiveChannels } from "../../engine/src/channels";
 import { detectModelFamily, ICONS } from "./icons.js";
 import { beeDataUrl, memberStatusToBeeState } from "./pixel_bee.js";
 import { type HiveUiState, renderHiveMapHtml } from "./render_hive.js";
@@ -39,7 +40,7 @@ function renderMentionsSvgHtml(
   slice: BoardMessage[],
   currentMsg: BoardMessage | undefined
 ): string {
-  const msgs = snap.messages;
+  const msgs = slice;
   const rosterMap = new Map<string, MemberInfo>();
   for (const m of snap.members_state?.members ?? []) {
     rosterMap.set(m.name, m);
@@ -132,9 +133,10 @@ function renderMentionsSvgHtml(
     { from: string; to: string; count: number; viaAll: boolean; isCurrent: boolean }
   >();
   for (const m of slice) {
+    if (m.control || m.kind === "system") continue;
     const isCur = currentMsg?.seq === m.seq;
     const targets = [...m.mentions];
-    if (gs.expandAll && (m.all || m.text.includes("@all") || targets.includes("all"))) {
+    if (gs.expandAll && m.all) {
       for (const peer of positioned.keys()) {
         if (peer !== m.agent && !targets.includes(peer)) {
           const key = `${m.agent}->${peer}:all`;
@@ -252,6 +254,27 @@ export function renderGraphHtml(snap: SwarmPollSnapshot, gs: GraphUiState): stri
   const slice = msgs.slice(0, activeLimit);
   const currentMsg: BoardMessage | undefined = slice[slice.length - 1];
 
+  // Replay the roster and channel subscriptions as of this post, before later additions or kills.
+  if (!gs.live && snap.members_state) {
+    const appeared = new Set(["coordinator"]);
+    const retired = new Set<string>();
+    for (const msg of slice) {
+      appeared.add(msg.agent);
+      for (const name of msg.mentions) appeared.add(name);
+      const ended = msg.kind === "system" && / ended @([a-z0-9_-]+)\.$/.exec(msg.text);
+      if (ended) retired.add(ended[1]);
+    }
+    const members = snap.members_state.members.filter(m => appeared.has(m.name)).map(m => {
+      const channels = channelsAtEachMessage(m.name, m.channels, msgs)[activeLimit - 1];
+      const killed = retired.has(m.name);
+      const previous = slice.slice().reverse().find(msg => msg.agent === m.name);
+      return { ...m, killed, status: killed ? "killed" as const : "waiting" as const,
+        activity: "", model: previous?.model ?? m.model,
+        channels: effectiveChannels(m.role, channels, m.name) };
+    });
+    snap = { ...snap, messages: slice, channels: buildChannelRegistry(slice),
+      members_state: { ...snap.members_state, members } };
+  }
   const stageHtml =
     gs.mode === "hive"
       ? renderHiveMapHtml(snap, gs.hive, slice, gs.live)

@@ -26,7 +26,7 @@ export function renderOverviewHtml(
               (a) => `<div class="alert-banner ${a.kind === "error" ? "error" : ""}">
       <span class="alert-dot"></span><div><strong>${a.kind === "429" ? "429 · " : a.kind === "stuck" ? "@monitor · " : ""}${esc(a.title)}</strong> ${a.seq ? ref(a.seq) : ""}
       <div class="alert-detail">${esc(a.detail)} ${a.agent ? "@" + esc(a.agent) : ""}
-      ${a.resume_at ? " · Auto-resume " + esc(fmtTime(a.resume_at)) : ""}</div></div></div>`,
+      ${a.kind === "429" ? " · Waiting for a new post or model change" : ""}</div></div></div>`,
             )
             .join("")}</div>`
         : ""

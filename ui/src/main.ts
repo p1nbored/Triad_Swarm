@@ -90,6 +90,7 @@ const app = new App({ name: "Triad Swarm", version: "1.0.0" }, {});
 let pollTimer: number | null = null;
 let replayTimer: number | null = null;
 let pollInFlight = false;
+let refreshPending = false;
 let hiveDragged = false;
 
 function syncFallbackColorScheme(explicitTheme?: string): void {
@@ -171,6 +172,9 @@ function syncChannelCursorsOnSnapshot(prevSwarmDir: string | null, snap: SwarmPo
 function mergeIncomingSnapshot(incoming: SwarmPollSnapshot): void {
   const prevSwarmDir = state.snap?.swarm_dir ?? null;
   if (prevSwarmDir !== incoming.swarm_dir) {
+    state.mediaInFlight.clear();
+    state.boardFilter.showJumpLatest = false;
+    state.boardFilter.follow = true;
     state.members.transcriptMember = null;
     state.members.events = [];
     state.members.search = "";
@@ -255,7 +259,11 @@ async function refreshTranscript() {
   }
 }
 async function pollServer(forceFull = false): Promise<void> {
-  if (!state.connected || pollInFlight) return;
+  if (!state.connected) return;
+  if (pollInFlight) {
+    refreshPending ||= forceFull;
+    return;
+  }
   pollInFlight = true;
   const selected = state.selectedSwarmDir;
   const scope = state.scopedWorkspace;
@@ -299,7 +307,10 @@ async function pollServer(forceFull = false): Promise<void> {
     // Frame may be closing or server restarting; keep existing view intact
   } finally {
     pollInFlight = false;
-    scheduleNextPoll();
+    if (refreshPending) {
+      refreshPending = false;
+      void pollServer(true);
+    } else scheduleNextPoll();
   }
 }
 
@@ -365,6 +376,7 @@ async function openWorkspaceFileInAuxPane(relOrAbsPath: string): Promise<void> {
 }
 
 async function postBoardMessage(channel: string, text: string): Promise<void> {
+  const dir = state.snap?.swarm_dir;
   try {
     const res = await app.callServerTool({
       name: "app_board_post",
@@ -375,6 +387,7 @@ async function postBoardMessage(channel: string, text: string): Promise<void> {
         text,
       },
     });
+    if (dir !== state.snap?.swarm_dir) return;
     if (res.isError) throw Error(String(res.content?.find(c => c.type === "text")?.text || "Board post failed"));
     const sc = res.structuredContent as { woke_members?: string[] } | undefined;
     const woke = Array.isArray(sc?.woke_members) && sc.woke_members.length > 0
@@ -384,6 +397,7 @@ async function postBoardMessage(channel: string, text: string): Promise<void> {
     showToast(`Posted to #${channel}${woke}`);
     await pollServer(true);
   } catch (err) {
+    if (dir !== state.snap?.swarm_dir) return;
     if (!state.composeDraft) state.composeDraft = text;
     renderApp();
     showToast(`Post failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -484,7 +498,7 @@ function exportGraphSvg(): void {
   const bounds = svgEl.getBoundingClientRect();
   const box = clone.viewBox.baseVal;
   for (const bee of document.querySelectorAll<HTMLElement>(".hv-bee")) {
-    const img = bee.querySelector<HTMLImageElement>("img");
+    const img = Array.from(bee.querySelectorAll("img")).find(el => Number(getComputedStyle(el).opacity) > 0);
     if (!img || !bounds.width || !bounds.height) continue;
     const pos = img.getBoundingClientRect();
     const sprite = document.createElementNS("http://www.w3.org/2000/svg", "image");
@@ -555,6 +569,11 @@ function renderApp(): void {
   const prevHiveScroll = hiveVpPrev
     ? { left: hiveVpPrev.scrollLeft, top: hiveVpPrev.scrollTop }
     : null;
+
+  if (state.tab !== "graph" && state.graph.playing) {
+    state.graph.playing = false;
+    toggleReplayTimer();
+  }
 
   if (state.loading && !state.snap) {
     return;
@@ -684,6 +703,8 @@ function renderApp(): void {
     }
   }
 
+  root.querySelectorAll<HTMLElement>("[role=tab]").forEach(tab =>
+    tab.setAttribute("aria-selected", String(tab.dataset.tab === state.tab)));
   bindEvents();
   renderToastOnly();
 
@@ -1061,8 +1082,11 @@ function bindEvents(): void {
       const model = (
         (document.getElementById("add-worker-model") as HTMLSelectElement | null)?.value || ""
       ).trim();
+      const effort = (
+        (document.getElementById("add-worker-effort") as HTMLSelectElement | null)?.value || ""
+      ).trim();
       const wsMode =
-        (document.getElementById("add-worker-ws") as HTMLSelectElement | null)?.value || "share";
+        (document.getElementById("add-worker-ws") as HTMLSelectElement | null)?.value || "inherit";
       const n = Number(
         (document.getElementById("add-worker-n") as HTMLSelectElement | null)?.value || "1"
       );
@@ -1080,6 +1104,7 @@ function bindEvents(): void {
           name,
           brief,
           ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
           workspace_mode: wsMode,
           ...(n > 1 ? { n } : {}),
           ...(fork ? { fork } : {}),
@@ -1117,21 +1142,16 @@ function bindEvents(): void {
     };
   });
 
-  document.querySelectorAll<HTMLSelectElement>("[data-switch-model]").forEach((sel) => {
-    sel.onclick = (ev) => ev.stopPropagation();
-    sel.onchange = (ev) => {
+  document.querySelectorAll<HTMLSelectElement>("[data-switch-model], [data-switch-effort]").forEach(sel => {
+    sel.onclick = ev => ev.stopPropagation();
+    sel.onchange = async ev => {
       ev.stopPropagation();
-      const member = sel.dataset.switchModel;
-      const nextModel = sel.value;
-      if (!member || !nextModel) return;
-      void callManageSwarm(
-        {
-          action: "model",
-          name: member,
-          model: nextModel,
-        },
-        `Switched @${member} to ${nextModel}`
-      );
+      const name = sel.dataset.switchModel ?? sel.dataset.switchEffort;
+      if (!name || !sel.value) return;
+      sel.disabled = true;
+      const change = sel.dataset.switchModel ? { model: sel.value } : { effort: sel.value };
+      const ok = await callManageSwarm({ action: "model", name, ...change }, `Updated @${name}`);
+      if (!ok) renderApp();
     };
   });
 
@@ -1353,6 +1373,16 @@ function bindEvents(): void {
 
 }
 
+window.addEventListener("resize", () => {
+  if (state.tab === "graph" && state.graph.mode === "hive") renderApp();
+});
+window.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && state.lightboxIdx !== null) {
+    state.lightboxIdx = null;
+    renderApp();
+  }
+});
+
 window.addEventListener("scroll", () => {
   if (state.tab !== "board") return;
   const nearBottom =
@@ -1393,7 +1423,7 @@ app.ontoolresult = (result) => {
 app.onhostcontextchanged = (ctx) => {
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-  syncFallbackColorScheme(ctx.theme);
+  syncFallbackColorScheme(ctx.theme ?? app.getHostContext()?.theme);
 };
 
 async function boot(): Promise<void> {

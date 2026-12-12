@@ -10,11 +10,18 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { extractChannelMentions, mentionsOfRoster } from "./channels";
-import { atomicWriteJson, ensureDir, nowIso, readJson, sleep, truncate, withFileLock } from "./fsx";
-import type { AttentionAlert, BoardMessage, ChannelControl, MembersDoc, OverviewDoc, TranscriptEvent } from "./types";
+import { atomicWriteJson, ensureDir, nowIso, readJson, truncate, withFileLock } from "./fsx";
+import type {
+  AttentionAlert,
+  BoardMessage,
+  ChannelControl,
+  MembersDoc,
+  OverviewDoc,
+  TranscriptEvent,
+} from "./types";
 const TAIL_WINDOW = 64 * 1024;
-const MENTION_RE = /(?:^|[^\p{L}\p{Nd}_@-])@([A-Za-z0-9][A-Za-z0-9_-]*)/gu;
-const REF_RE = /(?:^|[^\w&])#(\d{1,7})\b/g;
+const MENTION_RE = /(?<![\p{L}\p{Nd}_-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{Nd}_-])/giu;
+const REF_RE = /(?<![\w&])#(\d+)\b/g;
 
 export interface PostInput {
   agent: string;
@@ -30,11 +37,15 @@ export interface PostInput {
 }
 
 export function extractMentions(text: string): string[] {
-  return Array.from(new Set(Array.from(text.matchAll(MENTION_RE), (m) => m[1])));
+  return Array.from(new Set(Array.from(text.matchAll(MENTION_RE), (m) => m[1].toLowerCase())));
 }
 
 export function extractRefs(text: string): number[] {
-  return Array.from(new Set(Array.from(text.matchAll(REF_RE), (m) => Number(m[1]))));
+  return Array.from(
+    new Set(
+      Array.from(text.matchAll(REF_RE), (m) => Number(m[1])).filter((n) => n > 0 && Number.isSafeInteger(n)),
+    ),
+  );
 }
 
 function parseBoardLine(line: string): BoardMessage | null {
@@ -66,7 +77,7 @@ export class BoardStore {
       const allFlag = rosterParsed ? rosterParsed.all : /(?:^|[^\w@/])@all\b/i.test(text);
       const chMentions = extractChannelMentions(text);
       const mergedMentions = Array.from(
-        new Set([...(input.mentions ?? []), ...(rosterParsed ? rosterParsed.mentions : []), ...rawMentions]),
+        new Set([...(input.mentions ?? []), ...(rosterParsed?.mentions ?? rawMentions)]),
       );
       const message: BoardMessage = {
         seq: lastSeq + 1,
@@ -149,113 +160,6 @@ export class BoardStore {
   }
 }
 
-export const QUOTA_RE =
-  /\b429\b|rate[\s_-]?limit|usage limit|hit your (?:[a-z]+ )?limit|temporarily limiting requests|quota (?:exceeded|exhausted|reached)|too many requests|limit reached|overloaded_error|resource[_ ]exhausted|insufficient_quota|try again (?:in|at)/i;
-
-const UNIT_MS: Record<string, number> = { s: 1000, m: 60000, h: 3600000 };
-
-/**
- * Best-effort parse of when a limit lifts: "try again in 5 minutes",
- * "retry-after: 120", "resets at 3:30pm", or a unix timestamp after a `|`.
- */
-export function parseResumeAt(text: string, now: Date = new Date()): Date | null {
-  const epoch = /\|\s*(\d{10})\b/.exec(text);
-  if (epoch) return new Date(Number(epoch[1]) * 1000);
-
-  const retryAfter = /retry[- ]after[:=\s]+(\d+)/i.exec(text);
-  if (retryAfter) return new Date(now.getTime() + Number(retryAfter[1]) * 1000);
-
-  const relative =
-    /\bin\s+((?:\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,]*(?:and\s+)?)+)/i.exec(text);
-  if (relative) {
-    let total = 0;
-    for (const part of relative[1].matchAll(/(\d+(?:\.\d+)?)\s*([hms])/gi)) {
-      total += Number(part[1]) * UNIT_MS[part[2].toLowerCase()];
-    }
-    if (total > 0) return new Date(now.getTime() + total);
-  }
-
-  const clock = /resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(text);
-  if (clock) {
-    let hour = Number(clock[1]);
-    const minute = Number(clock[2] ?? 0);
-    const meridiem = clock[3]?.toLowerCase();
-    if (meridiem === "pm" && hour < 12) hour += 12;
-    if (meridiem === "am" && hour === 12) hour = 0;
-    if (hour > 23 || minute > 59) return null;
-    const at = new Date(now);
-    at.setHours(hour, minute, 0, 0);
-    if (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1);
-    return at;
-  }
-  return null;
-}
-
-export interface QuotaHit {
-  provider: string;
-  agent: string;
-  detail: string;
-  resumeAt: Date;
-  attempt: number;
-}
-
-export interface QuotaWatchdogOptions {
-  pattern?: RegExp;
-  backoffMs: number[];
-  maxRetries: number;
-  onPause?: (hit: QuotaHit) => void;
-  onResume?: (hit: QuotaHit) => void;
-}
-
-/**
- * A rate limit is account-wide, so a hit on one agent closes a gate for the
- * whole provider: nothing new launches on it until the window reopens, then
- * the throttled invocation is retried.
- */
-export class QuotaWatchdog {
-  private readonly pattern: RegExp;
-  private readonly gates = new Map<string, number>();
-
-  constructor(private readonly opts: QuotaWatchdogOptions) {
-    this.pattern = opts.pattern ?? QUOTA_RE;
-  }
-
-  matches(text: string | undefined | null): boolean {
-    return Boolean(text) && this.pattern.test(text as string);
-  }
-
-  resumeTime(provider: string): number {
-    return this.gates.get(provider) ?? 0;
-  }
-
-  /** Records a hit. Returns null once the retry budget for this invocation is spent. */
-  trip(provider: string, agent: string, detail: string, attempt: number): QuotaHit | null {
-    if (attempt >= this.opts.maxRetries) return null;
-    const backoff = this.opts.backoffMs[Math.min(attempt, this.opts.backoffMs.length - 1)];
-    const parsed = parseResumeAt(detail);
-    const resumeAt = parsed && parsed.getTime() > Date.now() ? parsed : new Date(Date.now() + backoff);
-    this.gates.set(provider, Math.max(this.resumeTime(provider), resumeAt.getTime()));
-    const hit: QuotaHit = { provider, agent, detail: truncate(detail.trim(), 300), resumeAt, attempt };
-    this.opts.onPause?.(hit);
-    return hit;
-  }
-
-  /** Sleeps until the provider gate reopens. `check` throws to cut the wait short. */
-  async waitUntilClear(provider: string, check?: () => void): Promise<void> {
-    for (;;) {
-      check?.();
-      const remaining = this.resumeTime(provider) - Date.now();
-      if (remaining <= 0) return;
-      await sleep(Math.min(remaining, 500));
-    }
-  }
-
-  async pauseFor(hit: QuotaHit, check?: () => void): Promise<void> {
-    await this.waitUntilClear(hit.provider, check);
-    this.opts.onResume?.(hit);
-  }
-}
-
 function readDoc<T>(dir: string, name: string): T {
   const doc = readJson<T>(join(dir, name));
   if (!doc) throw new Error(`Missing or invalid ${name} in ${dir}`);
@@ -317,7 +221,11 @@ export function copyTranscript(dir: string, source: string, target: string) {
   });
 }
 
-export function appendTranscript(dir: string, member: string, event: Omit<TranscriptEvent, "ts"> & { ts?: string }) {
+export function appendTranscript(
+  dir: string,
+  member: string,
+  event: Omit<TranscriptEvent, "ts"> & { ts?: string },
+) {
   const file = transcriptFile(dir, member);
   withFileLock(file + ".lock", () =>
     appendFileSync(

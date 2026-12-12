@@ -199,6 +199,8 @@ export function activeChannelsAtEachMessage(
   const archivedSeq = new Map<string, number>();
   for (const m of msgs) {
     const c = controlOfMessage(m);
+    const channel = channelOfMessage(m);
+    if (!createdSeq.has(channel)) createdSeq.set(channel, m.seq);
     if (c?.op === "create") createdSeq.set(c.channel, m.seq);
     if (c?.op === "archive") archivedSeq.set(c.channel, m.seq);
   }
@@ -223,9 +225,11 @@ export function mentionsMemberInContext(
   isActiveChannel: ((ch: string) => boolean) | null
 ): boolean {
   if (mentionsMember(text, memberName)) return true;
+  const channels = extractChannelMentions(text);
+  if (channels.includes(MAIN_CHANNEL)) return true;
   if (!isActiveChannel) return false;
   const seesAll = effSet.includes(ALL_CHANNELS);
-  return extractChannelMentions(text).some(
+  return channels.some(
     (ch) => ch !== MAIN_CHANNEL && (seesAll || effSet.includes(ch)) && isActiveChannel(ch)
   );
 }
@@ -248,7 +252,7 @@ export function countsAsUnread(msg: BoardMessage): boolean {
 
 export function computeMemberBoardView(
   memberName: string,
-  member: Pick<MemberRecord, "role" | "channels" | "last_read_seq">,
+  member: Pick<MemberRecord, "role" | "channels" | "last_read_seq" | "read_seqs">,
   msgs: BoardMessage[],
   registry = buildChannelRegistry(msgs)
 ): {
@@ -260,6 +264,7 @@ export function computeMemberBoardView(
   const sets = channelsAtEachMessage(memberName, member.channels, msgs);
   const active = activeChannelsAtEachMessage(registry, msgs);
   const lastRead = member.last_read_seq ?? 0;
+  const read = new Set(member.read_seqs);
 
   const visible: BoardMessage[] = [];
   const unread: BoardMessage[] = [];
@@ -269,7 +274,7 @@ export function computeMemberBoardView(
     const eff = effectiveChannels(member.role, sets[i], memberName);
     if (!memberSeesMessage(memberName, eff, m, active[i])) continue;
     visible.push(m);
-    if (m.seq > lastRead && countsAsUnread(m) && m.agent !== memberName) {
+    if (m.seq > lastRead && !read.has(m.seq) && countsAsUnread(m) && m.agent !== memberName) {
       unread.push(m);
     }
   }
@@ -279,12 +284,12 @@ export function computeMemberBoardView(
 
 /**
  * Determines whether a single board message should wake `memberName` out of
- * `waiting` (`swarm_wait`), honoring `wake_mode` ("mentions" vs "anything"),
+ * `waiting` (`board_wait`), honoring `wake_mode` ("mentions" vs "anything"),
  * `@name`, shard-prefix `@<prefix>`, `@all`, and `@#<channel>`.
  */
 export function messageWakesMember(
   memberName: string,
-  member: Pick<MemberRecord, "role" | "status" | "wake_mode" | "channels">,
+  member: Pick<MemberRecord, "role" | "status" | "wake_mode" | "channels" | "quota_paused_at">,
   msg: BoardMessage,
   registry: ChannelInfo[]
 ): boolean {
@@ -298,7 +303,7 @@ export function messageWakesMember(
     return Boolean(found && !found.archived);
   };
 
-  if (member.wake_mode === "anything") {
+  if (member.wake_mode === "anything" || member.quota_paused_at !== undefined) {
     return memberSeesMessage(memberName, eff, msg, isActive);
   }
   return mentionsMemberInContext(msg.text, memberName, eff, isActive);

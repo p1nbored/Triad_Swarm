@@ -1,6 +1,6 @@
 import { ENGINE_VERSION, loadConfig } from "./config";
 import { swarmManage, boardPost, boardRead, boardWait, type SwarmAction } from "./swarm_ops";
-import type { ChannelControl, WakeMode, WorkspaceMode } from "./types";
+import type { ChannelControl, WorkspaceMode } from "./types";
 
 /**
  * Zero-dependency MCP stdio server embedded inside `swarm-engine mcp-worker`.
@@ -23,6 +23,7 @@ interface JsonRpcRequest {
 const TOOLS = [
   {
     name: "board_post",
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     description:
       "Post a message to the shared swarm board (`#main` by default or `#<channel>`). Use `@<member>` to wake a specific peer, `@#<channel>` to wake channel subscribers, or `@all` to wake everyone.",
     inputSchema: {
@@ -40,6 +41,7 @@ const TOOLS = [
   },
   {
     name: "board_read",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     description:
       "Read messages visible to you on the shared swarm board and advance your unread cursor (`last_read_seq`).",
     inputSchema: {
@@ -55,6 +57,7 @@ const TOOLS = [
   },
   {
     name: "board_wait",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     description:
       "Wait on the shared swarm board until a peer wakes you (`wake_mode: 'mentions'` wakes on `@you` / `@all` / `@#subscribed-channel`; `'anything'` wakes on any new visible post). Set `park: true` when your current turn is finished and you want to sleep at 0 tokens until mentioned.",
     inputSchema: {
@@ -84,6 +87,7 @@ const TOOLS = [
   },
   {
     name: "swarm",
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     description:
       "Inspect or manage the swarm roster and channels: `status` lists every member and channel; `models` lists configured models; `add` spawns helper worker(s) with a public brief; `model` switches a waiting worker's model; `kill` permanently ends a helper you added; `channel` creates, archives, subscribes, or unsubscribes channels.",
     inputSchema: {
@@ -98,6 +102,16 @@ const TOOLS = [
         name: { type: "string", description: "Worker roster name for add, model, or kill." },
         brief: { type: "string", description: "Public assignment brief for add." },
         model: { type: "string", description: "Model alias or name from `models` for add or model." },
+        effort: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh", "max"],
+          description: "Optional thinking/reasoning effort override for add or model.",
+        },
+        reasoning_effort: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh", "max"],
+          description: "Alias for effort.",
+        },
         n: { type: "number", description: "Number of homogeneous copies (<name>-1..<name>-n) for add." },
         tasks: {
           type: "array",
@@ -166,10 +180,13 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
     }
 
     if (name === "board_wait") {
+      const wakeMode = args.wake_mode;
+      if (wakeMode !== undefined && wakeMode !== "mentions" && wakeMode !== "anything")
+        throw new Error("Invalid wake_mode");
       return boardWait({
         swarmDir: opts.swarmDir,
         agent: opts.agent,
-        wakeMode: args.wake_mode === "anything" ? ("anything" as WakeMode) : ("mentions" as WakeMode),
+        wakeMode,
         sinceSeq: typeof args.since_seq === "number" ? args.since_seq : undefined,
         timeoutMs: typeof args.timeout_ms === "number" ? args.timeout_ms : undefined,
         park: typeof args.park === "boolean" ? args.park : undefined,
@@ -177,6 +194,11 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
     }
 
     if (name === "swarm") {
+      if (args.n !== undefined && typeof args.n !== "number") throw new Error("Invalid shard count");
+      if (args.tasks !== undefined && (!Array.isArray(args.tasks) || args.tasks.some(t => typeof t !== "string")))
+        throw new Error("Invalid tasks");
+      for (const key of ["effort", "reasoning_effort"])
+        if (args[key] !== undefined && typeof args[key] !== "string") throw new Error("Invalid effort");
       const action = String(args.action ?? "") as SwarmAction;
       if (action === "title") throw new Error("Unknown worker action");
       const res = swarmManage({
@@ -188,8 +210,10 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
         name: typeof args.name === "string" ? args.name : undefined,
         brief: typeof args.brief === "string" ? args.brief : undefined,
         model: typeof args.model === "string" ? args.model : undefined,
+        effort: typeof args.effort === "string" ? args.effort : undefined,
+        reasoning_effort: typeof args.reasoning_effort === "string" ? args.reasoning_effort : undefined,
         n: typeof args.n === "number" ? args.n : undefined,
-        tasks: Array.isArray(args.tasks) ? args.tasks.map((t) => String(t)) : undefined,
+        tasks: args.tasks as string[] | undefined,
         workspaceMode: typeof args.workspace === "string" ? (args.workspace as WorkspaceMode) : undefined,
         fork: typeof args.fork === "string" ? args.fork : undefined,
         channelOp: typeof args.channel_op === "string" ? (args.channel_op as ChannelControl["op"]) : undefined,

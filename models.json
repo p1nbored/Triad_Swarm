@@ -1,80 +1,138 @@
 {
   "version": 2,
-  "default_model": "astra",
+  "default_model": "opus-high",
   "models": {
-    "astra": {
+    "opus-high": {
+      "runtime": "claude",
+      "slug": "opus",
+      "provider": "claude",
+      "display_name": "Claude Opus 5.5 (High)",
+      "board_model": "claude-opus-5.5-high",
+      "reasoning_effort": "high",
+      "suggested": true
+    },
+    "opus-xhigh": {
+      "runtime": "claude",
+      "slug": "opus",
+      "provider": "claude",
+      "display_name": "Claude Opus 5.5 (XHigh)",
+      "board_model": "claude-opus-5.5-xhigh",
+      "reasoning_effort": "xhigh",
+      "suggested": true
+    },
+    "opus-medium": {
+      "runtime": "claude",
+      "slug": "opus",
+      "provider": "claude",
+      "display_name": "Claude Opus 5.5 (Medium)",
+      "board_model": "claude-opus-5.5-medium",
+      "reasoning_effort": "medium",
+      "suggested": true
+    },
+    "sonnet-high": {
+      "runtime": "claude",
+      "slug": "sonnet",
+      "provider": "claude",
+      "display_name": "Claude Sonnet 5.5 (High)",
+      "board_model": "claude-sonnet-5.5-high",
+      "reasoning_effort": "high",
+      "suggested": true
+    },
+    "sonnet-medium": {
+      "runtime": "claude",
+      "slug": "sonnet",
+      "provider": "claude",
+      "display_name": "Claude Sonnet 5.5 (Medium)",
+      "board_model": "claude-sonnet-5.5-medium",
+      "reasoning_effort": "medium",
+      "suggested": true
+    },
+    "sonnet-xhigh": {
+      "runtime": "claude",
+      "slug": "sonnet",
+      "provider": "claude",
+      "display_name": "Claude Sonnet 5.5 (XHigh)",
+      "board_model": "claude-sonnet-5.5-xhigh",
+      "reasoning_effort": "xhigh",
+      "suggested": false
+    },
+    "fable-high": {
+      "runtime": "claude",
+      "slug": "fable",
+      "provider": "claude",
+      "display_name": "Claude Fable 5.2 (High)",
+      "board_model": "claude-fable-5.2-high",
+      "reasoning_effort": "high",
+      "suggested": true
+    },
+    "fable-xhigh": {
+      "runtime": "claude",
+      "slug": "fable",
+      "provider": "claude",
+      "display_name": "Claude Fable 5.2 (XHigh)",
+      "board_model": "claude-fable-5.2-xhigh",
+      "reasoning_effort": "xhigh",
+      "suggested": true
+    },
+    "fable-medium": {
+      "runtime": "claude",
+      "slug": "fable",
+      "provider": "claude",
+      "display_name": "Claude Fable 5.2 (Medium)",
+      "board_model": "claude-fable-5.2-medium",
+      "reasoning_effort": "medium",
+      "suggested": false
+    },
+    "astra-high": {
       "runtime": "codex",
-      "slug": "gpt-6.2-astra",
+      "slug": "gpt-6.3-astra",
       "provider": "codex",
-      "display_name": "Codex 6.2 Astra",
-      "board_model": "gpt-6.2-astra",
+      "display_name": "GPT-6.3 Astra (High)",
+      "board_model": "gpt-6.3-astra-high",
       "reasoning_effort": "high",
       "suggested": true
     },
     "astra-xhigh": {
       "runtime": "codex",
-      "slug": "gpt-6.2-astra",
+      "slug": "gpt-6.3-astra",
       "provider": "codex",
-      "display_name": "Codex 6.2 Astra (XHigh)",
-      "board_model": "gpt-6.2-astra-xhigh",
+      "display_name": "GPT-6.3 Astra (XHigh)",
+      "board_model": "gpt-6.3-astra-xhigh",
       "reasoning_effort": "xhigh",
       "suggested": true
     },
     "astra-medium": {
       "runtime": "codex",
-      "slug": "gpt-6.2-astra",
+      "slug": "gpt-6.3-astra",
       "provider": "codex",
-      "display_name": "Codex 6.2 Astra (Medium)",
-      "board_model": "gpt-6.2-astra-medium",
+      "display_name": "GPT-6.3 Astra (Medium)",
+      "board_model": "gpt-6.3-astra-medium",
       "reasoning_effort": "medium",
-      "suggested": false
-    },
-    "opus": {
-      "runtime": "claude",
-      "slug": "opus",
-      "provider": "claude",
-      "display_name": "Claude Opus",
-      "board_model": "claude-opus",
       "suggested": true
-    },
-    "sonnet": {
-      "runtime": "claude",
-      "slug": "sonnet",
-      "provider": "claude",
-      "display_name": "Claude Sonnet",
-      "board_model": "claude-sonnet",
-      "suggested": true
-    },
-    "fable": {
-      "runtime": "claude",
-      "slug": "fable",
-      "provider": "claude",
-      "display_name": "Claude Fable",
-      "board_model": "claude-fable",
-      "suggested": true
-    },
-    "haiku": {
-      "runtime": "claude",
-      "slug": "haiku",
-      "provider": "claude",
-      "display_name": "Claude Haiku",
-      "board_model": "claude-haiku",
-      "suggested": false
     }
   },
   "runtimes": {
     "claude": {
       "bin": "claude",
-      "base_args": ["--strict-mcp-config"],
+      "base_args": [],
       "forbidden_args": ["--bare"],
       "readonly_args": ["--permission-mode", "plan", "--no-session-persistence"],
       "worker_args": ["--permission-mode", "acceptEdits"],
-      "worker_allowed_tools": ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "WebFetch", "WebSearch"]
+      "worker_allowed_tools": [
+        "Read",
+        "Edit",
+        "Write",
+        "Glob",
+        "Grep",
+        "Bash",
+        "WebFetch",
+        "WebSearch"
+      ]
     },
     "codex": {
       "bin": "codex",
       "base_args": [],
-      "forbidden_args": ["--dangerously-bypass-approvals-and-sandbox"],
+      "forbidden_args": ["--dangerously-bypass-approvals-and-sandbox", "--yolo", "danger-full-access"],
       "readonly_args": ["-s", "read-only", "--ephemeral"],
       "worker_args": ["-s", "workspace-write"],
       "config_overrides": []
@@ -83,6 +141,13 @@
   "auth_isolation": {
     "strip_env": [
       "ANTHROPIC_API_KEY",
+      "ANTHROPIC_BASE_URL",
+      "CLAUDE_CODE_SIMPLE",
+      "CLAUDE_CODE_USE_GATEWAY",
+      "OPENAI_BASE_URL",
+      "OPENAI_API_BASE",
+      "ANTHROPIC_CUSTOM_HEADERS",
+      "CODEX_AUTH_TOKEN",
       "ANTHROPIC_AUTH_TOKEN",
       "CLAUDE_API_KEY",
       "CLAUDE_CODE_API_KEY",
@@ -102,21 +167,13 @@
   },
   "concurrency": {
     "max_total": 6,
-    "per_runtime": {
-      "claude": 4,
-      "codex": 3
-    }
+    "per_runtime": { "claude": 4, "codex": 3 }
   },
   "quota": {
-    "pattern": "\\b429\\b|rate[\\s_-]?limit|usage limit|hit your (?:[a-z]+ )?limit|temporarily limiting requests|quota (?:exceeded|exhausted|reached)|too many requests|limit reached|overloaded_error|resource[_ ]exhausted|insufficient_quota|try again (?:in|at)",
-    "backoff_ms": [60000, 300000, 900000, 1800000],
-    "max_retries": 4
+    "pattern": "\\b429\\b|rate[\\s_-]?limit|usage limit|hit your (?:[a-z]+ )?limit|temporarily limiting requests|quota (?:exceeded|exhausted|reached)|too many requests|limit reached|overloaded_error|resource[_ ]exhausted|insufficient_quota|try again (?:in|at)"
   },
   "worktree": {
     "symlink_if_present": ["node_modules", ".venv", "venv"],
-    "commit_author": {
-      "name": "Swarm Worker",
-      "email": "swarm-worker@localhost"
-    }
+    "commit_author": { "name": "Swarm Worker", "email": "swarm-worker@localhost" }
   }
 }

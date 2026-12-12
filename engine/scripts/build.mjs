@@ -12,6 +12,11 @@ const common = {
   platform: "node",
   target: "node20",
   format: "cjs",
+  // The ESM Claude SDK initializes createRequire(import.meta.url) at load time.
+  define: { "import.meta.url": "import_meta_url" },
+  banner: { js: 'const import_meta_url = require("node:url").pathToFileURL(__filename).href;' },
+  // Escape the SDK's literal tab/newline character set in the committed bundle.
+  supported: { "template-literal": false },
   sourcemap: false,
   logLevel: "warning",
 };

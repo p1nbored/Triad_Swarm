@@ -25,15 +25,15 @@ test("init seeds native storage and safely refuses reused or unsafe IDs", (t) =>
   assert.equal(git(workspace, "status", "--porcelain"), "");
   assert.equal(manage({ action: "status" }).action, "status");
 });
-test("models return suggestions or all seven aliases; only coordinator may rename", (t) => {
+test("models return suggestions or all twelve presets; only coordinator may rename", (t) => {
   const { manage, dir } = sandbox(t);
   const result = manage({ action: "models" });
   assert(result.action === "models");
-  assert.equal(result.default_model, "astra");
-  assert.equal(result.models!.length, 5);
+  assert.equal(result.default_model, "opus-high");
+  assert.equal(result.models!.length, 10);
   const all = manage({ action: "models", all: true });
   assert(all.action === "models");
-  assert.equal(all.models.length, 7);
+  assert.equal(all.models.length, 12);
   manage({ action: "add", name: "alice", brief: "Test" });
   assert.throws(() => manage({ action: "title", caller: "alice", title: "no" }), /coordinator/);
   manage({ action: "title", title: "First goal" });
@@ -50,8 +50,21 @@ test("single, copy and task assignments appear on main and invalid names cannot 
   const msgs = new BoardStore(dir).readAll();
   assert(msgs.every((m) => m.channel === "main"));
   assert(msgs.some((m) => m.text === "@worker-2 Inspect"));
-  for (const name of ["../bad", "all", "main", "here", "user", "system", "coordinator", "coordinator-abc"])
+  for (const name of [
+    "../bad",
+    "A",
+    "_bad",
+    "a".repeat(25),
+    "all",
+    "main",
+    "here",
+    "user",
+    "system",
+    "coordinator",
+    "coordinator-abc",
+  ])
     assert.throws(() => manage({ action: "add", name, brief: "test" }));
+  manage({ action: "add", name: "0_" + "a".repeat(22), brief: "valid" });
   manage({ action: "add", name: "copy-2", brief: "Already here" });
   assert.throws(() => manage({ action: "add", name: "copy", n: 3, brief: "test" }));
   assert(!roster()["copy-1"]);
@@ -91,12 +104,22 @@ for (const mode of ["share", "branch"] as const) {
     assert(!git(workspace, "worktree", "list", "--porcelain").includes(path));
   });
 }
-test("non-git share/branch fallback and inherit never delete the caller directory", (t) => {
+test("non-git isolated copies exclude session files and never delete the caller directory", (t) => {
   const { manage, workspace, roster } = sandbox(t);
+  writeFileSync(join(workspace, "file"), "original");
   for (const mode of ["share", "branch", "inherit"] as const) {
     manage({ action: "add", name: mode, workspaceMode: mode, brief: "inspect" });
     assert.equal(roster()[mode].branch_name, null);
+    const path = roster()[mode].worktree_path!;
+    assert.equal(path === realpathSync(workspace), mode === "inherit");
+    if (mode !== "inherit") {
+      assert(!existsSync(join(path, ".swarm")));
+      assert.equal(readFileSync(join(path, "file"), "utf8"), "original");
+      writeFileSync(join(path, "file"), "changed");
+    }
     manage({ action: "kill", name: mode });
+    assert.equal(existsSync(path), mode === "inherit");
+    assert.equal(readFileSync(join(workspace, "file"), "utf8"), "original");
     assert(existsSync(workspace));
   }
 });
@@ -133,7 +156,7 @@ test("kill permissions, permanent names and independently owned helpers", (t) =>
   assert.throws(() => manage({ action: "kill", caller: "kid", name: "parent" }));
   manage({ action: "kill", caller: "parent", name: "kid" });
   assert.equal(roster().grandkid.status, "waiting");
-  assert.throws(() => manage({ action: "model", name: "kid", model: "haiku" }), /killed/);
+  assert.throws(() => manage({ action: "model", name: "kid", model: "sonnet-medium" }), /killed/);
   assert.throws(() => manage({ action: "add", name: "kid", brief: "revive" }), /killed/);
   assert.throws(() => manage({ action: "add", caller: "kid", name: "new", brief: "bad" }), /killed/);
 });
@@ -186,9 +209,20 @@ test("overview tracks head, clears individual alerts and fits the byte cap", (t)
 
 test("an inherited helper keeps a usable cwd after its parent worktree is removed", (t) => {
   const { workspace, manage, roster } = sandbox(t, true);
-  manage({ action: "add", name: "owner", model: "opus", workspaceMode: "share", brief: "build" });
+  manage({
+    action: "add",
+    name: "owner",
+    model: "opus",
+    effort: "xhigh",
+    workspaceMode: "share",
+    brief: "build",
+  });
   manage({ action: "add", name: "helper", caller: "owner", brief: "review" });
-  assert.equal(roster().helper.model_alias, "opus");
+  assert.equal(roster().helper.model_alias, "opus-xhigh");
+  assert.equal(roster().helper.reasoning_effort, "xhigh");
+  manage({ action: "model", name: "helper", effort: "max" });
+  assert.equal(roster().helper.reasoning_effort, "max");
+  assert.equal(roster().helper.model, "claude-opus-5.5-max");
   assert.equal(roster().helper.worktree_path, roster().owner.worktree_path);
   manage({ action: "kill", name: "owner" });
   assert.equal(roster().helper.status, "waiting");
@@ -212,4 +246,72 @@ test("transcript pages retain order and bound individual events; board reference
   assert.deepEqual(next.messages[0].refs, [1]);
   assert.deepEqual(next.messages[0].mentions, ["coordinator"]);
   assert.equal(next.lastSeq, b.headSeq());
+});
+
+for (const mode of ["share", "branch"] as const) {
+  test(mode + " snapshots staged, unstaged, untracked and deleted files", (t) => {
+    const { manage, workspace, roster } = sandbox(t, true);
+    const tracked = join(workspace, "tracked");
+    writeFileSync(tracked, "index\n");
+    git(workspace, "add", "tracked");
+    writeFileSync(tracked, "working copy\n");
+    mkdirSync(join(workspace, "new"));
+    writeFileSync(join(workspace, "new", "some file"), "untracked");
+    writeFileSync(join(workspace, "removed"), "delete");
+    git(workspace, "add", "removed");
+    git(
+      workspace,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@localhost",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-qm",
+      "will delete",
+      "--",
+      "removed",
+    );
+    git(workspace, "rm", "-f", "removed");
+    const before = git(workspace, "status", "--porcelain");
+    manage({ action: "add", name: "snapshot", workspace: mode, brief: "read" });
+    const dir = roster().snapshot.worktree_path!;
+    assert.equal(git(dir, "show", ":tracked"), "index");
+    assert.equal(readFileSync(join(dir, "tracked"), "utf8"), "working copy\n");
+    assert.equal(readFileSync(join(dir, "new", "some file"), "utf8"), "untracked");
+    assert(!existsSync(join(dir, "removed")));
+    assert.equal(git(dir, "status", "--porcelain"), before);
+    assert.equal(git(workspace, "status", "--porcelain"), before);
+    manage({ action: "kill", name: "snapshot" });
+  });
+}
+test("share never resets an existing branch", (t) => {
+  const { manage, workspace, roster } = sandbox(t, true);
+  git(workspace, "branch", "swarm/test/existing");
+  assert.throws(() => manage({ action: "add", workspace: "share", name: "existing", brief: "edit" }));
+  assert(!roster().existing);
+});
+
+test("posting and reading a later channel do not consume earlier unread work", async (t) => {
+  const { dir, manage } = sandbox(t);
+  const opts = { swarmDir: dir, agent: "coordinator" };
+  boardPost({ ...opts, agent: "user", text: "@coordinator first" });
+  boardPost({ ...opts, text: "outgoing" });
+  boardPost({ ...opts, agent: "user", text: "second", channel: "ops" });
+  assert.equal(boardRead({ ...opts, channel: "ops" }).last_read_seq, 0);
+  assert.deepEqual(
+    boardRead({ ...opts, unreadOnly: true, markRead: false }).messages.map((m) => m.text),
+    ["@coordinator first"],
+  );
+  const wait = await boardWait({ ...opts, park: true });
+  assert.deepEqual(
+    wait.messages.map((m) => m.seq),
+    [1],
+  );
+  assert.equal(boardRead({ ...opts, unreadOnly: true }).last_read_seq, 3);
+  manage({ action: "add", name: "child", brief: "continue", fork: "coordinator" });
+  assert.match(readTranscript(dir, "child")[0].text, /@coordinator first/);
+  manage({ action: "kill", name: "child" });
+  assert.throws(() => manage({ action: "add", name: "other", brief: "continue", fork: "child" }), /killed/);
 });
