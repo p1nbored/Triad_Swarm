@@ -1,4 +1,5 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
+import { readFrame } from "./reel";
 import { createPane } from "./pane.js";
 import { projectHistory, projectSnapshot } from "./swarm_model";
 import { WorkerPanel } from "./render_members";
@@ -11,8 +12,12 @@ let ready = false;
 let first: ReturnType<typeof projectSnapshot> | null = null;
 
 type AppTool = Exclude<keyof PaneTools, "swarm_pane">;
-async function call<K extends AppTool>(name: K, args: PaneTools[K][0]): Promise<PaneTools[K][1]> {
-  const result = await app.callServerTool({ name, arguments: { ...args } });
+async function call<K extends AppTool>(
+  name: K,
+  args: PaneTools[K][0],
+  signal?: AbortSignal,
+): Promise<PaneTools[K][1]> {
+  const result = await app.callServerTool({ name, arguments: { ...args } }, { signal });
   const data = result.structuredContent;
   if (result.isError || !data || data.error) {
     const text = result.content?.find((c) => c.type === "text")?.text;
@@ -42,15 +47,8 @@ const bridge = {
     if (data.swarm_id !== id || !("raw" in data)) throw new Error("Raw data unavailable");
     return data;
   },
-  async media(swarm_dir: string, path: string) {
-    const data = await call("app_load_media", { swarm_dir, path });
-    if (
-      !data.ok ||
-      !/^data:image\/(?:png|jpeg|webp);base64,/.test(data.data_url) ||
-      !data.data_url.startsWith("data:" + data.mime_type + ";")
-    )
-      throw new Error("Unsupported screenshot");
-    return data.data_url;
+  media(swarm_dir: string, path: string, signal: AbortSignal) {
+    return readFrame((page) => call("app_load_media", { swarm_dir, path, ...page }, signal), signal);
   },
 };
 const pane = createPane(bridge, workers);

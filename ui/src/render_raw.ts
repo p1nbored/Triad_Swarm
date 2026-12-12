@@ -12,7 +12,7 @@ interface Source {
   dir: string;
   view?: { dir?: string };
 }
-export function paintRaw(s: Source, kind: keyof NonNullable<SwarmRaw["raw"]>, loading: boolean) {
+export function paintRaw(s: Source, kind: keyof NonNullable<SwarmRaw["raw"]>, loading: boolean, error = "") {
   const text = s.raw?.[kind] ?? "";
   const file = { members: "members.json", board: "board.jsonl", view: "view.json" }[kind] || "";
   const lines = text ? text.split("\n").filter(Boolean).length : 0;
@@ -21,8 +21,11 @@ export function paintRaw(s: Source, kind: keyof NonNullable<SwarmRaw["raw"]>, lo
   // The path ellipsizes from the left (dir=rtl) so the file name stays visible.
   $("raw-meta").innerHTML =
     `<span class="path" title="${esc(path)}"><span dir="ltr">${esc(path)}</span></span>` +
-    `<span class="size">· ${esc(fmtBytes(new TextEncoder().encode(text).byteLength))}${kind === "board" ? ` · ${plural(lines, "line")}` : ""}</span>`;
-  const shown = text || (loading ? "Loading…" : "(empty)");
+    (error
+      ? ""
+      : `<span class="size">· ${esc(fmtBytes(new TextEncoder().encode(text).byteLength))}${kind === "board" ? ` · ${plural(lines, "line")}` : ""}</span>`);
+  ($("raw-copy") as HTMLButtonElement).disabled = !!error || loading;
+  const shown = error || text || (loading ? "Loading…" : "(empty)");
   // Avoid resetting the user's text selection when nothing changed.
   if ($("raw").textContent !== shown) $("raw").textContent = shown;
   document.querySelectorAll<HTMLElement>(".raw-btn").forEach((b) => {

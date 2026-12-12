@@ -183,5 +183,6 @@ export interface PaneTools {
   app_manage_swarm: [ManageRequest, DoctorResponse | { ok?: boolean; status?: string; error?: string; name?: string; names?: string[] }];
   app_get_transcript: [SwarmTarget & { member: string; since_index?: number; limit?: number },
     { ok: boolean; member: string; total: number; offset: number; events: TranscriptEvent[] }];
-  app_load_media: [SwarmTarget & { path: string }, { ok: boolean; mime_type: string; data_url: string }];
+  app_load_media: [SwarmTarget & { path: string; offset?: number; max_bytes?: number },
+    { ok: boolean; mime_type: string; data_url?: string; chunk_base64?: string; offset?: number; next_offset?: number; total_bytes?: number; complete?: boolean; mtime_ms?: number }];
 }

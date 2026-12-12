@@ -49,6 +49,8 @@ export function createPane(bridge, workers) {
     loadedRaw: null,
     loadedRawKey: "",
     rawInFlight: null,
+    rawError: "",
+    oversizedRawKey: "",
     // Server summary of the older [0, messagesOffset) prefix omitted by ?tail=N;
     // cleared once full history is loaded (messagesOffset === 0).
     messagesOffset: 0,
@@ -410,7 +412,7 @@ export function createPane(bridge, workers) {
         initial = {};
       }
       workers.update(r.dto);
-      setFrameSource(r.frames, (path) => bridge.media(r.dir, path));
+      setFrameSource(r.frames, (path, signal) => bridge.media(r.dir, path, signal));
       ingest(r);
       state.etag = r.etag;
     } else {
@@ -784,6 +786,18 @@ export function createPane(bridge, workers) {
           return false;
         }
         state.historyError = false;
+        // A large response may fit only the most recent part of the requested
+        // slice. Queue its missing prefix before rendering, since the graph and
+        // filters can ask for full history during the render itself.
+        const remaining = Math.max(0, tracker.limit - r.messages.length);
+        const needCitation = tracker.fromSeq > 0 && r.messages[0].seq > tracker.fromSeq;
+        if (r.offset > 0 && (tracker.full || needCitation || remaining > 0)) {
+          state.historyQueued = mergeHistoryReq(state.historyQueued, {
+            ...tracker,
+            limit: remaining,
+            fromSeq: needCitation ? tracker.fromSeq : 0,
+          });
+        }
         state.historyInFlight = null;
         applyEarlierSlice(r.messages, r.offset, tracker);
         runPendingHistoryActions();
@@ -2608,6 +2622,9 @@ export function createPane(bridge, workers) {
       return;
     const targetKey = rawFilesKey(s);
     if (state.loadedRaw && state.loadedRawKey === targetKey) return;
+    if (state.oversizedRawKey === targetKey) return;
+    state.rawError = "";
+    state.oversizedRawKey = "";
     const flight = {};
     state.rawInFlight = flight;
     let shouldRefetch = false;
@@ -2632,7 +2649,14 @@ export function createPane(bridge, workers) {
       }
       if (curKey !== targetKey && state.tab === "raw") shouldRefetch = true;
     } catch (e) {
-      console.warn(e);
+      if (state.rawInFlight !== flight || !state.snap) return;
+      const oversized = /exceeds|too large|transport (?:size|limit|budget)/i.test(String(e));
+      state.rawError = oversized ? "(too large for inline view)" : "(raw data unavailable)";
+      if (oversized) state.oversizedRawKey = targetKey;
+      state.loadedRaw = null;
+      state.loadedRawKey = "";
+      state.snap = { ...state.snap, raw: undefined };
+      shouldRefetch = rawFilesKey(state.snap) !== targetKey && state.tab === "raw";
     } finally {
       if (state.rawInFlight === flight) {
         state.rawInFlight = null;
@@ -2647,7 +2671,7 @@ export function createPane(bridge, workers) {
     if (!s) return;
     if (!skipFetch) ensureRawLoaded();
     const loading = !s.raw && Boolean(state.rawInFlight);
-    paintRaw(s, state.rawKind, loading);
+    paintRaw(s, state.rawKind, loading, state.rawError);
   }
 
   // ---------- overview (narrator) ----------
@@ -3601,8 +3625,8 @@ export function createPane(bridge, workers) {
         return;
       }
       state.stick = false;
-      const nextLimit = state.feedLimit + FEED_PAGE_SIZE;
       const loadedLen = state.snap?.messages?.length || 0;
+      const nextLimit = Math.min(state.feedLimit, loadedLen) + FEED_PAGE_SIZE;
       if (!activeFilters && state.messagesOffset > 0 && nextLimit > loadedLen) {
         void requestEarlierMessages({
           limit: nextLimit - loadedLen,

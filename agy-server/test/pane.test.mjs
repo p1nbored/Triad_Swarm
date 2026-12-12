@@ -686,7 +686,10 @@ function renderModules() {
         scrollTop: 0,
         scrollHeight: 0,
         clientHeight: 0,
-        addEventListener() {},
+        listeners: {},
+        addEventListener(type, handler) {
+          this.listeners[type] = handler;
+        },
         focus() {},
         setAttribute() {},
         querySelectorAll() {
@@ -725,6 +728,8 @@ function renderModules() {
     observe() {}
   };
   const context = {
+    AbortController,
+    TextEncoder,
     window: win,
     document,
     ResizeObserver: observe,
@@ -1310,4 +1315,198 @@ test("media deduplication, scrub races, frame registration and narrator data esc
   assert.ok(html.includes("narrator.onData"));
   assert.match(resource, /allow-scripts/);
   assert.doesNotMatch(resource, /allow-scripts allow-same-origin/);
+});
+
+test("8 MiB registered screenshot reassembles in bounded pages, with one restart per changed frame", async () => {
+  const { readFrame } = renderModules();
+  const signal = new AbortController().signal;
+  const bytes = Buffer.alloc(8 * 1024 * 1024, 0xab);
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  const limit = 1_572_864;
+  const page = (offset = 0, mtime_ms = 5, total_bytes = bytes.length) => {
+    const next_offset = Math.min(total_bytes, offset + limit);
+    return {
+      ok: true,
+      mime_type: "image/png",
+      chunk_base64: bytes.subarray(offset, next_offset).toString("base64"),
+      offset,
+      next_offset,
+      total_bytes,
+      mtime_ms,
+      complete: next_offset === total_bytes,
+    };
+  };
+  const offsets = [];
+  const url = await readFrame(async (args) => {
+    offsets.push(args.offset);
+    if (args.offset !== undefined) assert.equal(args.max_bytes, limit);
+    return page(args.offset);
+  }, signal);
+  assert.deepEqual(offsets, [undefined, limit, limit * 2, limit * 3, limit * 4, limit * 5]);
+  assert.equal(url, "data:image/png;base64," + bytes.toString("base64"));
+
+  const small = {
+    ok: true,
+    data_url: "data:image/webp;base64,QUJD",
+    total_bytes: 3,
+    complete: true,
+    mime_type: "image/webp",
+  };
+  assert.equal(await readFrame(async () => small, signal), small.data_url);
+  let attempts = 0;
+  const interrupted = await readFrame(async () => {
+    if (!attempts++) throw Error("Frame changed while reading");
+    return small;
+  }, signal);
+  assert.equal(interrupted, small.data_url);
+  assert.equal(attempts, 2);
+  const changed = [];
+  const retried = await readFrame(async ({ offset }) => {
+    changed.push(offset);
+    if (changed.length === 1) return page();
+    if (changed.length === 2) return page(offset, 6, limit + 9);
+    return small;
+  }, signal);
+  assert.deepEqual(changed, [undefined, limit, undefined]);
+  assert.equal(retried, small.data_url);
+  let count = 0;
+  await assert.rejects(
+    readFrame(async ({ offset }) => page(offset, ++count), signal),
+    /changed/,
+  );
+  assert.equal(count, 4);
+  for (const invalid of [
+    { offset: 1 },
+    { total_bytes: bytes.length + 1 },
+    { chunk_base64: "invalid" },
+    { complete: true },
+    { next_offset: 0 },
+    { next_offset: 4 },
+    { mime_type: "image/svg+xml" },
+  ])
+    await assert.rejects(
+      readFrame(async () => ({ ...page(), ...invalid }), signal),
+      /screenshot/,
+    );
+});
+
+test("run reset cancels in-flight image and cannot populate a reused frame registration", async () => {
+  const { loadFrame, framesOf, setFrameSource, readFrame } = renderModules();
+  const { snapshot } = fixture(models);
+  const key = framesOf(snapshot, {})[0].src;
+  const image = { removeAttribute() {} };
+  let finish,
+    oldSignal,
+    requests = 0;
+  setFrameSource(snapshot.frames, (_, signal) => {
+    oldSignal = signal;
+    return readFrame(
+      () =>
+        new Promise((r) => {
+          requests++;
+          finish = r;
+        }),
+      signal,
+    );
+  });
+  loadFrame(image, key);
+  setFrameSource([], null);
+  assert.ok(oldSignal.aborted);
+  setFrameSource(snapshot.frames, async () => "new");
+  loadFrame(image, key);
+  finish({
+    ok: true,
+    mime_type: "image/png",
+    chunk_base64: "YWJj",
+    offset: 0,
+    next_offset: 3,
+    total_bytes: 6,
+    mtime_ms: 1,
+    complete: false,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests, 1);
+  assert.equal(image.src, "new");
+});
+
+test("transport-shortened history keeps the correct anchor for paging, replay, and citation jumps", async () => {
+  const { createPane, projectSnapshot, dom, warnings } = renderModules();
+  const { snapshot, post } = fixture(models);
+  const all = Array.from({ length: 165 }, (_, i) => post(i * 2 + 1, "row " + i));
+  const calls = [];
+  const pane = createPane(
+    {
+      history: async (q) => {
+        calls.push(q);
+        const offset = Math.max(0, q.before - 37);
+        return {
+          swarm_id: "run",
+          roster_key: "key",
+          before: q.before,
+          offset,
+          messages: all.slice(offset, q.before),
+        };
+      },
+    },
+    { reset() {}, update() {}, tick() {} },
+  );
+  dom('[data-seq="1"]').scrollIntoView = () => {};
+  for (const mode of ["earlier", "replay", "citation"]) {
+    calls.length = 0;
+    pane.start(
+      { tab: "feed" },
+      projectSnapshot({
+        ...snapshot,
+        messages: all.slice(120),
+        messages_offset: 120,
+        head_seq: 329,
+        total_messages: 165,
+      }),
+    );
+    if (mode === "replay") dom("replay-start").listeners.click();
+    else
+      dom("feed").listeners.click({
+        target: {
+          closest: (selector) => {
+            if (mode === "earlier" && selector === "[data-load-earlier]") return {};
+            if (mode === "citation" && selector.includes("data-seq-ref")) return { dataset: { seqRef: "1" } };
+            return null;
+          },
+        },
+      });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(
+      calls.map((q) => q.before),
+      [120, 83, 46, 9],
+      mode,
+    );
+    assert.deepEqual(
+      calls.map((q) => q.before_seq),
+      [241, 167, 93, 19],
+      mode,
+    );
+    if (mode === "citation") assert.ok(calls.every((q) => q.from_seq === 1));
+    assert.equal(dom("feed").innerHTML.match(/<article /g).length, 165);
+  }
+});
+
+test("oversized Raw presents a handled error, disables copy, and leaves the pane usable", async () => {
+  const { createPane, projectSnapshot, dom, warnings } = renderModules();
+  const { snapshot } = fixture(models);
+  const pane = createPane(
+    {
+      raw: async () => {
+        throw Error("Raw file exceeds MCP transport size limit");
+      },
+    },
+    { reset() {}, update() {}, tick() {} },
+  );
+  pane.start({ tab: "raw" }, projectSnapshot(snapshot));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(warnings, []);
+  assert.equal(dom("raw").textContent, "(too large for inline view)");
+  assert.equal(dom("raw-copy").disabled, true);
+  pane.start({ tab: "feed" }, projectSnapshot(snapshot));
+  assert.match(dom("feed").innerHTML, /strong>Hello/);
 });
