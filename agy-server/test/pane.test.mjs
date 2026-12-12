@@ -2,9 +2,10 @@ import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The default browser fixture also works offline. Require both actual webfonts
@@ -302,6 +303,9 @@ async function host(models) {
     "<head>",
     `<head><script>
     window.onerror=(m,f,l,c)=>parent.report([m,l,c]);
+    addEventListener("error", e=>{
+      if (e.target instanceof HTMLLinkElement && e.target.rel === "stylesheet") window.fontSheetFailed=true;
+    }, true);
     console.warn=(...a)=>parent.report(a.map(String));
     addEventListener("unhandledrejection", e=>parent.report([String(e.reason)]));
     <\/script>`,
@@ -328,13 +332,19 @@ async function host(models) {
     // before asking the frame's own FontFaceSet about the requested weights.
     const missingFonts = await Promise.race([
       (async () => {
-        while (stylesheet.media !== "all" && doc().readyState !== "complete") await wait(25);
+        // A non-blocking stylesheet can finish after document.readyState is complete.
+        if (stylesheet.media !== "all" && !frame.contentWindow.fontSheetFailed) {
+          await new Promise((done) => {
+            stylesheet.addEventListener("load", done, { once: true });
+            stylesheet.addEventListener("error", done, { once: true });
+          });
+        }
         if (stylesheet.media !== "all" || !stylesheet.sheet) return ["Google Fonts stylesheet"];
         const missing = await verifyWebFonts(doc().fonts);
         await doc().fonts.ready;
         return missing;
       })(),
-      wait(8000).then(() => ["Google Fonts timeout"]),
+      wait(15000).then(() => ["Google Fonts timeout"]),
     ]);
     await until(() => visible(".o2-rstage"), "layout after font resolution");
     check(get("#ov-plain").innerText.includes("Ship"), "goal");
@@ -582,10 +592,148 @@ async function host(models) {
   }
 }
 
+// Chrome's private DevTools pipe uses NUL-delimited JSON on child fds 3 and 4.
+// A read can split a UTF-8 character or contain several messages, including events.
+async function* devToolsReplies(stream) {
+  let buffer = "";
+  for await (const chunk of stream.setEncoding("utf8")) {
+    buffer += chunk;
+    let end;
+    while ((end = buffer.indexOf("\0")) >= 0) {
+      const message = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      if (message.id !== undefined) yield message;
+    }
+  }
+}
+
+// Drive one foreground page in real time. Virtual time can exhaust every font
+// timeout while the HTTPS request is still in flight and stall Chrome teardown.
+async function runPaneBrowser(binary, args, env, url) {
+  const child = spawn(binary, args, { env, stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+  const closed = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
+  const [, , stderr, input, output] = child.stdio;
+  let diagnostics = "";
+  const log = (chunk) => (diagnostics = (diagnostics + chunk).slice(-2000));
+  stderr.setEncoding("utf8").on("data", log);
+  child.on("error", log);
+  input.on("error", log);
+  output.on("error", log);
+  const replies = devToolsReplies(output);
+  let id = 0;
+  const send = (method, params, sessionId) => {
+    input.write(JSON.stringify({ id: ++id, method, params, sessionId }) + "\0");
+  };
+  // Only one command is outstanding at a time.
+  const call = async (method, params, sessionId) => {
+    send(method, params, sessionId);
+    const { value: reply } = await replies.next();
+    assert.equal(reply?.id, id, "Missing DevTools reply to " + method);
+    if (reply.error) throw Error(method + " failed: " + reply.error.message);
+    return reply.result;
+  };
+  let timeout;
+  const watchdog = (phase, ms) =>
+    setTimeout(() => {
+      timeout = phase;
+      child.kill("SIGKILL");
+    }, ms);
+  const timer = watchdog("waiting for PANE_PASS or PANE_FAIL", 60000);
+  try {
+    const { targetId } = await call("Target.createTarget", { url });
+    const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
+    await call("Target.activateTarget", { targetId });
+    // At startup the host's script and hidden textarea also contain the
+    // marker strings. Only read a result after the host replaces its body.
+    const expression = 'document.body?.firstChild?.nodeType === 3 ? document.body.textContent : ""';
+    for (;;) {
+      try {
+        const { result, exceptionDetails } = await call(
+          "Runtime.evaluate",
+          { expression, returnByValue: true },
+          sessionId,
+        );
+        if (exceptionDetails) throw Error(exceptionDetails.text);
+        if (/^PANE_(PASS|FAIL) /.test(result.value)) return result.value;
+      } catch (error) {
+        // Target creation can return before the initial about:blank navigates.
+        if (!/Execution context was destroyed|Cannot find context/.test(error.message)) throw error;
+      }
+      await delay(75);
+    }
+  } finally {
+    clearTimeout(timer);
+    // Chrome may exit before acknowledging Browser.close. Its actual exit
+    // status must still be clean, even when the page reported success.
+    if (input.writable) send("Browser.close");
+    const shutdown = watchdog("closing Chrome", 10000);
+    // Drain the optional acknowledgement and any final detach events. Unread
+    // bytes in the pipe can otherwise hold the child 'close' event open.
+    try {
+      for await (const reply of replies) {
+        if (reply.error) log(reply.error.message);
+      }
+    } catch (error) {
+      log(error);
+    }
+    const { code, signal } = await closed;
+    clearTimeout(shutdown);
+    if (timeout || code !== 0)
+      throw Error(
+        (timeout ? "Timed out " + timeout : "Chrome exited with " + (signal || code)) + "\n" + diagnostics,
+      );
+  }
+}
+
+// Exercise the same pipes and shutdown path even on sandboxed builders. The
+// stand-in deliberately sends an event, a split reply and a pending first poll.
+test("DevTools pipe waits for the pane and requires a clean browser exit", async () => {
+  const standIn = `
+    const { readSync, writeSync } = require("node:fs");
+    const assert = require("node:assert/strict");
+    const next = () => {
+      const data = Buffer.alloc(4096);
+      let length = 0;
+      while (!length || data[length - 1] !== 0) {
+        const n = readSync(3, data, length, data.length - length);
+        assert.ok(n);
+        length += n;
+      }
+      return JSON.parse(data.toString("utf8", 0, length - 1));
+    };
+    const reply = (method, result) => {
+      const request = next();
+      assert.equal(request.method, method);
+      if (method === "Runtime.evaluate") assert.equal(request.sessionId, "pane");
+      const json = JSON.stringify({ id: request.id, result });
+      writeSync(4, '{"method":"Target.event"}\\0' + json.slice(0, 5));
+      writeSync(4, json.slice(5) + "\\0");
+    };
+    reply("Target.createTarget", { targetId: "tab" });
+    reply("Target.attachToTarget", { sessionId: "pane" });
+    reply("Target.activateTarget", {});
+    reply("Runtime.evaluate", { result: { value: "" } });
+    reply("Runtime.evaluate", { result: { value: process.argv[1] } });
+    if (process.argv[2] === "0") reply("Browser.close", {});
+    else assert.equal(next().method, "Browser.close");
+    process.exitCode = Number(process.argv[2]);
+  `;
+  const run = (marker, code) =>
+    runPaneBrowser(
+      process.execPath,
+      ["--input-type=commonjs", "-e", standIn, marker, String(code)],
+      process.env,
+      "about:blank",
+    );
+  assert.equal(await run("PANE_PASS fonts loaded", 0), "PANE_PASS fonts loaded");
+  assert.equal(await run("PANE_FAIL fixture", 0), "PANE_FAIL fixture");
+  await assert.rejects(run("PANE_PASS fonts loaded", 2), /Chrome exited with 2/);
+});
+
 test(
   "MCP host and native interactions in headless Chromium",
   { skip: !chrome && !requireFonts && "Set CHROME_BIN to run" },
-  (t) => {
+  async (t) => {
     assert.ok(chrome, "Set CHROME_BIN to verify Google Fonts");
     const dir = mkdtempSync(join(fileURLToPath(new URL("../../ui/node_modules/", import.meta.url)), "pane-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -595,37 +743,28 @@ test(
       `<!doctype html><body><textarea hidden>${resource.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</textarea>
   <script>${fixture}\n${verifyWebFonts}\n(${host})(${JSON.stringify(models)})</script></body>`,
     );
-    const chromium = (url, profile) =>
-      execFileSync(
-        chrome,
-        [
-          "--headless",
-          "--disable-gpu",
-          "--disable-background-networking",
-          "--no-default-browser-check",
-          "--no-first-run",
-          "--disable-crash-reporter",
-          "--hide-scrollbars",
-          "--user-data-dir=" + join(dir, profile),
-          "--disk-cache-dir=" + join(dir, "cache"),
-          "--force-prefers-reduced-motion",
-          "--virtual-time-budget=36000",
-          "--dump-dom",
-          url,
-        ],
-        {
-          env: { ...process.env, HOME: dir, TMPDIR: dir + "/", XDG_CACHE_HOME: dir, XDG_CONFIG_HOME: dir },
-          timeout: 30000,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-          maxBuffer: 4 * 1024 * 1024,
-        },
-      );
+    const env = { ...process.env, HOME: dir, TMPDIR: dir + "/", XDG_CACHE_HOME: dir, XDG_CONFIG_HOME: dir };
+    const flags = (profile) => [
+      "--headless",
+      "--disable-gpu",
+      "--disable-background-networking",
+      "--no-default-browser-check",
+      "--no-first-run",
+      "--disable-crash-reporter",
+      "--hide-scrollbars",
+      "--user-data-dir=" + join(dir, profile),
+      "--disk-cache-dir=" + join(dir, "cache"),
+      "--force-prefers-reduced-motion",
+    ];
     // A desktop installation is sometimes visible inside a build sandbox that cannot start it.
     // Explicit CHROME_BIN and all fixture failures are strict.
     if (!process.env.CHROME_BIN && !requireFonts) {
       try {
-        chromium("about:blank", "preflight");
+        execFileSync(chrome, [...flags("preflight"), "--dump-dom", "about:blank"], {
+          env,
+          timeout: 20000,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
       } catch (e) {
         if (e.signal !== "SIGABRT" && e.signal !== "SIGTRAP") throw e;
         return t.skip(
@@ -635,8 +774,13 @@ test(
         );
       }
     }
-    const output = chromium(pathToFileURL(page).href, "profile");
-    const result = output.match(/<body>PANE_PASS ([^<]+)<\/body>/);
+    const output = await runPaneBrowser(
+      chrome,
+      [...flags("profile"), "--remote-debugging-pipe", "about:blank"],
+      env,
+      pathToFileURL(page).href,
+    );
+    const result = output.match(/^PANE_PASS (.+)$/);
     assert.ok(result, output.slice(-1400));
     t.diagnostic("FontFaceSet result: " + result[1]);
     if (requireFonts) assert.equal(result[1], "fonts loaded", "Google Sans webfonts must load");
