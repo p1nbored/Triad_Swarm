@@ -68,7 +68,7 @@ export function toolsFor(host = false) {
     ),
     tool(
       "swarm_wait",
-      "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll.",
+      "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll. Send any post_message in the same turn before waiting. Ending a turn that answers the user already parks you without swarm_wait.",
       {
         since: integer("Highest sequence actually read."),
         mentions_only: {
@@ -81,7 +81,7 @@ export function toolsFor(host = false) {
     ),
     tool(
       "swarm",
-      "Manage this swarm only for an explicit request or an active swarm. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill permanently retires names and deletes isolated copies. Land changes first. Workers manage only their own helpers.",
+      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill permanently retires names and deletes isolated copies. Land changes first. Never use kill as a pause or kill + add in place of model. Workers manage only their own helpers.",
       {
         action: choice(
           [

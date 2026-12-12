@@ -406,11 +406,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants3) {
         if (!names[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants2);
+          this.rhs = optimizeExpr(this.rhs, names, constants3);
         return this;
       }
       get names() {
@@ -427,10 +427,10 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants3) {
         if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants2);
+        this.rhs = optimizeExpr(this.rhs, names, constants3);
         return this;
       }
       get names() {
@@ -491,8 +491,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants2) {
-        this.code = optimizeExpr(this.code, names, constants2);
+      optimizeNames(names, constants3) {
+        this.code = optimizeExpr(this.code, names, constants3);
         return this;
       }
       get names() {
@@ -521,12 +521,12 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants3) {
         const { nodes } = this;
         let i = nodes.length;
         while (i--) {
           const n = nodes[i];
-          if (n.optimizeNames(names, constants2))
+          if (n.optimizeNames(names, constants3))
             continue;
           subtractNames(names, n.names);
           nodes.splice(i, 1);
@@ -579,12 +579,12 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants3) {
         var _a;
-        this.else = (_a = this.else) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants2);
-        if (!(super.optimizeNames(names, constants2) || this.else))
+        this.else = (_a = this.else) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants3);
+        if (!(super.optimizeNames(names, constants3) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants2);
+        this.condition = optimizeExpr(this.condition, names, constants3);
         return this;
       }
       get names() {
@@ -607,10 +607,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants2) {
-        if (!super.optimizeNames(names, constants2))
+      optimizeNames(names, constants3) {
+        if (!super.optimizeNames(names, constants3))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants2);
+        this.iteration = optimizeExpr(this.iteration, names, constants3);
         return this;
       }
       get names() {
@@ -646,10 +646,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants2) {
-        if (!super.optimizeNames(names, constants2))
+      optimizeNames(names, constants3) {
+        if (!super.optimizeNames(names, constants3))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants2);
+        this.iterable = optimizeExpr(this.iterable, names, constants3);
         return this;
       }
       get names() {
@@ -691,11 +691,11 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants3) {
         var _a, _b;
-        super.optimizeNames(names, constants2);
-        (_a = this.catch) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants2);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants2);
+        super.optimizeNames(names, constants3);
+        (_a = this.catch) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants3);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants3);
         return this;
       }
       get names() {
@@ -996,7 +996,7 @@ var require_codegen = __commonJS({
     function addExprNames(names, from) {
       return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
     }
-    function optimizeExpr(expr, names, constants2) {
+    function optimizeExpr(expr, names, constants3) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1011,14 +1011,14 @@ var require_codegen = __commonJS({
         return items;
       }, []));
       function replaceName(n) {
-        const c = constants2[n.str];
+        const c = constants3[n.str];
         if (c === void 0 || names[n.str] !== 1)
           return n;
         delete names[n.str];
         return c;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants2[c.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants3[c.str] !== void 0);
       }
     }
     function subtractNames(names, from) {
@@ -1720,12 +1720,12 @@ var require_code2 = __commonJS({
       });
     }
     exports2.checkReportMissingProp = checkReportMissingProp;
-    function checkMissingProp({ gen, data, it: { opts } }, properties, missing) {
-      return (0, codegen_1.or)(...properties.map((prop) => (0, codegen_1.and)(noPropertyInData(gen, data, prop, opts.ownProperties), (0, codegen_1._)`${missing} = ${prop}`)));
+    function checkMissingProp({ gen, data, it: { opts } }, properties, missing2) {
+      return (0, codegen_1.or)(...properties.map((prop) => (0, codegen_1.and)(noPropertyInData(gen, data, prop, opts.ownProperties), (0, codegen_1._)`${missing2} = ${prop}`)));
     }
     exports2.checkMissingProp = checkMissingProp;
-    function reportMissingProp(cxt, missing) {
-      cxt.setParams({ missingProperty: missing }, true);
+    function reportMissingProp(cxt, missing2) {
+      cxt.setParams({ missingProperty: missing2 }, true);
       cxt.error();
     }
     exports2.reportMissingProp = reportMissingProp;
@@ -2253,7 +2253,7 @@ var require_resolve = __commonJS({
       return resolver.resolve(baseId, id);
     }
     exports2.resolveUrl = resolveUrl;
-    var ANCHOR = /^[a-z_][-a-z0-9._]*$/i;
+    var ANCHOR2 = /^[a-z_][-a-z0-9._]*$/i;
     function getSchemaRefs(schema, baseId) {
       if (typeof schema == "boolean")
         return {};
@@ -2296,7 +2296,7 @@ var require_resolve = __commonJS({
         }
         function addAnchor(anchor) {
           if (typeof anchor == "string") {
-            if (!ANCHOR.test(anchor))
+            if (!ANCHOR2.test(anchor))
               throw new Error(`invalid anchor "${anchor}"`);
             addRef.call(this, `#${anchor}`);
           }
@@ -5287,14 +5287,14 @@ var require_required = __commonJS({
           }
         }
         function exitOnErrorMode() {
-          const missing = gen.let("missing");
+          const missing2 = gen.let("missing");
           if (useLoop || $data) {
             const valid = gen.let("valid", true);
-            cxt.block$data(valid, () => loopUntilMissing(missing, valid));
+            cxt.block$data(valid, () => loopUntilMissing(missing2, valid));
             cxt.ok(valid);
           } else {
-            gen.if((0, code_1.checkMissingProp)(cxt, schema, missing));
-            (0, code_1.reportMissingProp)(cxt, missing);
+            gen.if((0, code_1.checkMissingProp)(cxt, schema, missing2));
+            (0, code_1.reportMissingProp)(cxt, missing2);
             gen.else();
           }
         }
@@ -5304,10 +5304,10 @@ var require_required = __commonJS({
             gen.if((0, code_1.noPropertyInData)(gen, data, prop, opts.ownProperties), () => cxt.error());
           });
         }
-        function loopUntilMissing(missing, valid) {
-          cxt.setParams({ missingProperty: missing });
-          gen.forOf(missing, schemaCode, () => {
-            gen.assign(valid, (0, code_1.propertyInData)(gen, data, missing, opts.ownProperties));
+        function loopUntilMissing(missing2, valid) {
+          cxt.setParams({ missingProperty: missing2 });
+          gen.forOf(missing2, schemaCode, () => {
+            gen.assign(valid, (0, code_1.propertyInData)(gen, data, missing2, opts.ownProperties));
             gen.if((0, codegen_1.not)(valid), () => {
               cxt.error();
               gen.break();
@@ -5845,7 +5845,7 @@ var require_dependencies = __commonJS({
       const { gen, data, it } = cxt;
       if (Object.keys(propertyDeps).length === 0)
         return;
-      const missing = gen.let("missing");
+      const missing2 = gen.let("missing");
       for (const prop in propertyDeps) {
         const deps = propertyDeps[prop];
         if (deps.length === 0)
@@ -5863,8 +5863,8 @@ var require_dependencies = __commonJS({
             }
           });
         } else {
-          gen.if((0, codegen_1._)`${hasProperty} && (${(0, code_1.checkMissingProp)(cxt, deps, missing)})`);
-          (0, code_1.reportMissingProp)(cxt, missing);
+          gen.if((0, codegen_1._)`${hasProperty} && (${(0, code_1.checkMissingProp)(cxt, deps, missing2)})`);
+          (0, code_1.reportMissingProp)(cxt, missing2);
           gen.else();
         }
       }
@@ -21561,9 +21561,9 @@ var StdioServerTransport = class {
 };
 
 // src/index.ts
-var import_node_fs7 = require("node:fs");
+var import_node_fs8 = require("node:fs");
 var import_node_path7 = require("node:path");
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto3 = require("node:crypto");
 
 // ../engine/src/fsx.ts
 var import_node_fs = require("node:fs");
@@ -22301,7 +22301,7 @@ function toolsFor(host = false) {
     ),
     tool(
       "swarm_wait",
-      "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll.",
+      "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll. Send any post_message in the same turn before waiting. Ending a turn that answers the user already parks you without swarm_wait.",
       {
         since: integer2("Highest sequence actually read."),
         mentions_only: {
@@ -22314,7 +22314,7 @@ function toolsFor(host = false) {
     ),
     tool(
       "swarm",
-      "Manage this swarm only for an explicit request or an active swarm. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill permanently retires names and deletes isolated copies. Land changes first. Workers manage only their own helpers.",
+      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill permanently retires names and deletes isolated copies. Land changes first. Never use kill as a pause or kill + add in place of model. Workers manage only their own helpers.",
       {
         action: choice(
           [
@@ -22432,8 +22432,8 @@ async function engine(paths2, args, payload) {
 }
 
 // src/state_bus.ts
-var import_node_fs6 = require("node:fs");
-var import_node_crypto = require("node:crypto");
+var import_node_fs7 = require("node:fs");
+var import_node_crypto2 = require("node:crypto");
 var import_node_os2 = require("node:os");
 var import_node_path6 = require("node:path");
 
@@ -22482,6 +22482,458 @@ function readPlan(dir) {
   }
 }
 
+// src/board_cache.ts
+var import_node_fs6 = require("node:fs");
+var import_node_crypto = require("node:crypto");
+var ANCHOR = 64;
+var TAIL_LINES = 1024;
+var TAIL_BYTES = 256 * 1024;
+var MAX_WINDOW = 2 * 1024 * 1024;
+var MAX_TAIL_BYTES = 64 * 1024 * 1024;
+var MAX_TRANSCRIPTS = 4096;
+var fileStat = (s) => ({ mtime: s.mtimeMs, size: s.size, ino: s.ino, ctime: s.ctimeMs });
+var missing = { mtime: 0, size: -1, ino: 0, ctime: 0 };
+function statOf(path) {
+  try {
+    return fileStat((0, import_node_fs6.statSync)(path));
+  } catch {
+    return missing;
+  }
+}
+var statKey = (s) => `${s.mtime}:${s.size}:${s.ino}:${s.ctime}`;
+function touch(cache, path, entry, limit = Infinity) {
+  cache.delete(path);
+  cache.set(path, entry);
+  if (cache.size > limit) cache.delete(cache.keys().next().value);
+  return entry;
+}
+function withFile(path, read) {
+  let fd;
+  try {
+    fd = (0, import_node_fs6.openSync)(path, import_node_fs6.constants.O_RDONLY | import_node_fs6.constants.O_NOFOLLOW | import_node_fs6.constants.O_NONBLOCK);
+    const s = (0, import_node_fs6.fstatSync)(fd);
+    return s.isFile() ? read(fd, fileStat(s)) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== void 0) (0, import_node_fs6.closeSync)(fd);
+  }
+}
+function readExact(fd, start, length) {
+  const bytes = Buffer.allocUnsafe(length);
+  for (let i = 0; i < length; ) {
+    const n = (0, import_node_fs6.readSync)(fd, bytes, i, length - i, start + i);
+    if (!n) throw Error("File changed while reading");
+    i += n;
+  }
+  return bytes;
+}
+function readAppendedTail(path, prev, maxBytes = Infinity) {
+  return withFile(path, (fd, s) => {
+    const start = prev?.readOffset ?? 0;
+    if (prev && (s.ino !== prev.ino || s.size <= prev.size || s.size - start > maxBytes || !readExact(fd, 0, prev.headAnchor.length).equals(prev.headAnchor) || !readExact(fd, start - prev.anchor.length, prev.anchor.length).equals(prev.anchor)))
+      return null;
+    const buf = readExact(fd, start, s.size - start);
+    if (prev && !buf.subarray(0, prev.remBuf.length).equals(prev.remBuf)) return null;
+    const end = buf.lastIndexOf(10) + 1;
+    const completeBuf = buf.subarray(0, end);
+    const head = prev?.headAnchor ?? Buffer.alloc(0);
+    const headAnchor = head.length === ANCHOR ? head : Buffer.concat([head, completeBuf.subarray(0, ANCHOR - head.length)]);
+    const tail = end >= ANCHOR ? completeBuf : Buffer.concat([prev?.anchor ?? Buffer.alloc(0), completeBuf]);
+    return {
+      ...s,
+      readOffset: start + end,
+      headAnchor,
+      anchor: Buffer.from(tail.subarray(-ANCHOR)),
+      completeBuf,
+      remBuf: Buffer.from(buf.subarray(end))
+    };
+  });
+}
+function* linesOf(buf) {
+  for (let start = 0; start < buf.length; ) {
+    const nl = buf.indexOf(10, start);
+    const end = nl < 0 ? buf.length : nl;
+    const line = buf.toString("utf8", start, end);
+    if (line.trim()) yield line;
+    start = end + 1;
+  }
+}
+var isControl = (m) => !!m.control || m.kind === "control";
+function parseBoardLine2(line) {
+  try {
+    const m = JSON.parse(line);
+    if (!Number.isSafeInteger(m?.seq) || m.seq < 1 || typeof m.text !== "string" || typeof m.agent !== "string")
+      return null;
+    const ts = new Date(m.ts ?? String(m.time).replace(" ", "T")).toISOString();
+    const control = m.control || void 0;
+    return {
+      seq: m.seq,
+      agent: m.agent,
+      text: m.text,
+      ts,
+      time: m.time ?? wireMessage({ ...m, ts }).time,
+      channel: m.channel || "main",
+      kind: m.kind ?? (control ? "control" : "post"),
+      request_id: m.request_id,
+      control,
+      refs: isControl(m) ? [] : extractRefs(m.text),
+      mentions: []
+    };
+  } catch {
+    return null;
+  }
+}
+var boards = /* @__PURE__ */ new Map();
+var nextEpoch = 0;
+function readBoardEntry(path) {
+  const s = statOf(path);
+  const hit = boards.get(path);
+  if (hit && statKey(s) === statKey(hit)) return touch(boards, path, hit);
+  const delta = hit && s.size > hit.size && s.ino === hit.ino ? readAppendedTail(path, hit) : null;
+  const chunk = delta ?? (s.size >= 0 ? readAppendedTail(path) : null);
+  if (!chunk) {
+    boards.delete(path);
+    return null;
+  }
+  const { completeBuf, ...cursor } = chunk;
+  const base = delta ? hit : void 0;
+  const completeMsgs = base?.completeMsgs ?? [];
+  for (const line of linesOf(completeBuf)) {
+    const msg = parseBoardLine2(line);
+    if (msg) completeMsgs.push(msg);
+  }
+  const provisional = cursor.remBuf.length ? parseBoardLine2(cursor.remBuf.toString("utf8")) : null;
+  const msgs = provisional ? completeMsgs.concat(provisional) : completeMsgs;
+  const epoch = base && !base.remBuf.length ? base.epoch : ++nextEpoch;
+  return touch(boards, path, { ...cursor, msgs, completeMsgs, epoch }, 256);
+}
+function readBoardCached(path, { completeOnly = false } = {}) {
+  const entry = readBoardEntry(path);
+  if (!entry) return { ...missing, msgs: [], epoch: 0 };
+  return completeOnly && entry.msgs !== entry.completeMsgs ? { ...entry, msgs: entry.completeMsgs } : entry;
+}
+var transcripts = /* @__PURE__ */ new Map();
+var tailCosts = /* @__PURE__ */ new Map();
+var tailBytes = 0;
+var NO_TRANSCRIPT = { key: "-", summary: null };
+function slim({ key, size, mtime, ino, summary: summary2 }) {
+  return { key, size, mtime, ino, summary: summary2 };
+}
+function forgetTail(path) {
+  tailBytes -= tailCosts.get(path) ?? 0;
+  tailCosts.delete(path);
+}
+function storeTranscript(path, entry, budget, retain) {
+  forgetTail(path);
+  const cost = retain ? entry.tailLines.reduce((n, line) => n + line.length * 2, entry.remBuf.length) : 0;
+  const stored = cost && cost <= budget ? entry : slim(entry);
+  if (stored === entry) {
+    tailBytes += cost;
+    tailCosts.set(path, cost);
+  }
+  touch(transcripts, path, stored);
+  if (transcripts.size > MAX_TRANSCRIPTS) {
+    const oldest = transcripts.keys().next().value;
+    forgetTail(oldest);
+    transcripts.delete(oldest);
+  }
+  while (tailBytes > budget) {
+    const oldest = tailCosts.keys().next().value;
+    forgetTail(oldest);
+    transcripts.set(oldest, slim(transcripts.get(oldest)));
+  }
+  return stored;
+}
+function summarizeChunk(chunk, summarize, hit) {
+  const { completeBuf, ...cursor } = chunk;
+  const added = Array.from(linesOf(completeBuf));
+  const completeCount = (hit?.completeCount ?? 0) + added.length;
+  const complete = hit ? hit.tailLines.concat(added).slice(-TAIL_LINES) : added;
+  const rem = cursor.remBuf.toString("utf8");
+  const lines = rem.trim() ? complete.concat(rem) : complete;
+  const summary2 = summarize(
+    lines,
+    completeCount + (lines.length - complete.length),
+    cursor.mtime,
+    !!hit && (hit.isPartial || completeCount > complete.length),
+    lines !== complete
+  );
+  if (hit && summary2 == null) return null;
+  return {
+    ...cursor,
+    key: statKey(chunk),
+    summary: summary2,
+    completeCount,
+    tailLines: complete.slice(-TAIL_LINES),
+    isPartial: !!hit?.isPartial || completeCount > TAIL_LINES
+  };
+}
+function indexOffset(head) {
+  let position = 0;
+  for (const line of linesOf(head)) {
+    try {
+      const index = JSON.parse(line)?.step_index;
+      if (index === 0 || index === 1) return position - index;
+      if (Number.isFinite(index)) break;
+    } catch {
+    }
+    position++;
+  }
+  return 0;
+}
+function readTranscriptTailFromEOF(path, summarize) {
+  return withFile(path, (fd, s) => {
+    if (s.size <= TAIL_BYTES) return null;
+    const head = readExact(fd, 0, 64 * 1024);
+    const offset = indexOffset(head);
+    for (let size = TAIL_BYTES; size < s.size && size <= MAX_WINDOW; size *= 2) {
+      const buf = readExact(fd, s.size - size, size);
+      const first = buf.indexOf(10);
+      const end = buf.lastIndexOf(10) + 1;
+      if (first < 0 || end <= first + 1) continue;
+      const lines = Array.from(linesOf(buf.subarray(first + 1, end)));
+      if (!lines.length) continue;
+      const rem = buf.toString("utf8", end);
+      const work = rem.trim() ? lines.concat(rem) : lines;
+      let count2 = 0;
+      for (let i = work.length - 1; i >= 0; i--) {
+        let step;
+        try {
+          step = JSON.parse(work[i]);
+        } catch {
+          continue;
+        }
+        if (!step || typeof step !== "object") continue;
+        if (!Number.isFinite(step.step_index) || step.step_index + offset < i) return null;
+        count2 = Math.floor(step.step_index) + offset + work.length - i;
+        break;
+      }
+      if (!count2) continue;
+      const summary2 = summarize(work, count2, s.mtime, true, work !== lines);
+      if (summary2 == null) continue;
+      const readOffset = s.size - size + end;
+      const n = Math.min(ANCHOR, readOffset);
+      return {
+        ...s,
+        key: statKey(s),
+        readOffset,
+        summary: summary2,
+        headAnchor: Buffer.from(head.subarray(0, n)),
+        anchor: readExact(fd, readOffset - n, n),
+        remBuf: Buffer.from(buf.subarray(end)),
+        tailLines: lines.slice(-TAIL_LINES),
+        completeCount: count2 - (work.length - lines.length),
+        isPartial: true
+      };
+    }
+    return null;
+  });
+}
+function readTranscriptCached(path, summarizeLines, { retainTail = true, maxTailBytes = MAX_TAIL_BYTES } = {}) {
+  const budget = maxTailBytes >= 0 ? Math.min(MAX_TAIL_BYTES, maxTailBytes) : MAX_TAIL_BYTES;
+  const s = statOf(path);
+  const hit = transcripts.get(path);
+  if (hit && hit.key === statKey(s)) {
+    if (!retainTail && "tailLines" in hit) {
+      forgetTail(path);
+      const record2 = slim(hit);
+      touch(transcripts, path, record2);
+      return record2;
+    }
+    if (tailCosts.has(path)) touch(tailCosts, path, tailCosts.get(path));
+    touch(transcripts, path, hit);
+    return hit;
+  }
+  const prev = hit && "tailLines" in hit && s.ino === hit.ino && s.size > hit.size ? hit : void 0;
+  const append = (limit) => {
+    const chunk = prev && readAppendedTail(path, prev, limit);
+    return chunk ? summarizeChunk(chunk, summarizeLines, prev) : null;
+  };
+  const large = prev && s.size - prev.readOffset > TAIL_BYTES;
+  let entry = prev && !large ? append(TAIL_BYTES) : null;
+  if (!entry && s.size > TAIL_BYTES) entry = readTranscriptTailFromEOF(path, summarizeLines);
+  if (!entry && large) entry = append(Infinity);
+  if (!entry && s.size >= 0) {
+    const full = readAppendedTail(path);
+    if (full) entry = summarizeChunk(full, summarizeLines);
+  }
+  if (entry) return storeTranscript(path, entry, budget, retainTail);
+  forgetTail(path);
+  transcripts.delete(path);
+  return NO_TRANSCRIPT;
+}
+function postedFrames(doc, rows, frames = /* @__PURE__ */ new Map()) {
+  for (const p of rows) {
+    const m = doc.members[p.agent];
+    if (!m || !["worker", "helper"].includes(m.role) || observer(p.agent) || isControl(p) || p.kind === "brief")
+      continue;
+    for (const g of p.text.matchAll(
+      /^\s*(?:[-*]\s*)?screenshot:\s*\x60?(\/[^\s\x60|]+\.(?:png|jpe?g|webp))\x60?\s*(?:\|\s*(.+?))?\s*$/gim
+    )) {
+      frames.delete(g[1]);
+      frames.set(g[1], {
+        path: g[1],
+        caption: (g[2] ?? "").slice(0, 80),
+        seq: p.seq,
+        agent: p.agent,
+        ts: p.ts
+      });
+      if (frames.size > 24) frames.delete(frames.keys().next().value);
+    }
+  }
+  return [...frames.values()];
+}
+var derivedBoards = /* @__PURE__ */ new Map();
+var generation = (0, import_node_crypto.randomUUID)();
+function emptyBoard(dir, boardEpoch, rosterKey, doc) {
+  const members = /* @__PURE__ */ new Map();
+  for (const [name, m] of Object.entries(doc.members))
+    members.set(name, { channels: m.channels, eligible: [], posts: 0 });
+  return {
+    fullKey: "",
+    boardEpoch,
+    rosterKey,
+    members,
+    channels: doc.channels,
+    rosterToken: (0, import_node_crypto.createHash)("sha256").update(JSON.stringify([generation, dir, boardEpoch, rosterKey])).digest("hex"),
+    messages: [],
+    edges: /* @__PURE__ */ new Map(),
+    unseen: [],
+    index: /* @__PURE__ */ new Map(),
+    monotone: true,
+    lastControl: 0,
+    channelCounts: /* @__PURE__ */ new Map(),
+    extraPosters: /* @__PURE__ */ new Set(),
+    nonControlCount: 0,
+    firstPostTs: void 0,
+    pins: /* @__PURE__ */ new Set(),
+    latest: /* @__PURE__ */ new Map(),
+    pinned: void 0,
+    frameMap: /* @__PURE__ */ new Map(),
+    posted: []
+  };
+}
+function indexMessages(out, doc, rows, replayVisibility) {
+  out.pinned = void 0;
+  const names = [...out.members.keys()];
+  const isObserver = (name) => observer(name) || ["monitor", "narrator"].includes(doc.members[name]?.role);
+  for (const p of rows) {
+    const i = out.messages.length;
+    if (i && out.messages[i - 1].seq >= p.seq) out.monotone = false;
+    out.index.set(p.seq, i);
+    out.messages.push(p);
+    out.channelCounts.set(p.channel, (out.channelCounts.get(p.channel) ?? 0) + 1);
+    if (isControl(p)) {
+      if (!p.control) Object.assign(p, { mentions: [], all: false, channel_mentions: [], via_channel: [] });
+      out.lastControl = i + 1;
+      continue;
+    }
+    out.nonControlCount++;
+    if (out.nonControlCount === 1) {
+      out.firstPostTs = p.ts;
+      out.pins.add(p.seq);
+    }
+    if (p.kind === "brief" || /\[stall\]/i.test(p.text)) out.pins.add(p.seq);
+    for (const ref of p.refs) out.pins.add(ref);
+    out.latest.set(p.agent, p.seq);
+    const direct = /* @__PURE__ */ new Set([...p.mentions, ...p.via_channel ?? []]);
+    for (const n of direct) out.latest.set("to:" + n, p.seq);
+    const member = out.members.get(p.agent);
+    if (member) {
+      member.posts++;
+      member.last = p;
+    } else out.extraPosters.add(p.agent);
+    if (!replayVisibility) {
+      for (const [name, m] of out.members) if (name !== p.agent) m.eligible.push(p.seq);
+    }
+    if (isObserver(p.agent)) continue;
+    for (const to of p.all ? names : direct) {
+      if (to === p.agent || isObserver(to)) continue;
+      const key = p.agent + "\0" + to;
+      const edge = out.edges.get(key) ?? { from: p.agent, to, count: 0, direct: 0, viaAll: 0 };
+      edge.count++;
+      if (direct.has(to)) edge.direct++;
+      else edge.viaAll++;
+      out.edges.set(key, edge);
+    }
+  }
+  if (replayVisibility) {
+    for (const [name, m] of out.members) {
+      const viewer = { role: doc.members[name].role, channels: m.channels, last_read_seq: 0 };
+      const view = computeMemberBoardView(name, viewer, out.messages, out.channels);
+      m.eligible = view.unread.map((p) => p.seq);
+      if (name === "coordinator") {
+        const visible = new Set(view.visible.map((p) => p.seq));
+        out.unseen = out.messages.filter((p) => !visible.has(p.seq)).map((p) => p.seq);
+      }
+    }
+  }
+  out.posted = postedFrames(doc, rows, out.frameMap);
+}
+function computeDerivedBoard(dir, board, doc) {
+  const rosterKey = JSON.stringify(
+    Object.entries(doc.members).map(([name, m]) => [name, m.role, m.channels, m.killed])
+  );
+  const fullKey = `${statKey(board)}\0${board.epoch}\0${rosterKey}`;
+  const prev = derivedBoards.get(dir);
+  const sameShape = prev && prev.boardEpoch === board.epoch && prev.rosterKey === rosterKey;
+  const start = prev?.messages.length ?? 0;
+  const hit = prev?.fullKey === fullKey && start === board.msgs.length;
+  const tail = sameShape && !prev.channels.length && board.msgs.length > start ? board.msgs.slice(start) : null;
+  let out;
+  if (prev && (hit || tail?.every((p) => p.channel === "main" && !isControl(p) && !p.text.includes("@#")))) {
+    out = prev;
+    doc.channels = out.channels;
+    for (const [name, m] of out.members) doc.members[name].channels = m.channels;
+    if (tail) indexMessages(out, doc, projectMessages(doc.members, tail), false);
+  } else {
+    reconcileControls(doc, board.msgs);
+    out = emptyBoard(dir, board.epoch, rosterKey, doc);
+    const replay = doc.channels.length > 0 || board.msgs.some((p) => p.channel !== "main" || isControl(p));
+    indexMessages(out, doc, projectMessages(doc.members, board.msgs), replay);
+  }
+  out.fullKey = fullKey;
+  return touch(derivedBoards, dir, out, 64);
+}
+function lowerBound(seqs, target2) {
+  let lo = 0, hi = seqs.length;
+  while (lo < hi) {
+    const mid = lo + hi >>> 1;
+    if (seqs[mid] < target2) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function unreadFor(board, name, member) {
+  const seqs = board.members.get(name).eligible;
+  const cursor = member.last_read_seq ?? 0;
+  const read = new Set(member.read_seqs);
+  if (!board.monotone) {
+    const unread = seqs.filter((s) => s > cursor && !read.has(s));
+    return { count: unread.length, first: unread[0] };
+  }
+  let i = cursor ? lowerBound(seqs, cursor + 1) : 0;
+  let count2 = seqs.length - i;
+  for (const seq of read) if (seq > cursor && seqs[lowerBound(seqs, seq)] === seq) count2--;
+  while (i < seqs.length && read.has(seqs[i])) i++;
+  return { count: count2, first: seqs[i] };
+}
+function pinnedMessages(board, offset, frames) {
+  if (!offset) return [];
+  const seqs = frames.map((f) => f.seq);
+  const key = JSON.stringify([offset, seqs]);
+  if (board.pinned?.key === key) return board.pinned.rows;
+  const pins = /* @__PURE__ */ new Set([...board.pins, ...board.latest.values(), ...seqs]);
+  const selected = board.monotone ? [...pins].sort((a, b) => a - b).flatMap((seq) => {
+    const i = board.index.get(seq);
+    return i !== void 0 && i < offset ? [board.messages[i]] : [];
+  }) : board.messages.slice(0, offset).filter((p) => pins.has(p.seq));
+  const rows = selected.map((p) => /\[stall\]/i.test(p.text) ? p : { ...p, text: p.text.slice(0, 2048) });
+  board.pinned = { key, rows };
+  return rows;
+}
+
 // src/state_bus.ts
 function resolveServerPaths(argv) {
   const flag2 = (name) => {
@@ -22502,7 +22954,7 @@ function resolveServerPaths(argv) {
     env.PLUGIN_DATA,
     (0, import_node_path6.join)((0, import_node_os2.homedir)(), ".gemini/antigravity/triad-swarm-data")
   );
-  (0, import_node_fs6.mkdirSync)(dataDir, { recursive: true });
+  (0, import_node_fs7.mkdirSync)(dataDir, { recursive: true });
   return {
     conversation: env.SWARM_CONVERSATION_ID || env.ANTIGRAVITY_CONVERSATION_ID || "",
     bound: void 0,
@@ -22514,14 +22966,52 @@ function resolveServerPaths(argv) {
   };
 }
 function hash(v) {
-  return (0, import_node_crypto.createHash)("sha256").update(JSON.stringify(v)).digest("hex");
+  return (0, import_node_crypto2.createHash)("sha256").update(JSON.stringify(v)).digest("hex");
+}
+function pollRoster(dir) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const d = readJson((0, import_node_path6.join)(dir, "members.json"));
+    if (!d) throw Error("Missing or invalid members.json in " + dir);
+    let runtime;
+    if (d.revision) {
+      const side = readJson((0, import_node_path6.join)(dir, ".runtime.json"));
+      runtime = [side?.current, side?.previous].find((r) => r?.revision === d.revision);
+      if (!runtime) continue;
+      d.daemon_pid = runtime.daemon_pid;
+      d.codex_server_pid = runtime.codex_server_pid;
+    }
+    d.workspace ??= (0, import_node_path6.dirname)((0, import_node_path6.dirname)(dir));
+    d.swarm_id ??= (0, import_node_path6.basename)(dir);
+    d.status ??= "active";
+    d.title ??= "";
+    d.created_at ??= (/* @__PURE__ */ new Date(0)).toISOString();
+    d.updated_at ??= d.created_at;
+    for (const [name, m] of Object.entries(d.members)) {
+      const stored = m;
+      m.role ??= name === "coordinator" ? "coordinator" : "worker";
+      m.status ??= m.killed ? "killed" : m.wake_mode ? "waiting" : "working";
+      m.activity ??= "";
+      m.provider ??= "unknown";
+      m.steps ??= 0;
+      m.last_read_seq ??= 0;
+      m.updated_at ??= d.updated_at;
+      m.worktree_path ??= stored.workspace;
+      if (typeof stored.wait_since === "number") {
+        m.wait_since_seq = stored.wait_since;
+        m.wait_since = stored.parked_at ?? null;
+      }
+      Object.assign(m, runtime?.members[name] ?? {});
+    }
+    return d;
+  }
+  throw Error("Missing or inconsistent private runtime generation");
 }
 function summary(dir) {
-  const swarm_dir = (0, import_node_fs6.realpathSync)(dir);
-  if (swarm_dir !== (0, import_node_path6.resolve)(dir) || (0, import_node_fs6.realpathSync)((0, import_node_path6.join)(dir, "members.json")) !== (0, import_node_path6.join)(swarm_dir, "members.json"))
+  const swarm_dir = (0, import_node_fs7.realpathSync)(dir);
+  if (swarm_dir !== (0, import_node_path6.resolve)(dir) || (0, import_node_fs7.realpathSync)((0, import_node_path6.join)(dir, "members.json")) !== (0, import_node_path6.join)(swarm_dir, "members.json"))
     throw Error("Unexpected run symlink");
-  const { swarm_id, workspace, title, status, created_at, updated_at } = readMembersDoc(swarm_dir);
-  if ((0, import_node_path6.basename)(swarm_dir) !== swarm_id || (0, import_node_path6.join)((0, import_node_fs6.realpathSync)(workspace), ".swarm", swarm_id) !== swarm_dir)
+  const { swarm_id, workspace, title, status, created_at, updated_at } = pollRoster(swarm_dir);
+  if ((0, import_node_path6.basename)(swarm_dir) !== swarm_id || (0, import_node_path6.join)((0, import_node_fs7.realpathSync)(workspace), ".swarm", swarm_id) !== swarm_dir)
     throw Error("Invalid swarm directory");
   return { swarm_dir, swarm_id, workspace, title, status, created_at, updated_at };
 }
@@ -22539,8 +23029,8 @@ function remember(paths2, dir) {
 function discover(paths2, args) {
   const bound = paths2.conversation ? readJson(binding(paths2))?.dir : paths2.bound;
   const explicit = args.swarm_dir ? summary((0, import_node_path6.resolve)(args.swarm_dir)) : void 0;
-  const local = bound && (0, import_node_fs6.existsSync)(bound) ? summary(bound) : void 0;
-  const workspace = args.workspace_dir ? (0, import_node_fs6.realpathSync)(args.workspace_dir) : explicit?.workspace ?? local?.workspace ?? (0, import_node_fs6.realpathSync)(process.cwd());
+  const local = bound && (0, import_node_fs7.existsSync)(bound) ? summary(bound) : void 0;
+  const workspace = args.workspace_dir ? (0, import_node_fs7.realpathSync)(args.workspace_dir) : explicit?.workspace ?? local?.workspace ?? (0, import_node_fs7.realpathSync)(process.cwd());
   if (explicit && explicit.workspace !== workspace) throw Error("Swarm belongs to another workspace");
   if (paths2.conversation && local && (workspace !== local.workspace || explicit && explicit.swarm_dir !== local.swarm_dir || args.swarm_id && local.swarm_id !== args.swarm_id))
     throw Error("Run outside conversation");
@@ -22549,8 +23039,8 @@ function discover(paths2, args) {
   if (!selected && (args.workspace_dir || args.swarm_id) && !paths2.conversation) {
     const parent = (0, import_node_path6.join)(workspace, ".swarm");
     const runs = [];
-    if ((0, import_node_fs6.existsSync)(parent) && (0, import_node_fs6.realpathSync)(parent) === parent)
-      for (const ent of (0, import_node_fs6.readdirSync)(parent, { withFileTypes: true })) {
+    if ((0, import_node_fs7.existsSync)(parent) && (0, import_node_fs7.realpathSync)(parent) === parent)
+      for (const ent of (0, import_node_fs7.readdirSync)(parent, { withFileTypes: true })) {
         if (!ent.isDirectory() || args.swarm_id && ent.name !== args.swarm_id) continue;
         try {
           runs.push(summary((0, import_node_path6.join)(parent, ent.name)));
@@ -22574,7 +23064,7 @@ var lastGood = /* @__PURE__ */ new Map();
 function viewAt(dir) {
   const json = readSmall(dir, "view.json");
   const html = readSmall(dir, "view.html");
-  if (!json && !html && !(0, import_node_fs6.existsSync)((0, import_node_path6.join)(dir, "view.json"))) {
+  if (!json && !html && !(0, import_node_fs7.existsSync)((0, import_node_path6.join)(dir, "view.json"))) {
     lastGood.delete(dir);
     return null;
   }
@@ -22588,7 +23078,7 @@ function viewAt(dir) {
     } catch {
       error2 = "Invalid view.json";
     }
-  } else if ((0, import_node_fs6.existsSync)((0, import_node_path6.join)(dir, "view.json"))) error2 = "View unavailable or over 64 KiB";
+  } else if ((0, import_node_fs7.existsSync)((0, import_node_path6.join)(dir, "view.json"))) error2 = "View unavailable or over 64 KiB";
   return {
     exists: true,
     dir,
@@ -22610,45 +23100,41 @@ function legacy(dir) {
     return null;
   }
 }
-function framesOf(d, board, view, overview) {
+function framesOf(posted, view, overview) {
   const reel = view?.json?.reel;
   if (Array.isArray(reel?.frames) && reel.frames.length)
     return reel.frames.filter((f) => typeof f?.path === "string" && Number.isSafeInteger(f.seq)).slice(-24);
+  if (posted.length || !overview) return posted;
   const frames = /* @__PURE__ */ new Map();
-  for (const p of board) {
-    const m = d.members[p.agent];
-    if (!m || !["worker", "helper"].includes(m.role) || observer(p.agent) || p.control || p.kind === "brief")
-      continue;
-    for (const g of p.text.matchAll(
-      /^\s*(?:[-*]\s*)?screenshot:\s*\x60?(\/[^\s\x60|]+\.(?:png|jpe?g|webp))\x60?\s*(?:\|\s*(.+?))?\s*$/gim
-    )) {
-      frames.delete(g[1]);
-      frames.set(g[1], {
-        path: g[1],
-        caption: (g[2] ?? "").slice(0, 80),
-        seq: p.seq,
-        agent: p.agent,
-        ts: p.ts
-      });
+  for (const f of overview.screenshots) {
+    if (typeof f?.path === "string")
+      frames.set(f.path, { path: f.path, caption: f.caption, seq: f.seq ?? 0, agent: f.agent });
+  }
+  return [...frames.values()].slice(-24);
+}
+function latestStep(lines, _total, _mtime, _partial, provisional) {
+  const end = lines.length - Number(provisional);
+  for (let i = end - 1; i >= Math.max(0, end - 64); i--) {
+    try {
+      return safeEvent(JSON.parse(lines[i]));
+    } catch {
     }
   }
-  if (!frames.size && overview)
-    for (const f of overview.screenshots) {
-      if (typeof f?.path === "string")
-        frames.set(f.path, { path: f.path, caption: f.caption, seq: f.seq ?? 0, agent: f.agent });
-    }
-  return [...frames.values()].slice(-24);
+  return null;
 }
 function memberProjection(dir, d, board, now) {
   const system_attention = [];
   const members = Object.entries(d.members).map(([name, m]) => {
-    const posts = board.filter((x) => x.agent === name && !x.control);
-    const last = posts.at(-1);
+    const { posts, last } = board.members.get(name);
     const observerRole = observer(name) ?? (["monitor", "narrator"].includes(m.role) ? m.role : void 0);
+    if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name)) throw Error("Invalid transcript member");
     const file = (0, import_node_path6.join)(dir, "transcripts", name + ".jsonl");
-    const steps = readTranscript(dir, name, { sinceIndex: -64 });
-    const step = steps.at(-1);
-    const mtime = step && (0, import_node_fs6.existsSync)(file) ? (0, import_node_fs6.statSync)(file).mtimeMs : void 0;
+    for (const target2 of [(0, import_node_path6.dirname)(file), file])
+      if ((0, import_node_fs7.lstatSync)(target2, { throwIfNoEntry: false })?.isSymbolicLink())
+        throw Error("Unexpected transcript symlink");
+    const tr = readTranscriptCached(file, latestStep, { retainTail: !m.killed && m.status !== "killed" });
+    const step = tr.summary;
+    const mtime = step && "mtime" in tr ? tr.mtime : void 0;
     const when = mtime || Date.parse(m.updated_at);
     const background = !!step?.background;
     const status = background && !m.killed ? "working" : m.status;
@@ -22695,8 +23181,8 @@ function memberProjection(dir, d, board, now) {
       last_nudged_seq: m.last_nudged_seq,
       last_park_blocked_seq: m.last_park_blocked_seq,
       read_seqs: m.read_seqs,
-      unread_count: computeMemberBoardView(name, m, board, d.channels).unreadCount,
-      posts: posts.length,
+      unread_count: unreadFor(board, name, m).count,
+      posts,
       last_post_seq: last?.seq,
       last_post_ts: last?.ts,
       can_switch_model: d.format_version === 2 && d.status === "active" && status === "waiting" && !m.killed && !m.active_pid && m.claimed_seq === void 0 && ["claude", "codex"].includes(m.provider),
@@ -22711,21 +23197,6 @@ function memberProjection(dir, d, board, now) {
     };
   });
   return { members, system_attention };
-}
-function pinned(board, offset, frames) {
-  const pins = new Set(frames.map((f) => f.seq));
-  const first = board.find((p) => !p.control);
-  if (first) pins.add(first.seq);
-  const latest = /* @__PURE__ */ new Map();
-  for (const p of board) {
-    if (p.control) continue;
-    if (p.kind === "brief" || /\[stall\]/i.test(p.text)) pins.add(p.seq);
-    latest.set(p.agent, p.seq);
-    for (const n of [...p.mentions, ...p.via_channel ?? []]) latest.set("to:" + n, p.seq);
-    for (const ref of p.refs) pins.add(ref);
-  }
-  for (const seq of latest.values()) pins.add(seq);
-  return board.slice(0, offset).filter((p) => pins.has(p.seq)).map((p) => /\[stall\]/i.test(p.text) ? p : { ...p, text: p.text.slice(0, 2048) });
 }
 var flag = (name) => !["false", "0"].includes(process.env[name] ?? "");
 var POLL_BYTES = 35e5;
@@ -22754,10 +23225,11 @@ function sanitize(v) {
 function poll(paths2, args) {
   const { selected, workspace } = discover(paths2, args);
   const dir = selected?.swarm_dir;
-  const doc = dir ? readMembersDoc(dir) : null;
-  const rows = dir ? new BoardStore(dir).readAll() : [];
-  if (doc) reconcileControls(doc, rows);
-  const board = doc ? projectMessages(doc.members, rows) : [];
+  const doc = dir ? pollRoster(dir) : null;
+  const file = dir ? readBoardCached(new BoardStore(dir).file, { completeOnly: true }) : null;
+  const derived = dir && doc && file ? computeDerivedBoard(dir, file, doc) : null;
+  const rows = file?.msgs ?? [];
+  const board = derived?.messages ?? [];
   const raw_tab = flag("SWARM_RAW_TAB"), graph_tab = flag("SWARM_GRAPH_TAB"), builtin_overview = flag("SWARM_OVERVIEW");
   const view = dir ? viewAt(dir) : null;
   const swarm_id = selected?.swarm_id ?? null;
@@ -22775,21 +23247,13 @@ function poll(paths2, args) {
       "Raw file"
     );
   }
-  const { members, system_attention } = dir && doc ? memberProjection(dir, doc, board, Date.now()) : { members: [], system_attention: [] };
+  const { members, system_attention } = dir && doc && derived ? memberProjection(dir, doc, derived, Date.now()) : { members: [], system_attention: [] };
   const viewer = paths2.conversation && dir && readJson(binding(paths2))?.dir === dir ? "coordinator" : null;
   const member = doc && viewer ? doc.members[viewer] : void 0;
-  const visibility = doc && member ? computeMemberBoardView(viewer, member, board, doc.channels) : void 0;
-  const visible = new Set(visibility?.visible.map((m) => m.seq));
-  const unseen = visibility ? board.filter((x) => !visible.has(x.seq)).map((x) => x.seq) : [];
-  const shape = hash([
-    dir,
-    viewer,
-    doc?.channels,
-    members.map((m) => [m.name, m.channels, m.killed, m.role])
-  ]);
-  const key = (count2) => count2 + "." + hash([shape, rows.slice(0, count2).map(wireMessage)]);
+  const visibility = derived && viewer && member ? unreadFor(derived, viewer, member) : void 0;
+  const key = (count2) => count2 + "." + hash([derived?.rosterToken, viewer, count2, derived?.lastControl]);
   const roster_key = key(rows.length);
-  const matches = (token, known2) => !!token && known2 <= rows.length && token === key(known2) && !rows.slice(known2).some((x) => x.control);
+  const matches = (token, known2) => !!token && known2 >= (derived?.lastControl ?? 0) && known2 <= rows.length && token === key(known2);
   if (args.mode === "history") {
     const { before, before_seq, from_seq, limit = 200 } = args;
     const base = { swarm_id, roster_key };
@@ -22812,7 +23276,7 @@ function poll(paths2, args) {
   }
   const plan = dir && builtin_overview ? readPlan(dir) : null;
   const overview = dir && !plan && !view?.json ? legacy(dir) : null;
-  const frames = doc ? framesOf(doc, board, view, overview) : [];
+  const frames = derived ? framesOf(derived.posted, view, overview) : [];
   const catalogData = catalog(paths2);
   const daemon_alive = doc?.format_version === 2 && isPidAlive(doc.daemon_pid);
   const read_only = doc?.format_version !== 2 || doc.status !== "active";
@@ -22849,9 +23313,6 @@ function poll(paths2, args) {
   const delta = known >= 0 && matches(args.roster_key, known) && (known === 0 ? 0 : rows[known - 1]?.seq) === args.since_seq;
   const tail = Math.max(0, board.length - Math.max(1, args.tail ?? 200));
   const offset = delta ? known : tail;
-  const counts = /* @__PURE__ */ new Map();
-  const posts = board.filter((p) => !p.control);
-  for (const p of board) counts.set(p.channel, (counts.get(p.channel) ?? 0) + 1);
   const narrator = members.filter((m) => m.narrator).at(-1);
   const snapshot = {
     ...meta,
@@ -22867,12 +23328,12 @@ function poll(paths2, args) {
     channels: doc?.channels ?? [],
     roster_key,
     view_key,
-    unseen,
-    first_unread_seq: visibility?.unread[0]?.seq,
-    non_control_count: posts.length,
-    first_post_ts: posts[0]?.ts,
-    channel_counts: Object.fromEntries(counts),
-    extra_posters: [...new Set(posts.filter((p) => !doc?.members[p.agent]).map((p) => p.agent))],
+    unseen: visibility ? derived.unseen : [],
+    first_unread_seq: visibility?.first,
+    non_control_count: derived?.nonControlCount ?? 0,
+    first_post_ts: derived?.firstPostTs,
+    channel_counts: Object.fromEntries(derived?.channelCounts ?? []),
+    extra_posters: [...derived?.extraPosters ?? []],
     pinned_messages: [],
     builtin_overview,
     graph_tab,
@@ -22896,7 +23357,7 @@ function poll(paths2, args) {
   if (offset < board.length && snapshot.messages_offset === board.length)
     throw Error("Newest row exceeds MCP transport size limit");
   snapshot.messages = board.slice(snapshot.messages_offset);
-  const pins = pinned(board, snapshot.messages_offset, frames);
+  const pins = derived ? pinnedMessages(derived, snapshot.messages_offset, frames) : [];
   const room = POLL_BYTES - wireSize(snapshot);
   snapshot.pinned_messages = pins.slice(tailStart(pins, 0, pins.length, room));
   return bounded(snapshot);
@@ -22918,15 +23379,14 @@ function loadSafeMedia(s, path, offset, maxBytes = MEDIA_CHUNK_BYTES) {
   const dir = s.swarm_dir;
   const d = readMembersDoc(dir);
   const registered = framesOf(
-    d,
-    new BoardStore(dir).readAll(),
+    postedFrames(d, new BoardStore(dir).readAll()),
     viewAt(dir),
     readPlan(dir) ? null : legacy(dir)
   );
   if (!registered.some((f) => f.path === path)) throw Error("Unregistered frame");
-  const workspace = (0, import_node_fs6.realpathSync)(s.workspace);
-  const file = (0, import_node_fs6.realpathSync)((0, import_node_path6.resolve)(workspace, path));
-  if (!file.startsWith(workspace + import_node_path6.sep) || file.startsWith((0, import_node_path6.join)(workspace, ".swarm") + import_node_path6.sep) && !file.startsWith((0, import_node_fs6.realpathSync)(dir) + import_node_path6.sep))
+  const workspace = (0, import_node_fs7.realpathSync)(s.workspace);
+  const file = (0, import_node_fs7.realpathSync)((0, import_node_path6.resolve)(workspace, path));
+  if (!file.startsWith(workspace + import_node_path6.sep) || file.startsWith((0, import_node_path6.join)(workspace, ".swarm") + import_node_path6.sep) && !file.startsWith((0, import_node_fs7.realpathSync)(dir) + import_node_path6.sep))
     throw Error("Media outside selected run");
   const mime = {
     ".png": "image/png",
@@ -22934,7 +23394,7 @@ function loadSafeMedia(s, path, offset, maxBytes = MEDIA_CHUNK_BYTES) {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp"
   };
-  const type = mime[(0, import_node_path6.extname)(file).toLowerCase()], stat = (0, import_node_fs6.statSync)(file);
+  const type = mime[(0, import_node_path6.extname)(file).toLowerCase()], stat = (0, import_node_fs7.statSync)(file);
   if (!type || !stat.isFile() || stat.size > 8 * 1024 * 1024)
     throw Error("Expected registered PNG, JPEG or WebP up to 8 MiB");
   const start = offset ?? 0;
@@ -22944,16 +23404,16 @@ function loadSafeMedia(s, path, offset, maxBytes = MEDIA_CHUNK_BYTES) {
   const limit = direct ? stat.size : Math.min(maxBytes, MEDIA_CHUNK_BYTES);
   const remaining = stat.size - start;
   const length = remaining > limit ? limit - limit % 3 : remaining;
-  const fd = (0, import_node_fs6.openSync)(file, import_node_fs6.constants.O_RDONLY | import_node_fs6.constants.O_NOFOLLOW | import_node_fs6.constants.O_NONBLOCK);
+  const fd = (0, import_node_fs7.openSync)(file, import_node_fs7.constants.O_RDONLY | import_node_fs7.constants.O_NOFOLLOW | import_node_fs7.constants.O_NONBLOCK);
   try {
     let checkFile2 = function() {
-      const current = (0, import_node_fs6.fstatSync)(fd);
-      if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs || (0, import_node_fs6.realpathSync)(file) !== file)
+      const current = (0, import_node_fs7.fstatSync)(fd);
+      if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs || (0, import_node_fs7.realpathSync)(file) !== file)
         throw Error("Frame changed while reading");
     }, read2 = function(start2, length2) {
       const data2 = Buffer.alloc(length2);
       for (let n = 0; n < length2; ) {
-        const count2 = (0, import_node_fs6.readSync)(fd, data2, n, length2 - n, start2 + n);
+        const count2 = (0, import_node_fs7.readSync)(fd, data2, n, length2 - n, start2 + n);
         if (!count2) throw Error("Frame changed while reading");
         n += count2;
       }
@@ -22976,7 +23436,7 @@ function loadSafeMedia(s, path, offset, maxBytes = MEDIA_CHUNK_BYTES) {
       mtime_ms: stat.mtimeMs
     };
   } finally {
-    (0, import_node_fs6.closeSync)(fd);
+    (0, import_node_fs7.closeSync)(fd);
   }
 }
 
@@ -22996,7 +23456,7 @@ var _meta = {
   }
 };
 server.registerResource("Swarm", uri, { mimeType, _meta }, () => ({
-  contents: [{ uri, mimeType, _meta, text: (0, import_node_fs7.readFileSync)(paths.uiHtmlPath, "utf8") }]
+  contents: [{ uri, mimeType, _meta, text: (0, import_node_fs8.readFileSync)(paths.uiHtmlPath, "utf8") }]
 }));
 var opt = external_exports.string().optional();
 var count = external_exports.number().int().nonnegative();
@@ -23023,7 +23483,7 @@ function locate(args, create = false) {
     return selected.swarm_dir;
   }
   if (!create) return select();
-  const key = (0, import_node_crypto2.createHash)("sha256").update(paths.conversation || discover(paths, args).workspace).digest("hex");
+  const key = (0, import_node_crypto3.createHash)("sha256").update(paths.conversation || discover(paths, args).workspace).digest("hex");
   return withFileLock((0, import_node_path7.join)(paths.dataDir, key + ".init.lock"), select);
 }
 async function invoke(name, input, fromApp = false) {

@@ -1,6 +1,9 @@
 import { test } from "node:test";
+import { createRequire } from "node:module";
+import { buildSync } from "esbuild";
 import assert from "node:assert/strict";
-import {
+import fs, {
+  appendFileSync,
   mkdtempSync,
   mkdirSync,
   readdirSync,
@@ -668,4 +671,336 @@ test("transcript-derived alerts respect error settling, quota, stuck, daemon bac
   assert.equal(after.not_modified, false);
   assert.deepEqual(after.system_attention.map((x) => x.kind).sort(), ["error", "quota", "stuck"]);
   assert.equal(after.system_attention.find((x) => x.kind === "error").member, "failed");
+});
+
+// Bundle the same cache and poll entrypoints together so tests can inspect reuse
+// without adding a diagnostic endpoint or timing-dependent performance assertions.
+function cacheFixture(t) {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "swarm-cache-")));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const outfile = join(tmp, "cache.cjs");
+  buildSync({
+    stdin: {
+      contents: 'export * from "./board_cache"; export { poll, transcript, loadSafeMedia } from "./state_bus";',
+      resolveDir: join(root, "agy-server/src"),
+    },
+    platform: "node",
+    format: "cjs",
+    bundle: true,
+    outfile,
+  });
+  const api = createRequire(import.meta.url)(outfile);
+  const files = new Map();
+  const reads = [];
+  const { openSync, closeSync, readSync } = fs;
+  t.mock.method(fs, "openSync", (...args) => {
+    const fd = openSync(...args);
+    files.set(fd, args[0]);
+    return fd;
+  });
+  t.mock.method(fs, "closeSync", (fd) => {
+    files.delete(fd);
+    return closeSync(fd);
+  });
+  t.mock.method(fs, "readSync", (fd, buf, offset, length, position) => {
+    if (files.get(fd)?.endsWith(".jsonl")) reads.push({ file: files.get(fd), length, position });
+    return readSync(fd, buf, offset, length, position);
+  });
+  return { tmp, reads, ...api };
+}
+const boardRow = (seq, text, agent = "reader") =>
+  JSON.stringify({ seq, text, agent, time: "2026-01-01 12:34:56" }) + "\n";
+
+test("stat hits avoid reads, appends read only anchors and suffix, rewrites and torn lines advance epoch", (t) => {
+  const { tmp, reads, readBoardCached } = cacheFixture(t);
+  const file = join(tmp, "board.jsonl");
+  const base = boardRow(1, "a".repeat(256)) + boardRow(2, "tail");
+  writeFileSync(file, base);
+  const first = readBoardCached(file);
+  const original = first.msgs[0];
+  assert.equal(first.msgs.length, 2);
+  reads.length = 0;
+  assert.equal(readBoardCached(file), first);
+  assert.deepEqual(reads, []);
+  const suffix = boardRow(3, "三");
+  appendFileSync(file, suffix);
+  const appended = readBoardCached(file);
+  assert.equal(appended.epoch, first.epoch);
+  assert.equal(appended.msgs[0], original);
+  assert.equal(appended.msgs.at(-1).text, "三");
+  assert.deepEqual(reads.map((r) => [r.position, r.length]), [
+    [0, 64], [base.length - 64, 64], [base.length, Buffer.byteLength(suffix)],
+  ]);
+
+  // Same inode, larger file, unchanged old EOF anchor, changed head.
+  writeFileSync(file, base.replace("aaa", "bbb") + suffix + boardRow(4, "end"));
+  const rewritten = readBoardCached(file);
+  assert(rewritten.epoch > appended.epoch);
+  assert(rewritten.msgs[0].text.startsWith("bbb"));
+  writeFileSync(file, boardRow(1, "new"));
+  const shrunk = readBoardCached(file);
+  assert(shrunk.epoch > rewritten.epoch);
+  const row = Buffer.from(boardRow(2, "🌎"));
+  const split = row.indexOf("🌎") + 1;
+  appendFileSync(file, row.subarray(0, split));
+  const partial = readBoardCached(file);
+  assert.equal(partial.msgs.length, 1);
+  appendFileSync(file, row.subarray(split, -1));
+  const provisional = readBoardCached(file);
+  assert(provisional.epoch > partial.epoch);
+  assert.equal(provisional.msgs[1].text, "🌎");
+  appendFileSync(file, "\n");
+  const complete = readBoardCached(file);
+  assert(complete.epoch > provisional.epoch);
+  assert.deepEqual(complete.msgs.map((m) => m.seq), [1, 2]);
+  const replacement = join(tmp, "new");
+  writeFileSync(replacement, boardRow(1, "replaced"));
+  fs.renameSync(replacement, file);
+  assert(readBoardCached(file).epoch > complete.epoch);
+});
+
+test("indexed transcript widens its EOF window, keeps 1024 lines and appends from the last newline", (t) => {
+  const { tmp, reads, readTranscriptCached } = cacheFixture(t);
+  const file = join(tmp, "steps.jsonl");
+  const step = (step_index) => JSON.stringify({ step_index, text: "x".repeat(110) }) + "\n";
+  writeFileSync(file, Array.from({ length: 23000 }, (_, i) => step(i)).join(""));
+  const bytes = fs.statSync(file).size;
+  const summarize = (lines, total, mtime, partial) => ({
+    total, mtime, partial, last: JSON.parse(lines.at(-1)).step_index,
+  });
+  const cold = readTranscriptCached(file, (lines, ...args) =>
+    lines.length < 8000 ? null : summarize(lines, ...args));
+  assert.deepEqual(cold.summary, { total: 23000, last: 22999, mtime: cold.mtime, partial: true });
+  assert.deepEqual(reads.map((r) => r.length / 1024), [64, 256, 512, 1024, 2048, 64 / 1024]);
+  assert(reads.every((r) => r.length < bytes));
+  assert.equal(cold.tailLines.length, 1024);
+  reads.length = 0;
+  assert.equal(readTranscriptCached(file, assert.fail), cold);
+  assert.deepEqual(reads, []);
+  appendFileSync(file, step(23000));
+  const next = readTranscriptCached(file, summarize);
+  assert.equal(next.summary.total, 23001);
+  assert.equal(next.summary.last, 23000);
+  assert.equal(next.tailLines.length, 1024);
+  assert.deepEqual(reads.map((r) => r.length), [64, 64, step(23000).length]);
+  appendFileSync(file, step(23001).trimEnd());
+  assert.equal(readTranscriptCached(file, summarize).summary.total, 23002);
+  appendFileSync(file, "\n");
+  assert.equal(readTranscriptCached(file, summarize).summary.total, 23002);
+  const other = join(tmp, "legacy.jsonl");
+  writeFileSync(other, '{"kind":"text"}\n'.repeat(20000));
+  const full = readTranscriptCached(other, (lines, total, _, partial) => ({ total, partial }));
+  assert.deepEqual(full.summary, { total: 20000, partial: false });
+  assert.equal(full.tailLines.length, 1024);
+});
+
+test("transcript LRU demotes cold or retired tails while preserving stat hits and bounded entry count", (t) => {
+  const { tmp, reads, readTranscriptCached } = cacheFixture(t);
+  const files = ["a", "b", "c"].map((name) => join(tmp, name + ".jsonl"));
+  for (const file of files) writeFileSync(file, "ab\n");
+  const [a, b, c] = files;
+  const read = (file, fn = assert.fail, retainTail = true) =>
+    readTranscriptCached(file, fn, { maxTailBytes: 8, retainTail });
+  const summary = (lines) => lines[0];
+  read(a, summary);
+  read(b, summary);
+  assert.deepEqual(read(a).tailLines, ["ab"]);
+  read(c, summary);
+  reads.length = 0;
+  const cold = read(b);
+  assert.deepEqual(Object.keys(cold).sort(), ["ino", "key", "mtime", "size", "summary"]);
+  assert.equal(cold.summary, "ab");
+  assert.deepEqual(read(a).tailLines, ["ab"]);
+  assert.deepEqual(Object.keys(read(c, assert.fail, false)), Object.keys(cold));
+  assert.equal(read(c).tailLines, undefined);
+  assert.deepEqual(reads, []);
+  for (let i = 0; i < 4094; i++) {
+    const file = join(tmp, String(i));
+    writeFileSync(file, "x\n");
+    read(file, summary, false);
+  }
+  assert.equal(read(c).summary, "ab");
+  assert.deepEqual(read(b, summary).tailLines, ["ab"], "oldest stat record was evicted");
+});
+
+test("one-based transcript indexes count both standalone steps and Triad's leading assignment rows", (t) => {
+  const { tmp, reads, readTranscriptCached } = cacheFixture(t);
+  const step = (step_index) => JSON.stringify({ step_index, kind: "text", text: "x".repeat(64) }) + "\n";
+  const count = (_, total, mtime, partial) => ({ total, partial });
+  for (const setup of [0, 1, 2]) {
+    const file = join(tmp, setup + ".jsonl");
+    writeFileSync(file, '{"kind":"system"}\n'.repeat(setup) + Array.from({ length: 5000 }, (_, i) => step(i + 1)).join(""));
+    const cold = readTranscriptCached(file, count);
+    assert.deepEqual(cold.summary, { total: setup + 5000, partial: true });
+    appendFileSync(file, step(5001));
+    const next = readTranscriptCached(file, count);
+    assert.equal(next.summary.total, setup + 5001);
+    assert(reads.every((r) => r.length <= 256 * 1024));
+  }
+});
+
+test("legacy kind-only controls invalidate deltas and never count as posts, mentions or frames", (t) => {
+  const { tmp, readBoardCached, computeDerivedBoard } = cacheFixture(t);
+  const file = join(tmp, "board.jsonl");
+  const derive = () => computeDerivedBoard(tmp, readBoardCached(file), {
+    members: { coordinator: { role: "coordinator" }, reader: { role: "worker" } },
+  });
+  writeFileSync(file, boardRow(1, "hello"));
+  const before = derive();
+  const row = JSON.parse(boardRow(2, "@coordinator #1\nScreenshot: /tmp/pic.png"));
+  appendFileSync(file, JSON.stringify({ ...row, kind: "control" }) + "\n");
+  const after = derive();
+  assert.notEqual(before, after);
+  assert.equal(after.lastControl, 2);
+  assert.equal(after.channelCounts.get("main"), 2);
+  assert.equal(after.nonControlCount, 1);
+  assert.equal(after.members.get("reader").posts, 1);
+  assert.deepEqual(after.messages[1].mentions, []);
+  assert.deepEqual(after.messages[1].refs, []);
+  assert.equal(after.edges.size, 0);
+  assert.deepEqual(after.posted, []);
+});
+
+test("poll, transcript and media expose a valid trailing JSON row only once the engine can read it", (t) => {
+  const { tmp, poll, transcript, loadSafeMedia } = cacheFixture(t);
+  const dir = join(tmp, ".swarm", "run");
+  mkdirSync(join(dir, "transcripts"), { recursive: true });
+  const paths = { bound: dir, conversation: "", dataDir: tmp, pluginRoot: root };
+  const run = { swarm_dir: dir, workspace: tmp };
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { reader: { role: "worker" } } }));
+  const board = join(dir, "board.jsonl");
+  const events = join(dir, "transcripts/reader.jsonl");
+  const frame = join(tmp, "frame.png");
+  writeFileSync(frame, Buffer.from("89504e470d0a1a0a", "hex"));
+  writeFileSync(board, boardRow(1, "Screenshot: " + frame).trimEnd());
+  writeFileSync(events, '{"kind":"error","text":"quota"}');
+  const pending = poll(paths, {});
+  assert.equal(pending.total_messages, 0);
+  assert.deepEqual(pending.frames, []);
+  assert.equal(pending.members_state.members[0].failure, null);
+  assert.equal(transcript(dir, "reader").total, 0);
+  assert.throws(() => loadSafeMedia(run, frame), /Unregistered frame/);
+  appendFileSync(board, "\n");
+  appendFileSync(events, "\n");
+  const committed = poll(paths, { etag: pending.etag });
+  assert.equal(committed.total_messages, 1);
+  assert.equal(committed.frames[0].path, frame);
+  assert.equal(committed.members_state.members[0].failure.kind, "quota");
+  assert.equal(transcript(dir, "reader").total, 1);
+  assert.equal(loadSafeMedia(run, frame).complete, true);
+});
+
+test("same-size rewrites with restored mtimes invalidate board offsets and slim transcript summaries", async (t) => {
+  const { tmp, poll } = cacheFixture(t);
+  const dir = join(tmp, ".swarm", "run");
+  mkdirSync(join(dir, "transcripts"), { recursive: true });
+  const paths = { bound: dir, conversation: "", dataDir: tmp, pluginRoot: root };
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { reader: { killed: true } } }));
+  const board = join(dir, "board.jsonl");
+  const events = join(dir, "transcripts/reader.jsonl");
+  const write = (text) => {
+    writeFileSync(board, boardRow(1, text) + boardRow(2, "second"));
+    writeFileSync(events, JSON.stringify({ kind: "error", text }) + "\n");
+    for (const file of [board, events]) fs.utimesSync(file, 123456, 123456);
+  };
+  write("a");
+  const initial = poll(paths, {});
+  await delay(10);
+  write("b");
+  const fresh = poll(paths, { etag: initial.etag });
+  assert.equal(fresh.not_modified, false);
+  assert.equal(fresh.messages[0].text, "b");
+  assert.equal(fresh.members_state.members[0].failure.text, "b");
+  const history = poll(paths, { mode: "history", before: 1, before_seq: 2, roster_key: initial.roster_key });
+  assert.equal(history.stale, true);
+});
+
+test("legacy polls reuse projections across transcript ticks and append only new main posts", (t) => {
+  const { tmp, reads, poll, readBoardCached, computeDerivedBoard, readTranscriptCached } = cacheFixture(t);
+  const dir = join(tmp, ".swarm", "run");
+  mkdirSync(join(dir, "transcripts"), { recursive: true });
+  const paths = { bound: dir, conversation: "", dataDir: tmp, pluginRoot: root };
+  const members = { coordinator: { role: "coordinator" }, reader: { role: "worker" } };
+  const save = () => writeFileSync(join(dir, "members.json"), JSON.stringify({ members }));
+  save();
+  const file = join(dir, "board.jsonl");
+  const transcript = join(dir, "transcripts/reader.jsonl");
+  const frame = join(tmp, "frame.png");
+  writeFileSync(file, boardRow(1, "@coordinator\nScreenshot: " + frame) + boardRow(2, "@reader", "coordinator"));
+  writeFileSync(transcript, '{"kind":"text","text":"hello"}\n');
+  const current = () => computeDerivedBoard(dir, readBoardCached(file), { members: structuredClone(members) });
+  const first = poll(paths, {});
+  const derived = current();
+  assert.equal(derived.edges.get("reader\0coordinator").direct, 1);
+  assert.equal(derived.posted[0].path, frame);
+  assert.equal(first.read_only, true);
+  const req = { known: 2, since_seq: 2, roster_key: first.roster_key, etag: first.etag };
+  reads.length = 0;
+  assert.equal(poll(paths, req).not_modified, true);
+  assert.deepEqual(reads, []);
+  // A replay of any cached input, including a hidden prefix hash, trips this guard.
+  const oldRow = readBoardCached(file).msgs[0];
+  const text = oldRow.text;
+  Object.defineProperty(oldRow, "text", { get: () => assert.fail("replayed board prefix") });
+  appendFileSync(transcript, '{"kind":"error","text":"api_key=SECRET"}\n');
+  const tick = poll(paths, req);
+  assert.equal(tick.is_delta, true);
+  assert.equal(tick.messages.length, 0);
+  assert.doesNotMatch(JSON.stringify(tick), /SECRET/);
+  assert.equal(tick.members_state.members[1].activity_kind, "error");
+  assert.equal(current(), derived);
+  assert(reads.every((r) => r.file === transcript));
+  reads.length = 0;
+  appendFileSync(file, boardRow(3, "again @coordinator"));
+  const delta = poll(paths, req);
+  assert.equal(delta.is_delta, true);
+  assert.deepEqual(delta.messages.map((m) => m.seq), [3]);
+  assert.equal(current().edges.get("reader\0coordinator").direct, 2);
+  assert.equal(delta.members_state.members[0].unread_count, 2);
+  assert.equal(delta.members_state.members[1].posts, 2);
+  assert.deepEqual(delta.channel_counts, { main: 3 });
+  assert.deepEqual(reads.map((r) => r.length), [64, 64, boardRow(3, "again @coordinator").length]);
+  Object.defineProperty(oldRow, "text", { value: text });
+  members.reader.killed = true;
+  save();
+  assert(readTranscriptCached(transcript, assert.fail).tailLines);
+  assert.equal(poll(paths, req).is_delta, false);
+  assert.equal(readTranscriptCached(transcript, assert.fail).tailLines, undefined);
+  const after = current();
+  appendFileSync(file, boardRow(4, "@#ops ping"));
+  poll(paths, {});
+  assert.notEqual(current(), after, "channel mentions require full replay");
+});
+
+test("lagging roster reuses historical channel membership across sparse read and transcript updates", (t) => {
+  const { tmp, reads, poll } = cacheFixture(t);
+  const dir = join(tmp, ".swarm", "run");
+  mkdirSync(join(dir, "transcripts"), { recursive: true });
+  const paths = { bound: dir, conversation: "", dataDir: tmp, pluginRoot: root };
+  const members = { coordinator: { role: "coordinator" }, reader: { role: "worker", channels: [] } };
+  const save = () => writeFileSync(join(dir, "members.json"), JSON.stringify({ format_version: 2, feed_size: 0, members }));
+  save();
+  const file = join(dir, "board.jsonl");
+  const post = (seq, text, control) =>
+    JSON.stringify({ seq, text, agent: "coordinator", time: "2026-01-01 12:34:56", channel: "ops", control }) + "\n";
+  writeFileSync(file, post(1, "created", { op: "create", channel: "ops" }) + post(2, "before"));
+  const first = poll(paths, {});
+  appendFileSync(file, post(3, "joined", {
+    op: "subscribe", channel: "ops", members: ["reader"], prev: { reader: [] }, next: { reader: ["ops"] },
+  }) + post(4, "after") + post(5, "@#ops hello"));
+  const joined = poll(paths, { known: 2, since_seq: 2, roster_key: first.roster_key });
+  assert.equal(joined.is_delta, false);
+  assert.deepEqual(joined.messages.at(-1).via_channel, ["reader"]);
+  assert.deepEqual(joined.channel_counts, { ops: 5 });
+  assert.equal(joined.non_control_count, 3);
+  assert.equal(joined.members_state.members[1].unread_count, 2);
+  members.reader.read_seqs = [2, 4];
+  save();
+  writeFileSync(join(dir, "transcripts/reader.jsonl"), '{"kind":"text"}\n');
+  reads.length = 0;
+  const next = poll(paths, { known: 5, since_seq: 5, roster_key: joined.roster_key });
+  assert.equal(next.is_delta, true);
+  assert.deepEqual(next.members_state.members[1].channels, ["ops"]);
+  assert.equal(next.members_state.members[1].unread_count, 1);
+  assert(reads.every((r) => r.file !== file));
 });

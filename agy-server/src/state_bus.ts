@@ -3,6 +3,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -13,22 +14,30 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, extname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import {
   BoardStore,
   readMembersDoc,
   publicRoster,
   wireMessage,
-  reconcileControls,
   readTranscript,
 } from "../../engine/src/board_store";
-import { computeMemberBoardView, effectiveChannels, projectMessages } from "../../engine/src/channels";
+import { effectiveChannels } from "../../engine/src/channels";
 import { atomicWriteJson, withFileLock, readJson, isPidAlive } from "../../engine/src/fsx";
-import type { MembersDoc, OverviewDoc } from "../../engine/src/types";
+import type { MembersDoc, MemberRecord, OverviewDoc, TranscriptEvent } from "../../engine/src/types";
 import { loadConfig } from "../../engine/src/config";
 import { readPlan, readSmall } from "../../engine/src/plan";
-import { redact } from "../../engine/src/privacy";
+import { redact, safeEvent } from "../../engine/src/privacy";
 import { observer } from "../../engine/src/monitor";
+import {
+  computeDerivedBoard,
+  pinnedMessages,
+  postedFrames,
+  readBoardCached,
+  readTranscriptCached,
+  unreadFor,
+  type DerivedBoard,
+} from "./board_cache";
 import type {
   SwarmSummaryEntry,
   SwarmPollSnapshot,
@@ -80,6 +89,51 @@ export interface Target {
 function hash(v: unknown) {
   return createHash("sha256").update(JSON.stringify(v)).digest("hex");
 }
+// The engine's readMembersDoc eagerly replays board.jsonl for legacy or lagging
+// rosters. Polls join the same committed public/private generation here, deferring
+// control replay to computeDerivedBoard so even those runs can use the cache.
+function pollRoster(dir: string): MembersDoc {
+  type Runtime = Pick<MembersDoc, "daemon_pid" | "codex_server_pid"> & {
+    revision: string;
+    members: Record<string, Partial<MemberRecord>>;
+  };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const d = readJson<MembersDoc & { revision?: string }>(join(dir, "members.json"));
+    if (!d) throw Error("Missing or invalid members.json in " + dir);
+    let runtime: Runtime | undefined;
+    if (d.revision) {
+      const side = readJson<{ current: Runtime; previous?: Runtime }>(join(dir, ".runtime.json"));
+      runtime = [side?.current, side?.previous].find((r) => r?.revision === d.revision);
+      if (!runtime) continue;
+      d.daemon_pid = runtime.daemon_pid;
+      d.codex_server_pid = runtime.codex_server_pid;
+    }
+    d.workspace ??= dirname(dirname(dir));
+    d.swarm_id ??= basename(dir);
+    d.status ??= "active";
+    d.title ??= "";
+    d.created_at ??= new Date(0).toISOString();
+    d.updated_at ??= d.created_at;
+    for (const [name, m] of Object.entries(d.members)) {
+      const stored = m as unknown as { wait_since?: number | string; parked_at?: string; workspace?: string };
+      m.role ??= name === "coordinator" ? "coordinator" : "worker";
+      m.status ??= m.killed ? "killed" : m.wake_mode ? "waiting" : "working";
+      m.activity ??= "";
+      m.provider ??= "unknown";
+      m.steps ??= 0;
+      m.last_read_seq ??= 0;
+      m.updated_at ??= d.updated_at;
+      m.worktree_path ??= stored.workspace;
+      if (typeof stored.wait_since === "number") {
+        m.wait_since_seq = stored.wait_since;
+        m.wait_since = stored.parked_at ?? null;
+      }
+      Object.assign(m, runtime?.members[name] ?? {});
+    }
+    return d;
+  }
+  throw Error("Missing or inconsistent private runtime generation");
+}
 function summary(dir: string): SwarmSummaryEntry {
   const swarm_dir = realpathSync(dir);
   if (
@@ -87,7 +141,7 @@ function summary(dir: string): SwarmSummaryEntry {
     realpathSync(join(dir, "members.json")) !== join(swarm_dir, "members.json")
   )
     throw Error("Unexpected run symlink");
-  const { swarm_id, workspace, title, status, created_at, updated_at } = readMembersDoc(swarm_dir);
+  const { swarm_id, workspace, title, status, created_at, updated_at } = pollRoster(swarm_dir);
   if (basename(swarm_dir) !== swarm_id || join(realpathSync(workspace), ".swarm", swarm_id) !== swarm_dir)
     throw Error("Invalid swarm directory");
   return { swarm_dir, swarm_id, workspace, title, status, created_at, updated_at };
@@ -191,50 +245,50 @@ function legacy(dir: string) {
     return null;
   }
 }
-function framesOf(
-  d: MembersDoc,
-  board: BoardMessage[],
-  view: SwarmView | null,
-  overview: OverviewDoc | null,
-) {
+function framesOf(posted: SwarmFrame[], view: SwarmView | null, overview: OverviewDoc | null) {
   const reel = view?.json?.reel as { frames?: SwarmFrame[] } | undefined;
   if (Array.isArray(reel?.frames) && reel.frames.length)
     return reel.frames.filter((f) => typeof f?.path === "string" && Number.isSafeInteger(f.seq)).slice(-24);
+  if (posted.length || !overview) return posted;
   const frames = new Map<string, SwarmFrame>();
-  for (const p of board) {
-    const m = d.members[p.agent];
-    if (!m || !["worker", "helper"].includes(m.role) || observer(p.agent) || p.control || p.kind === "brief")
-      continue;
-    for (const g of p.text.matchAll(
-      /^\s*(?:[-*]\s*)?screenshot:\s*\x60?(\/[^\s\x60|]+\.(?:png|jpe?g|webp))\x60?\s*(?:\|\s*(.+?))?\s*$/gim,
-    )) {
-      frames.delete(g[1]);
-      frames.set(g[1], {
-        path: g[1],
-        caption: (g[2] ?? "").slice(0, 80),
-        seq: p.seq,
-        agent: p.agent,
-        ts: p.ts,
-      });
-    }
+  for (const f of overview.screenshots) {
+    if (typeof f?.path === "string")
+      frames.set(f.path, { path: f.path, caption: f.caption, seq: f.seq ?? 0, agent: f.agent });
   }
-  if (!frames.size && overview)
-    for (const f of overview.screenshots) {
-      if (typeof f?.path === "string")
-        frames.set(f.path, { path: f.path, caption: f.caption, seq: f.seq ?? 0, agent: f.agent });
-    }
   return [...frames.values()].slice(-24);
 }
-function memberProjection(dir: string, d: MembersDoc, board: BoardMessage[], now: number) {
+// Match the engine's transcript and media readers: a row commits at its newline.
+function latestStep(
+  lines: string[],
+  _total: number,
+  _mtime: number,
+  _partial: boolean,
+  provisional: boolean,
+): TranscriptEvent | null {
+  const end = lines.length - Number(provisional);
+  for (let i = end - 1; i >= Math.max(0, end - 64); i--) {
+    try {
+      return safeEvent(JSON.parse(lines[i]));
+    } catch {
+      // Skip malformed or torn events, as on the transcript endpoint.
+    }
+  }
+  return null;
+}
+
+function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: number) {
   const system_attention: SystemAttention[] = [];
   const members = Object.entries(d.members).map(([name, m]): MemberInfo => {
-    const posts = board.filter((x) => x.agent === name && !x.control);
-    const last = posts.at(-1);
+    const { posts, last } = board.members.get(name)!;
     const observerRole = observer(name) ?? (["monitor", "narrator"].includes(m.role) ? m.role : undefined);
+    if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name)) throw Error("Invalid transcript member");
     const file = join(dir, "transcripts", name + ".jsonl");
-    const steps = readTranscript(dir, name, { sinceIndex: -64 });
-    const step = steps.at(-1);
-    const mtime = step && existsSync(file) ? statSync(file).mtimeMs : undefined;
+    for (const target of [dirname(file), file])
+      if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink())
+        throw Error("Unexpected transcript symlink");
+    const tr = readTranscriptCached(file, latestStep, { retainTail: !m.killed && m.status !== "killed" });
+    const step = tr.summary;
+    const mtime = step && "mtime" in tr ? tr.mtime : undefined;
     const when = mtime || Date.parse(m.updated_at);
     const background = !!step?.background;
     const status = background && !m.killed ? "working" : m.status;
@@ -289,8 +343,8 @@ function memberProjection(dir: string, d: MembersDoc, board: BoardMessage[], now
       last_nudged_seq: m.last_nudged_seq,
       last_park_blocked_seq: m.last_park_blocked_seq,
       read_seqs: m.read_seqs,
-      unread_count: computeMemberBoardView(name, m, board, d.channels).unreadCount,
-      posts: posts.length,
+      unread_count: unreadFor(board, name, m).count,
+      posts,
       last_post_seq: last?.seq,
       last_post_ts: last?.ts,
       can_switch_model:
@@ -314,24 +368,6 @@ function memberProjection(dir: string, d: MembersDoc, board: BoardMessage[], now
   return { members, system_attention };
 }
 
-function pinned(board: BoardMessage[], offset: number, frames: SwarmFrame[]) {
-  const pins = new Set(frames.map((f) => f.seq));
-  const first = board.find((p) => !p.control);
-  if (first) pins.add(first.seq);
-  const latest = new Map<string, number>();
-  for (const p of board) {
-    if (p.control) continue;
-    if (p.kind === "brief" || /\[stall\]/i.test(p.text)) pins.add(p.seq);
-    latest.set(p.agent, p.seq);
-    for (const n of [...p.mentions, ...(p.via_channel ?? [])]) latest.set("to:" + n, p.seq);
-    for (const ref of p.refs) pins.add(ref);
-  }
-  for (const seq of latest.values()) pins.add(seq);
-  return board
-    .slice(0, offset)
-    .filter((p) => pins.has(p.seq))
-    .map((p) => (/\[stall\]/i.test(p.text) ? p : { ...p, text: p.text.slice(0, 2048) }));
-}
 const flag = (name: string) => !["false", "0"].includes(process.env[name] ?? "");
 // Budget the actual UTF-8 JSON, including escaping, metadata and separators.
 // Leave room for the RPC envelope and hosts that duplicate structured content.
@@ -364,10 +400,11 @@ function sanitize(v: unknown) {
 export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
   const { selected, workspace } = discover(paths, args);
   const dir = selected?.swarm_dir;
-  const doc = dir ? readMembersDoc(dir) : null;
-  const rows = dir ? new BoardStore(dir).readAll() : [];
-  if (doc) reconcileControls(doc, rows);
-  const board = doc ? projectMessages(doc.members, rows) : [];
+  const doc = dir ? pollRoster(dir) : null;
+  const file = dir ? readBoardCached(new BoardStore(dir).file, { completeOnly: true }) : null;
+  const derived = dir && doc && file ? computeDerivedBoard(dir, file, doc) : null;
+  const rows = file?.msgs ?? [];
+  const board = derived?.messages ?? [];
   const raw_tab = flag("SWARM_RAW_TAB"),
     graph_tab = flag("SWARM_GRAPH_TAB"),
     builtin_overview = flag("SWARM_OVERVIEW");
@@ -390,26 +427,18 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     );
   }
   const { members, system_attention } =
-    dir && doc ? memberProjection(dir, doc, board, Date.now()) : { members: [], system_attention: [] };
+    dir && doc && derived ? memberProjection(dir, doc, derived, Date.now()) : { members: [], system_attention: [] };
   const viewer =
     paths.conversation && dir && readJson<{ dir: string }>(binding(paths))?.dir === dir
       ? "coordinator"
       : null;
   const member = doc && viewer ? doc.members[viewer] : undefined;
-  const visibility = doc && member ? computeMemberBoardView(viewer!, member, board, doc.channels) : undefined;
-  const visible = new Set(visibility?.visible.map((m) => m.seq));
-  const unseen = visibility ? board.filter((x) => !visible.has(x.seq)).map((x) => x.seq) : [];
-  const shape = hash([
-    dir,
-    viewer,
-    doc?.channels,
-    members.map((m) => [m.name, m.channels, m.killed, m.role]),
-  ]);
-  // The prefix digest makes rewritten files invalidate old offsets, even if seqs match.
-  const key = (count: number) => count + "." + hash([shape, rows.slice(0, count).map(wireMessage)]);
+  const visibility = derived && viewer && member ? unreadFor(derived, viewer, member) : undefined;
+  // The epoch binds offsets to one verified append chain. Controls invalidate older projections.
+  const key = (count: number) => count + "." + hash([derived?.rosterToken, viewer, count, derived?.lastControl]);
   const roster_key = key(rows.length);
   const matches = (token: string | undefined, known: number) =>
-    !!token && known <= rows.length && token === key(known) && !rows.slice(known).some((x) => x.control);
+    !!token && known >= (derived?.lastControl ?? 0) && known <= rows.length && token === key(known);
   if (args.mode === "history") {
     const { before, before_seq, from_seq, limit = 200 } = args;
     const base = { swarm_id, roster_key };
@@ -433,7 +462,7 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
   }
   const plan = dir && builtin_overview ? readPlan(dir) : null;
   const overview = dir && !plan && !view?.json ? legacy(dir) : null;
-  const frames = doc ? framesOf(doc, board, view, overview) : [];
+  const frames = derived ? framesOf(derived.posted, view, overview) : [];
   const catalogData = catalog(paths);
   const daemon_alive = doc?.format_version === 2 && isPidAlive(doc.daemon_pid);
   const read_only = doc?.format_version !== 2 || doc.status !== "active";
@@ -473,9 +502,6 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     (known === 0 ? 0 : rows[known - 1]?.seq) === args.since_seq;
   const tail = Math.max(0, board.length - Math.max(1, args.tail ?? 200));
   const offset = delta ? known : tail;
-  const counts = new Map<string, number>();
-  const posts = board.filter((p) => !p.control);
-  for (const p of board) counts.set(p.channel, (counts.get(p.channel) ?? 0) + 1);
   const narrator = members.filter((m) => m.narrator).at(-1);
   const snapshot: SwarmPollSnapshot = {
     ...meta,
@@ -491,12 +517,12 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     channels: doc?.channels ?? [],
     roster_key,
     view_key,
-    unseen,
-    first_unread_seq: visibility?.unread[0]?.seq,
-    non_control_count: posts.length,
-    first_post_ts: posts[0]?.ts,
-    channel_counts: Object.fromEntries(counts),
-    extra_posters: [...new Set(posts.filter((p) => !doc?.members[p.agent]).map((p) => p.agent))],
+    unseen: visibility ? derived!.unseen : [],
+    first_unread_seq: visibility?.first,
+    non_control_count: derived?.nonControlCount ?? 0,
+    first_post_ts: derived?.firstPostTs,
+    channel_counts: Object.fromEntries(derived?.channelCounts ?? []),
+    extra_posters: [...(derived?.extraPosters ?? [])],
     pinned_messages: [],
     builtin_overview,
     graph_tab,
@@ -524,7 +550,7 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
   if (offset < board.length && snapshot.messages_offset === board.length)
     throw Error("Newest row exceeds MCP transport size limit");
   snapshot.messages = board.slice(snapshot.messages_offset);
-  const pins = pinned(board, snapshot.messages_offset, frames);
+  const pins = derived ? pinnedMessages(derived, snapshot.messages_offset, frames) : [];
   const room = POLL_BYTES - wireSize(snapshot);
   snapshot.pinned_messages = pins.slice(tailStart(pins, 0, pins.length, room));
   return bounded(snapshot);
@@ -553,8 +579,7 @@ export function loadSafeMedia(
   const dir = s.swarm_dir;
   const d = readMembersDoc(dir);
   const registered = framesOf(
-    d,
-    new BoardStore(dir).readAll(),
+    postedFrames(d, new BoardStore(dir).readAll()),
     viewAt(dir),
     readPlan(dir) ? null : legacy(dir),
   );

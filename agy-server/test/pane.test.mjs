@@ -3,10 +3,12 @@ import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { encode, quantize } from "../../ui/src/gif_encoder.js";
 
 // The default browser fixture also works offline. Require both actual webfonts
 // (and a working browser) with SWARM_PANE_REQUIRE_FONTS=1 on a connected builder.
@@ -1156,22 +1158,12 @@ test("external workers preserve transcript nodes, roll model changes back, and g
   assert.equal(calls[3].workspace_mode, "branch");
 });
 
-test("pure GIF89a encoder emits a looping two-frame animation with a delta rectangle", () => {
-  const { createEncoder } = renderModules();
-  const a = new Uint8ClampedArray(4 * 8 * 8).fill(255),
-    b = a.slice();
-  b[0] = 0;
-  const enc = createEncoder({ width: 8, height: 8, sampleFrames: [a, b], repeat: 0, useDelta: true });
-  enc.addFrame(a, 250);
-  enc.addFrame(b, 500);
-  const bytes = Buffer.from(enc.finish());
+// Independently decode the encoder's non-interlaced GIFs with a global palette.
+function decodeGif(bytes) {
   assert.equal(bytes.toString("ascii", 0, 6), "GIF89a");
-  assert.equal(bytes.readUInt16LE(6), 8);
-  assert.equal(bytes.readUInt16LE(8), 8);
-  assert.ok(bytes.includes("NETSCAPE2.0"));
-  assert.equal(bytes.at(-1), 0x3b);
-  // Decode both LZW streams independently and composite the changed pixel.
-  const screen = Buffer.alloc(8 * 8 * 3);
+  const screenWidth = bytes.readUInt16LE(6);
+  const screenHeight = bytes.readUInt16LE(8);
+  const screen = Buffer.alloc(screenWidth * screenHeight * 3);
   const palette = bytes.subarray(13, 13 + 3 * (2 << (bytes[10] & 7)));
   let pos = 13 + palette.length;
   const readSubBlocks = () => {
@@ -1181,21 +1173,38 @@ test("pure GIF89a encoder emits a looping two-frame animation with a delta recta
       blocks.push(bytes.subarray(pos, pos + len));
       pos += len;
     }
-    pos++;
+    assert.equal(bytes[pos++], 0);
     return Buffer.concat(blocks);
   };
-  let index = 0;
+  const frames = [];
+  let repeat = -1;
+  let control;
   while (pos < bytes.length && bytes[pos] !== 0x3b) {
     if (bytes[pos] === 0x21) {
+      const label = bytes[pos + 1];
       pos += 2;
-      readSubBlocks();
+      const data = readSubBlocks();
+      if (label === 0xff) {
+        assert.equal(data.toString("ascii", 0, 11), "NETSCAPE2.0");
+        assert.equal(data[11], 1);
+        repeat = data.readUInt16LE(12);
+      } else {
+        assert.equal(label, 0xf9);
+        assert.equal(data.length, 4);
+        assert.equal(data[0] >> 2, 1); // Keep canvas after display.
+        control = data;
+      }
       continue;
     }
+    assert.ok(control);
+    const transparentIndex = control[0] & 1 ? control[3] : -1;
     assert.equal(bytes[pos++], 0x2c);
     const left = bytes.readUInt16LE(pos),
       top = bytes.readUInt16LE(pos + 2);
     const width = bytes.readUInt16LE(pos + 4),
       height = bytes.readUInt16LE(pos + 6);
+    assert.ok(left + width <= screenWidth && top + height <= screenHeight);
+    assert.equal(bytes[pos + 8], 0);
     pos += 9;
     const min = bytes[pos++],
       clear = 1 << min,
@@ -1206,40 +1215,117 @@ test("pure GIF89a encoder emits a looping two-frame animation with a delta recta
       dict = [],
       prev = null;
     const pixels = [];
+    let ended = false;
     while (bit + size <= packed.length * 8) {
       let code = 0;
       for (let n = 0; n < size; n++, bit++) code |= ((packed[bit >> 3] >> (bit & 7)) & 1) << n;
-      if (code === stop) break;
+      if (code === stop) {
+        ended = true;
+        break;
+      }
       if (code === clear) {
         size = min + 1;
         prev = null;
         dict = Array.from({ length: clear + 2 }, (_, i) => [i]);
         continue;
       }
+      assert.ok(dict[code] || (prev && code === dict.length), "invalid LZW code");
       const entry = dict[code] || [...prev, prev[0]];
       pixels.push(...entry);
-      if (prev) {
+      if (prev && dict.length < 4096) {
         dict.push([...prev, entry[0]]);
         if (dict.length === 1 << size && size < 12) size++;
       }
       prev = entry;
     }
+    assert.ok(ended, "missing LZW end code");
     assert.equal(pixels.length, width * height);
-    for (const [i, color] of pixels.entries())
+    for (const [i, color] of pixels.entries()) {
+      if (color === transparentIndex) continue;
       palette.copy(
         screen,
-        3 * ((top + Math.floor(i / width)) * 8 + left + (i % width)),
+        3 * ((top + Math.floor(i / width)) * screenWidth + left + (i % width)),
         3 * color,
         3 * color + 3,
       );
-    const expected = index++ === 0 ? a : b;
-    assert.deepEqual(screen, Buffer.from(expected.filter((_, i) => i % 4 !== 3)));
+    }
+    frames.push({
+      rect: [left, top, width, height],
+      delayCs: control.readUInt16LE(1),
+      transparentIndex,
+      pixels,
+      screen: Buffer.from(screen),
+    });
+    control = undefined;
   }
-  assert.equal(index, 2);
-  const blocks = bytes.toString("hex").split("21f904");
-  assert.equal(blocks.length, 3);
-  assert.equal(Buffer.from(blocks[2], "hex").readUInt16LE(1), 50);
-  assert.equal(Buffer.from(blocks[2], "hex").readUInt16LE(10), 1);
+  assert.equal(bytes[pos++], 0x3b);
+  assert.equal(pos, bytes.length);
+  return { frames, repeat };
+}
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+test("pure GIF89a encoder emits a looping two-frame animation with a delta rectangle", () => {
+  const { createEncoder } = renderModules();
+  const a = new Uint8ClampedArray(4 * 8 * 8).fill(255),
+    b = a.slice();
+  b[0] = 0;
+  const enc = createEncoder({ width: 8, height: 8, sampleFrames: [a, b], repeat: 0, useDelta: true });
+  enc.addFrame(a, 250);
+  enc.addFrame(b, 500);
+  const bytes = Buffer.from(enc.finish());
+  assert.equal(sha256(bytes), "30091bc5a2da929d7616214f6662b02192f2d51346444827c11b957b191231bf");
+  const { frames, repeat } = decodeGif(bytes);
+  assert.equal(repeat, 0);
+  assert.deepEqual(frames.map((f) => f.rect), [[0, 0, 8, 8], [0, 0, 1, 1]]);
+  assert.deepEqual(frames.map((f) => f.delayCs), [25, 50]);
+  for (const [i, expected] of [a, b].entries()) {
+    assert.deepEqual(frames[i].screen, Buffer.from(expected.filter((_, j) => j % 4 !== 3)));
+  }
+});
+
+test("GIF89a median cut matches native bytes, RGB555 mapping and transparent deltas", () => {
+  const width = 256, height = 128;
+  const a = new Uint8ClampedArray(width * height * 4);
+  // The odd multiplier permutes all 32,768 RGB555 bins.
+  const expand = (v) => ((v & 31) << 3) | ((v & 31) >> 2);
+  for (let p = 0; p < width * height; p++) {
+    const q = (p * 4051) & 0x7fff;
+    a.set([expand(q >> 10), expand(q >> 5), expand(q), 255], 4 * p);
+  }
+  const b = a.slice();
+  b.set([255, 255, 255, 255], 4 * (17 * width + 13));
+  b.set([0, 0, 0, 255], 4 * (21 * width + 19));
+  const c = b.slice();
+  c[0] ^= 7; // Same RGB555 bin, so this should be a transparent 1x1 frame.
+  const frames = [a, b, c].map((rgba, i) => ({ rgba, delayMs: [15, 85, 120][i] }));
+  const bytes = Buffer.from(encode({ width, height, frames, repeat: 3 }));
+  // Golden bytes and RGB values from the native GIF89a encoder.
+  assert.equal(sha256(bytes), "9eb3eccb04a2f92c49f801ba0bfb0421a3861f950551416ca9acdf2c763385ad");
+  const gif = decodeGif(bytes);
+  assert.equal(gif.repeat, 3);
+  assert.deepEqual(gif.frames.map((f) => f.delayCs), [2, 9, 12]);
+  assert.deepEqual(gif.frames.map((f) => f.transparentIndex), [-1, 255, 255]);
+  const [first, delta, same] = gif.frames;
+  assert.deepEqual(first.rect, [0, 0, width, height]);
+  assert.equal(new Set(first.pixels).size, 255);
+  assert.equal(sha256(first.screen), "8579661ebf65d67b28c21c89a7da47409022e9689b9b997a2546e38cf99cd955");
+
+  // Flipping all three low bits in each channel must preserve every LUT index.
+  const aliases = a.map((v, i) => (i % 4 === 3 ? v : v ^ 7));
+  const mapped = new Uint8Array(width * height);
+  quantize([a, b, c]).mapFrame(aliases, mapped);
+  assert.deepEqual(Array.from(mapped), first.pixels);
+
+  assert.deepEqual(delta.rect, [13, 17, 7, 5]);
+  assert.deepEqual(delta.pixels, [127, ...Array(33).fill(255), 0]);
+  const expected = Buffer.from(first.screen);
+  expected.set([243, 227, 227], 3 * (17 * width + 13));
+  expected.set([12, 12, 28], 3 * (21 * width + 19));
+  assert.deepEqual(delta.screen, expected);
+  assert.deepEqual(same.rect, [0, 0, 1, 1]);
+  assert.deepEqual(same.pixels, [255]);
+  assert.deepEqual(same.screen, expected);
 });
 
 test("mock pane bridge isolates generations and merges delta rows before the next unchanged poll", async () => {

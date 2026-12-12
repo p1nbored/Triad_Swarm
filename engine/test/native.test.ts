@@ -5,10 +5,28 @@ import { existsSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { sandbox } from "./fixture";
 import { loadConfig } from "../src/config";
 import { nativeCall, toolsFor } from "../src/protocol";
+import { rolePrompt } from "../src/roles";
 import { boardPost, boardRead, boardWait } from "../src/swarm_ops";
 import { BoardStore, mutateMembersDoc, readMembersDoc, stageBatch } from "../src/board_store";
 import { inbox, projectMessages } from "../src/channels";
 import { authorizeAlert, prepareTick, monitorDue, stalled, TICK_MS } from "../src/monitor";
+
+test("worker instructions only route area work to an active home channel", (t) => {
+  const { dir, workspace, manage } = sandbox(t);
+  const cfg = loadConfig();
+  const prompt = () =>
+    rolePrompt(cfg, { swarmDir: dir, cwd: workspace, agent: "dev", spec: cfg.models["opus-high"] });
+  for (const channel of ["ops", "docs"]) manage({ action: "channel", op: "create", channel });
+  manage({ action: "add", name: "dev", brief: "test", channels: ["ops", "docs"] });
+  assert.match(prompt(), /home channel #ops/);
+  manage({ action: "channel", op: "archive", channel: "ops" });
+  assert.match(prompt(), /home channel #docs/);
+  manage({ action: "channel", op: "archive", channel: "docs" });
+  assert.doesNotMatch(prompt(), /home channel/);
+  assert.match(prompt(), /@mention is a wakeup doorbell, never a CC/);
+  assert.match(prompt(), /index mod n == k/);
+  assert.match(prompt(), /@coordinator \[done\]/);
+});
 
 test("native worker schemas, chronological paging, selection precedence and blocked sparse ack", async (t) => {
   const { dir, manage, roster } = sandbox(t);

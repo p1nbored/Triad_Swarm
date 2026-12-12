@@ -39,7 +39,7 @@ class ByteWriter {
 // Builds a global RGB palette of at most `maxColors` opaque colors across all
 // RGBA frames, plus an optional reserved slot for delta transparency.
 // Returns `{ palette, colorBits, tableSize, transparentIndex, mapFrame }`.
-function quantize(rgbaFrames, { maxColors = 255, reserveTransparent = true } = {}) {
+export function quantize(rgbaFrames, { maxColors = 255, reserveTransparent = true } = {}) {
   const limit = Math.max(2, Math.min(reserveTransparent ? 255 : 256, maxColors | 0));
   const exact = new Map(); // rgb24 -> index
   let overflow = false;
@@ -512,4 +512,23 @@ export function createEncoder({ width, height, sampleFrames, repeat = 0, maxColo
   };
 
   return { addFrame, finish };
+}
+
+// Batch callers can sample every frame. A single frame needs no delta slot.
+export function encode({ width, height, frames, repeat = 0, maxColors = 255 }) {
+  if (!Array.isArray(frames) || frames.length === 0) {
+    throw new RangeError("GIF requires at least one frame");
+  }
+  const enc = createEncoder({
+    width,
+    height,
+    sampleFrames: frames.map((f) => f?.rgba),
+    repeat,
+    maxColors,
+    useDelta: frames.length > 1,
+  });
+  for (let i = 0; i < frames.length; i++) {
+    enc.addFrame(frames[i].rgba, frames[i].delayMs);
+  }
+  return enc.finish();
 }
