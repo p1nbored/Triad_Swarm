@@ -7,6 +7,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// The default browser fixture also works offline. Require both actual webfonts
+// (and a working browser) with SWARM_PANE_REQUIRE_FONTS=1 on a connected builder.
+const requireFonts = process.env.SWARM_PANE_REQUIRE_FONTS === "1";
 const chrome =
   process.env.CHROME_BIN ||
   [
@@ -46,6 +49,58 @@ test("single-file native shell, typography, local rendering and app contract", (
     resource,
     /app_board_post|postBoardMessage|composer-box|steer-bar|graph-export-svg|\/api\/swarm|<script[^>]* src=/,
   );
+});
+
+// FontFaceSet.check() alone can succeed for an unknown family. Require the
+// matching CSS-connected faces returned by load(), including our Latin glyphs.
+async function verifyWebFonts(fonts) {
+  const probes = [
+    ["Google Sans Flex", '400 14px "Google Sans Flex"', "Swarm Board"],
+    ["Google Sans Flex", '600 14px "Google Sans Flex"', "Overview"],
+    ["Google Sans Code", '400 12px "Google Sans Code"', "#123 10:30 AM"],
+  ];
+  const results = await Promise.all(
+    probes.map(async ([family, spec, sample]) => {
+      try {
+        const faces = await fonts.load(spec, sample);
+        return (
+          faces.length > 0 &&
+          faces.every((face) => face.status === "loaded" && face.family.replace(/["']/g, "") === family) &&
+          fonts.check(spec, sample)
+        );
+      } catch {
+        return false;
+      }
+    }),
+  );
+  return probes.filter((_, i) => !results[i]).map(([, spec]) => spec);
+}
+
+test("font verification distinguishes downloaded faces from browser fallback", async () => {
+  const sans = { family: '"Google Sans Flex"', status: "loaded" };
+  const code = { family: "Google Sans Code", status: "loaded" };
+  const load = async (spec) => [spec.includes("Code") ? code : sans];
+  assert.deepEqual(await verifyWebFonts({ load, check: () => true }), []);
+  assert.equal((await verifyWebFonts({ load: async () => [], check: () => true })).length, 3);
+  assert.equal((await verifyWebFonts({ load: async () => [sans], check: () => true })).length, 1);
+  assert.equal(
+    (
+      await verifyWebFonts({
+        load: async () => {
+          throw Error("offline");
+        },
+        check: () => true,
+      })
+    ).length,
+    3,
+  );
+});
+
+test("worker controls leave native member input padding and width alone", () => {
+  const css = readFileSync(new URL("../../ui/src/external.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /\.o2-msin\b/);
+  assert.match(css, /#manage-workers\s*\{\s*position:\s*absolute/);
+  assert.match(resource, /\.o2-msin\s*\{\s*all:\s*unset/);
 });
 
 function fixture(models) {
@@ -243,7 +298,7 @@ async function host(models) {
     }
   });
   const source = document.querySelector("textarea").value;
-  frame.srcdoc = source.replace(/<link[^>]*>/g, "").replace(
+  frame.srcdoc = source.replace(
     "<head>",
     `<head><script>
     window.onerror=(m,f,l,c)=>parent.report([m,l,c]);
@@ -267,6 +322,21 @@ async function host(models) {
     check(frame.contentWindow.matchMedia("(prefers-reduced-motion: reduce)").matches, "reduced motion");
     check(style("body").fontSize === "14px" && style("body").fontFamily.includes("Google Sans Flex"), "font");
     check(style("body").fontVariationSettings.includes('"wdth" 92'), "body axes");
+    const stylesheet = get('link[rel="stylesheet"][href^="https://fonts.googleapis.com/"]');
+    check(!!stylesheet && !!get('link[rel="preconnect"][href="https://fonts.gstatic.com"]'), "font links");
+    // The native print stylesheet changes to all on load. Wait for the link
+    // before asking the frame's own FontFaceSet about the requested weights.
+    const missingFonts = await Promise.race([
+      (async () => {
+        while (stylesheet.media !== "all" && doc().readyState !== "complete") await wait(25);
+        if (stylesheet.media !== "all" || !stylesheet.sheet) return ["Google Fonts stylesheet"];
+        const missing = await verifyWebFonts(doc().fonts);
+        await doc().fonts.ready;
+        return missing;
+      })(),
+      wait(8000).then(() => ["Google Fonts timeout"]),
+    ]);
+    await until(() => visible(".o2-rstage"), "layout after font resolution");
     check(get("#ov-plain").innerText.includes("Ship"), "goal");
     check(box(".o2-lead .o2-tile").width === 72 && box(".o2-crew .o2-tile").width === 44, "team");
     await until(() => get(".o2-rimg").naturalWidth > 0, "registered media");
@@ -336,6 +406,23 @@ async function host(models) {
     check(!get(".composer-box,.steer-bar,[data-wake]"), "read-only");
     click("#tabbtn-members");
     check(visible(".o2-msin") && !get("#worker-drawer").open, "native resting state");
+    const search = box(".o2-msearch");
+    const field = box(".o2-msin");
+    check(frame.contentWindow.innerWidth === 380 && search.height === 32, "narrow member search");
+    // Native search has a 1px border and 10px padding on each side, an 8px gap and the shared icon width.
+    check(
+      style(".o2-msin").paddingRight === "0px" &&
+        field.width === search.width - 30 - box(".o2-msearch svg").width,
+      "full input width",
+    );
+    input(".o2-msin", "a long search query ".repeat(8));
+    const filled = box(".o2-msin");
+    check(
+      filled.width === field.width && filled.x === field.x && style(".o2-msin").paddingRight === "0px",
+      "typing preserves the native input geometry",
+    );
+    check(box("#manage-workers").right <= filled.left, "worker action clear of query text");
+    input(".o2-msin", "");
     check(box(".o2-mav.bee").width === 50 && box(".o2-mav.bee").height === 44, "member tile");
     check(all(".o2-mav.bee .beewrap canvas").length >= 2, "dual canvas");
     check(style(".o2-mav.bee canvas:nth-child(2)").animationName === "none", "reduced flap");
@@ -480,7 +567,8 @@ async function host(models) {
     );
     check(!visible("#empty") && !visible("#board"), "disconnected state");
 
-    document.body.textContent = "PANE_PASS";
+    document.body.textContent =
+      "PANE_PASS " + (missingFonts.length ? "fallback " + missingFonts.join(", ") : "fonts loaded");
   } catch (e) {
     document.body.textContent =
       "PANE_FAIL " +
@@ -496,15 +584,16 @@ async function host(models) {
 
 test(
   "MCP host and native interactions in headless Chromium",
-  { skip: !chrome && "Set CHROME_BIN to run" },
+  { skip: !chrome && !requireFonts && "Set CHROME_BIN to run" },
   (t) => {
+    assert.ok(chrome, "Set CHROME_BIN to verify Google Fonts");
     const dir = mkdtempSync(join(fileURLToPath(new URL("../../ui/node_modules/", import.meta.url)), "pane-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const page = join(dir, "host.html");
     writeFileSync(
       page,
       `<!doctype html><body><textarea hidden>${resource.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</textarea>
-  <script>${fixture}\n(${host})(${JSON.stringify(models)})</script></body>`,
+  <script>${fixture}\n${verifyWebFonts}\n(${host})(${JSON.stringify(models)})</script></body>`,
     );
     const chromium = (url, profile) =>
       execFileSync(
@@ -534,7 +623,7 @@ test(
       );
     // A desktop installation is sometimes visible inside a build sandbox that cannot start it.
     // Explicit CHROME_BIN and all fixture failures are strict.
-    if (!process.env.CHROME_BIN) {
+    if (!process.env.CHROME_BIN && !requireFonts) {
       try {
         chromium("about:blank", "preflight");
       } catch (e) {
@@ -547,7 +636,10 @@ test(
       }
     }
     const output = chromium(pathToFileURL(page).href, "profile");
-    assert.ok(output.includes("<body>PANE_PASS</body>"), output.slice(-1400));
+    const result = output.match(/<body>PANE_PASS ([^<]+)<\/body>/);
+    assert.ok(result, output.slice(-1400));
+    t.diagnostic("FontFaceSet result: " + result[1]);
+    if (requireFonts) assert.equal(result[1], "fonts loaded", "Google Sans webfonts must load");
   },
 );
 // Exercise the renderer even on builders that do not provide a browser.
@@ -786,6 +878,61 @@ test("width thresholds, flat-top radii, graph wrapping and even/real replay", ()
   api.el("replay-timing").value = "real";
   assert.equal(api.replayDelay(timed, 1), 500);
   assert.equal(api.createReplay().idx, null);
+});
+
+test("legacy active runs retain transcript and readiness while blocking all worker edits", async () => {
+  const { el, WorkerPanel, projectSnapshot } = renderModules();
+  const { snapshot } = fixture(models);
+  const legacy = { ...snapshot, read_only: true };
+  const calls = [];
+  const panel = new WorkerPanel(
+    async (args) => {
+      calls.push(args);
+      return {
+        ok: true,
+        engine_version: "fixture",
+        checks: [{ id: "OAuth", ok: true, detail: "available" }],
+      };
+    },
+    async (args) => ({
+      ok: true,
+      member: args.member,
+      total: 1,
+      offset: 0,
+      events: [{ kind: "text", ts: new Date().toISOString(), text: "legacy transcript" }],
+    }),
+  );
+  panel.update(snapshot);
+  panel.open("dev");
+  assert.equal(el("worker-stop").hidden, false);
+  el("worker-kill").onclick();
+  assert.equal(el("kill-confirm").hidden, false);
+  panel.update(projectSnapshot(legacy).dto);
+  await new Promise((resolve) => setImmediate(resolve));
+  for (const key of ["worker-stop", "worker-fork", "worker-add", "worker-change", "kill-confirm"])
+    assert.equal(el(key).hidden, true, key);
+  assert.equal(el("worker-log").children.length, 1);
+  assert.equal(el("worker-filter").hidden, false);
+  el("worker-form").onsubmit({ preventDefault() {} });
+  el("worker-switch").onclick();
+  el("worker-fork").onclick();
+  el("worker-kill").onclick();
+  el("kill-yes").onclick();
+  assert.equal(calls.length, 0);
+  panel.open();
+  assert.equal(el("worker-add").hidden, true);
+  assert.equal(el("worker-add").open, false);
+  el("worker-doctor").onclick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, "doctor");
+  assert.equal(calls[0].probe, false);
+  panel.update(snapshot);
+  assert.equal(el("worker-add").hidden, false);
+  await panel.tick(projectSnapshot({ ...legacy, not_modified: true }).meta);
+  assert.equal(el("worker-add").hidden, true);
+  await panel.tick({ ...snapshot, swarm_id: "other", read_only: false });
+  assert.equal(el("worker-add").hidden, true);
 });
 
 test("external workers preserve transcript nodes, roll model changes back, and gate doctor and kill", async () => {

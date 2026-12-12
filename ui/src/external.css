@@ -19,15 +19,20 @@
 .empty-card {
   position: relative;
 }
-.pane .o2-msin {
-  padding-right: 26px;
-}
 #manage-workers {
   position: absolute;
   inset: 2px 3px auto auto;
   width: 28px;
   height: 28px;
   color: var(--sw-fg-muted);
+}
+/* When there is text, use the existing leading icon slot. Keep the
+   magnifier's footprint and the entire native input and clear button. */
+#members .o2-msearch:has(input:not(:placeholder-shown)) > svg {
+  visibility: hidden;
+}
+#members .o2-msearch:has(input:not(:placeholder-shown)) + #manage-workers {
+  inset: 2px auto auto 4px;
 }
 #empty-doctor {
   position: absolute;

@@ -1,4 +1,12 @@
-import type { PaneTools, SwarmPollSnapshot, MemberInfo, ManageRequest, Effort, WorkspaceMode } from "./types";
+import type {
+  PaneTools,
+  SwarmPollMeta,
+  SwarmPollSnapshot,
+  MemberInfo,
+  ManageRequest,
+  Effort,
+  WorkspaceMode,
+} from "./types";
 import { esc } from "./utils";
 
 type Call<K extends keyof PaneTools> = (args: PaneTools[K][0]) => Promise<PaneTools[K][1]>;
@@ -77,6 +85,7 @@ export class WorkerPanel {
       });
     };
     $("worker-kill").onclick = () => {
+      if (!this.writable) return;
       $("worker-kill").hidden = true;
       $("kill-confirm").hidden = false;
       $("kill-cancel").focus();
@@ -87,6 +96,7 @@ export class WorkerPanel {
         void this.action({ action: "kill", name: this.selected });
     };
     $("worker-fork").onclick = () => {
+      if (!this.writable) return;
       $<HTMLDetailsElement>("worker-add").open = true;
       $<HTMLSelectElement>("add-fork").value = this.selected;
       const alias = this.current()?.model_alias;
@@ -98,6 +108,7 @@ export class WorkerPanel {
     };
     $<HTMLFormElement>("worker-form").onsubmit = (e) => {
       e.preventDefault();
+      if (!this.writable) return;
       const tasks = value("add-tasks")
         .split("\n")
         .map((s) => s.trim())
@@ -173,10 +184,14 @@ export class WorkerPanel {
     this.invalidate();
     this.selected = name;
     this.render();
-    $<HTMLDetailsElement>("worker-add").open = !name;
+    $<HTMLDetailsElement>("worker-add").open = this.writable && !name;
     if (!this.dialog.open) this.dialog.showModal();
     $("manage-workers")?.setAttribute("aria-expanded", "true");
     this.tick();
+  }
+
+  private get writable() {
+    return this.snapshot?.status === "active" && !this.snapshot.read_only;
   }
 
   private render() {
@@ -184,7 +199,7 @@ export class WorkerPanel {
     const models = this.snapshot?.configured_models || [];
     const names = this.list().map((m) => m.name);
     const signature = JSON.stringify([
-      this.snapshot?.status,
+      this.writable,
       names,
       models,
       m?.name,
@@ -198,8 +213,9 @@ export class WorkerPanel {
     this.disarm();
     $("worker-run").hidden = !this.snapshot;
     $("worker-detail").hidden = !m;
-    const inactive = this.snapshot?.status !== "active";
+    const inactive = !this.writable;
     $("worker-add").hidden = inactive;
+    if (inactive) $<HTMLDetailsElement>("worker-add").open = false;
     $("worker-fork").hidden = inactive;
     $("worker-title").textContent = m ? "Transcript" : "External workers";
     if (!this.snapshot) return;
@@ -235,7 +251,7 @@ export class WorkerPanel {
   }
 
   private async action(args: ManageRequest) {
-    if (this.busy || (args.action !== "doctor" && this.snapshot?.status !== "active")) return;
+    if (this.busy || (args.action !== "doctor" && !this.writable)) return;
     const version = this.version;
     this.busy = true;
     this.controls(true);
@@ -273,7 +289,16 @@ export class WorkerPanel {
     }
   }
 
-  async tick() {
+  async tick(meta?: SwarmPollMeta) {
+    // Even unchanged board responses carry the current run's access flags.
+    if (meta && this.snapshot && meta.swarm_id === this.snapshot.swarm_id) {
+      const read_only = meta.read_only ?? this.snapshot.read_only;
+      const status = meta.status ?? this.snapshot.status;
+      if (read_only !== this.snapshot.read_only || status !== this.snapshot.status) {
+        this.snapshot = { ...this.snapshot, read_only, status };
+        if (this.dialog.open) this.render();
+      }
+    }
     const dir = this.snapshot?.swarm_dir;
     if (!this.dialog.open || !dir || !this.selected || this.loading || document.hidden) return;
     const version = this.version,

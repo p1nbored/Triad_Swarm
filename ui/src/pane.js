@@ -414,7 +414,7 @@ export function createPane(bridge, workers) {
       ingest(r);
       state.etag = r.etag;
     } else {
-      workers.tick();
+      workers.tick(r.meta);
       settleParkedHistory(true);
       if (woke && state.snap && state.tab === "graph") {
         renderGraph();

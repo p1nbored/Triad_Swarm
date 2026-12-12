@@ -33,7 +33,7 @@ function member(m: MemberInfo) {
 
 export function projectSnapshot(s: SwarmPollSnapshot | SwarmUnchanged) {
   const id = s.swarm_id || s.swarm_dir;
-  if (s.not_modified) return { unchanged: true, swarm: id, member: s.member };
+  if (s.not_modified) return { unchanged: true, swarm: id, member: s.member, meta: s };
   if (!s.has_swarm) return { swarm: null, member: null };
   if (!id || !s.swarm_dir || !s.members_state || !Array.isArray(s.messages))
     throw new Error("Incomplete snapshot");

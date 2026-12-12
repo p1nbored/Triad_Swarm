@@ -117,6 +117,7 @@ export interface SwarmPollMeta {
   swarm_id: string | null;
   status: "active" | "closed" | "idle";
   daemon_alive: boolean;
+  read_only?: boolean;
   server_time: string;
   member: string | null;
   initial_tab?: TabId;
