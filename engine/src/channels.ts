@@ -44,10 +44,7 @@ export function isNamedInText(lowerText: string, lowerMemberName: string): boole
   return shard ? namedToken(lowerText, shard[1]) : false;
 }
 
-export function mentionsOfRoster(
-  text: string,
-  rosterNames: string[]
-): { mentions: string[]; all: boolean } {
+export function mentionsOfRoster(text: string, rosterNames: string[]): { mentions: string[]; all: boolean } {
   const lower = String(text || "").toLowerCase();
   return {
     mentions: rosterNames.filter((n) => isNamedInText(lower, n.toLowerCase())),
@@ -85,10 +82,10 @@ export function extractChannelMentions(text: string): string[] {
 }
 
 export function validateChannelName(name: string): string {
-  const clean = name.trim().replace(/^#/, "").toLowerCase();
+  const clean = name;
   if (!CHANNEL_NAME_RE.test(clean) || RESERVED_CHANNELS.has(clean)) {
     throw new Error(
-      `Invalid channel name "${name}": must match /^[a-z][a-z0-9-]{0,23}$/ and cannot be main, all, or here.`
+      `Invalid channel name "${name}": must match /^[a-z][a-z0-9-]{0,23}$/ and cannot be main, all, or here.`,
     );
   }
   return clean;
@@ -99,15 +96,13 @@ export function channelOfMessage(msg: Pick<BoardMessage, "channel">): string {
 }
 
 export function controlOfMessage(msg: Pick<BoardMessage, "control">): ChannelControl | null {
-  return msg.control && typeof msg.control === "object" && !Array.isArray(msg.control)
-    ? msg.control
-    : null;
+  return msg.control && typeof msg.control === "object" && !Array.isArray(msg.control) ? msg.control : null;
 }
 
 export function effectiveChannels(
   role: string | undefined,
   storedSet: string[] | null | undefined,
-  memberName: string
+  memberName: string,
 ): string[] {
   if (Array.isArray(storedSet)) return storedSet;
   if (role && ALL_CHANNELS_BY_ROLE.has(role)) return [ALL_CHANNELS];
@@ -119,16 +114,13 @@ function touchesMember(msg: BoardMessage, name: string): boolean {
   const c = controlOfMessage(msg);
   return Boolean(
     c &&
-      (c.op === "subscribe" || c.op === "unsubscribe") &&
-      Array.isArray(c.members) &&
-      c.members.includes(name)
+    (c.op === "subscribe" || c.op === "unsubscribe") &&
+    Array.isArray(c.members) &&
+    c.members.includes(name),
   );
 }
 
-function storedSetFromMap(
-  map: Record<string, string[] | null> | undefined,
-  name: string
-): string[] | null {
+function storedSetFromMap(map: Record<string, string[] | null> | undefined, name: string): string[] | null {
   if (!map || typeof map !== "object") return null;
   const val = map[name];
   return Array.isArray(val) ? val : null;
@@ -137,7 +129,7 @@ function storedSetFromMap(
 export function channelsAtEachMessage(
   memberName: string,
   currentStored: string[] | null | undefined,
-  msgs: BoardMessage[]
+  msgs: BoardMessage[],
 ): Array<string[] | null> {
   let set: string[] | null = Array.isArray(currentStored) ? currentStored : null;
   const first = msgs.find((m) => touchesMember(m, memberName));
@@ -174,23 +166,13 @@ export function buildChannelRegistry(msgs: BoardMessage[]): ChannelInfo[] {
       }
       continue;
     }
-    // Implicitly surface any non-main channel posted to directly
-    const ch = channelOfMessage(m);
-    if (ch !== MAIN_CHANNEL && !byName.has(ch)) {
-      byName.set(ch, {
-        name: ch,
-        topic: "",
-        created_by: m.agent || "system",
-        archived: false,
-      });
-    }
   }
   return Array.from(byName.values());
 }
 
 export function activeChannelsAtEachMessage(
   registry: ChannelInfo[],
-  msgs: BoardMessage[]
+  msgs: BoardMessage[],
 ): Array<((ch: string) => boolean) | null> {
   const regMap = new Map(registry.map((c) => [c.name, c]));
   if (regMap.size === 0) return msgs.map(() => null);
@@ -222,15 +204,15 @@ export function mentionsMemberInContext(
   text: string,
   memberName: string,
   effSet: string[],
-  isActiveChannel: ((ch: string) => boolean) | null
+  isActiveChannel: ((ch: string) => boolean) | null,
 ): boolean {
   if (mentionsMember(text, memberName)) return true;
   const channels = extractChannelMentions(text);
-  if (channels.includes(MAIN_CHANNEL)) return true;
+
   if (!isActiveChannel) return false;
   const seesAll = effSet.includes(ALL_CHANNELS);
   return channels.some(
-    (ch) => ch !== MAIN_CHANNEL && (seesAll || effSet.includes(ch)) && isActiveChannel(ch)
+    (ch) => ch !== MAIN_CHANNEL && (seesAll || effSet.includes(ch)) && isActiveChannel(ch),
   );
 }
 
@@ -238,7 +220,7 @@ export function memberSeesMessage(
   memberName: string,
   effSet: string[],
   msg: BoardMessage,
-  isActiveChannel: ((ch: string) => boolean) | null
+  isActiveChannel: ((ch: string) => boolean) | null,
 ): boolean {
   const ch = channelOfMessage(msg);
   if (ch === MAIN_CHANNEL || msg.agent === memberName) return true;
@@ -254,7 +236,7 @@ export function computeMemberBoardView(
   memberName: string,
   member: Pick<MemberRecord, "role" | "channels" | "last_read_seq" | "read_seqs">,
   msgs: BoardMessage[],
-  registry = buildChannelRegistry(msgs)
+  registry = buildChannelRegistry(msgs),
 ): {
   visible: BoardMessage[];
   unread: BoardMessage[];
@@ -284,14 +266,14 @@ export function computeMemberBoardView(
 
 /**
  * Determines whether a single board message should wake `memberName` out of
- * `waiting` (`board_wait`), honoring `wake_mode` ("mentions" vs "anything"),
+ * `waiting` (`swarm_wait`), honoring `wake_mode` ("mentions" vs "anything"),
  * `@name`, shard-prefix `@<prefix>`, `@all`, and `@#<channel>`.
  */
 export function messageWakesMember(
   memberName: string,
   member: Pick<MemberRecord, "role" | "status" | "wake_mode" | "channels" | "quota_paused_at">,
   msg: BoardMessage,
-  registry: ChannelInfo[]
+  registry: ChannelInfo[],
 ): boolean {
   if (member.status === "killed") return false;
   if (msg.agent === memberName) return false;
@@ -307,4 +289,44 @@ export function messageWakesMember(
     return memberSeesMessage(memberName, eff, msg, isActive);
   }
   return mentionsMemberInContext(msg.text, memberName, eff, isActive);
+}
+
+// Replay subscriptions and channel lifetimes at the message, including when offline.
+export function inbox(name: string, m: MemberRecord, all: BoardMessage[]) {
+  if (!all.length || m.last_read_seq >= all[all.length - 1].seq || m.killed)
+    return { unread: [], waking: [] };
+  const view = computeMemberBoardView(name, m, all);
+  const sets = channelsAtEachMessage(name, m.channels, all);
+  const activeAt = activeChannelsAtEachMessage(view.registry, all);
+  const indices = new Map(all.map((msg, i) => [msg.seq, i]));
+  const waking = view.unread.filter((msg) => {
+    if (msg.kind === "system") return false;
+    if (m.quota_paused_at !== undefined) return msg.seq > m.quota_paused_at;
+    if (m.wake_mode === "anything") return true;
+    const i = indices.get(msg.seq)!;
+    return mentionsMemberInContext(msg.text, name, effectiveChannels(m.role, sets[i], name), activeAt[i]);
+  });
+  return { unread: view.unread, waking };
+}
+
+export function projectMessages(members: Record<string, MemberRecord>, all: BoardMessage[]) {
+  const active = activeChannelsAtEachMessage(buildChannelRegistry(all), all);
+  const names = Object.keys(members);
+  const sets = new Map(names.map((name) => [name, channelsAtEachMessage(name, members[name].channels, all)]));
+  return all.map((msg, i) => {
+    const { mentions, all: broadcast } = mentionsOfRoster(msg.control ? "" : msg.text, names);
+    const channel_mentions = extractChannelMentions(msg.control ? "" : msg.text).filter(
+      (c) => c !== "main" && active[i]?.(c),
+    );
+    const via_channel = names.filter(
+      (n) =>
+        n !== msg.agent &&
+        !mentions.includes(n) &&
+        channel_mentions.some((c) => {
+          const cs = effectiveChannels(members[n].role, sets.get(n)![i], n);
+          return cs.includes("*") || cs.includes(c);
+        }),
+    );
+    return { ...msg, mentions, all: broadcast, channel_mentions, via_channel };
+  });
 }

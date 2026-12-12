@@ -1,3 +1,4 @@
+import { rolePrompt } from "./roles";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   query,
@@ -14,11 +15,30 @@ import type { Turn, WorkerTurn } from "./worker_proc";
 // The SDK appends extraArgs last. Keep them from replacing the transport,
 // settings, tool policy or session chosen for this turn.
 const reserved = new Set([
-  "input-format", "output-format", "print", "sdk-url", "model", "effort",
-  "permission-mode", "permission-prompts", "permission-prompt-tool",
-  "mcp-config", "setting-sources", "settings", "managed-settings",
-  "allowedTools", "allowed-tools", "disallowedTools", "disallowed-tools", "tools", "disable-slash-commands",
-  "resume", "continue", "fork-session", "session-id", "no-session-persistence",
+  "input-format",
+  "output-format",
+  "print",
+  "sdk-url",
+  "model",
+  "effort",
+  "permission-mode",
+  "permission-prompts",
+  "permission-prompt-tool",
+  "mcp-config",
+  "setting-sources",
+  "settings",
+  "managed-settings",
+  "allowedTools",
+  "allowed-tools",
+  "disallowedTools",
+  "disallowed-tools",
+  "tools",
+  "disable-slash-commands",
+  "resume",
+  "continue",
+  "fork-session",
+  "session-id",
+  "no-session-persistence",
 ]);
 
 function parseFlags(cfg: EngineConfig, args: string[]) {
@@ -76,6 +96,7 @@ export function buildClaudeSdkOptions(cfg: EngineConfig, turn: Turn, extras: Sdk
     ...options,
     ...(resume && { resume }),
     ...(turn.forkSessionId && { forkSession: true }),
+    systemPrompt: { type: "preset", preset: "claude_code", append: rolePrompt(cfg, turn) },
     skills: "all",
     mcpServersDelivery: "argv",
     mcpServers: {
@@ -89,7 +110,7 @@ export function buildClaudeSdkOptions(cfg: EngineConfig, turn: Turn, extras: Sdk
       toolName === "AskUserQuestion"
         ? {
             behavior: "deny",
-            message: "Non-interactive swarm worker: use board_post to ask @coordinator or peers instead.",
+            message: "Non-interactive swarm worker: use post_message to ask @coordinator or peers instead.",
           }
         : { behavior: "allow", updatedInput: input },
   };
@@ -124,6 +145,15 @@ export function reduceClaudeEvent(raw: unknown): Reduction {
       }
     }
     if (ev.error) out.error = [describe(ev.error), out.text].filter(Boolean).join(" ");
+  } else if (ev.type === "user" && Array.isArray(obj(ev.message).content)) {
+    for (const value of obj(ev.message).content as unknown[]) {
+      const block = obj(value);
+      if (block.type === "tool_result")
+        out.events.push({
+          ...event("tool_use", block.is_error ? "Tool failed" : "Tool completed", "Tool result"),
+          status: block.is_error ? "ERROR" : "DONE",
+        });
+    }
   } else if (ev.type === "result") {
     if (ev.is_error || ev.subtype !== "success") {
       const errors = Array.isArray(ev.errors) ? ev.errors.map(describe).join("\n") : str(ev.errors);
@@ -255,6 +285,7 @@ export async function runClaudeSdkTurn(cfg: EngineConfig, turn: WorkerTurn) {
     await closed;
   }
 
+  if (turn.isParked?.()) return { ok: true, text: "", session_id, error: undefined, timedOut: false };
   if (callbackError) throw callbackError.cause;
   if (timedOut) failure = "Worker turn timed out";
   else {

@@ -1,16 +1,18 @@
+import { writePlan, readPlan } from "../src/plan";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, lstatSync, readFileSync, statSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
 import {
-  appendTranscript,
-  readTranscript,
-  mutateMembersDoc,
-  readOverviewDoc,
-  raiseAttention,
-  BoardStore,
-} from "../src/board_store";
-import { boardRead, boardPost, boardWait, closeSwarm, initSwarm, updateOverview } from "../src/swarm_ops";
+  existsSync,
+  lstatSync,
+  readFileSync,
+  statSync,
+  mkdirSync,
+  writeFileSync,
+  realpathSync,
+} from "node:fs";
+import { join } from "node:path";
+import { appendTranscript, readTranscript, mutateMembersDoc, BoardStore } from "../src/board_store";
+import { boardRead, boardPost, boardWait, closeSwarm, initSwarm } from "../src/swarm_ops";
 import { inspectMemberWorkspace } from "../src/workspace_mgr";
 import { sandbox, git } from "./fixture";
 
@@ -18,7 +20,7 @@ test("init seeds native storage and safely refuses reused or unsafe IDs", (t) =>
   const { workspace, dir, roster, manage } = sandbox(t, true);
   assert.equal(roster().coordinator.model, "antigravity");
   assert.deepEqual(roster().coordinator.channels, ["*"]);
-  assert.equal(readOverviewDoc(dir).as_of_seq, 0);
+  assert(!existsSync(join(dir, "overview.json")));
   assert.throws(() => initSwarm({ workspace, swarmId: "test" }), /EEXIST/);
   assert.throws(() => initSwarm({ workspace, swarmId: "../escape" }));
   assert.match(readFileSync(join(workspace, ".git/info/exclude"), "utf8"), /^\/\.swarm\/$/m);
@@ -38,7 +40,7 @@ test("models return suggestions or all twelve presets; only coordinator may rena
   assert.throws(() => manage({ action: "title", caller: "alice", title: "no" }), /coordinator/);
   manage({ action: "title", title: "First goal" });
   manage({ action: "title", title: "Revised title" });
-  assert.equal(readOverviewDoc(dir).goal, "First goal");
+  assert.equal(readPlan(dir), null);
   assert.equal(manage({ action: "status" }).title, "Revised title");
 });
 test("single, copy and task assignments appear on main and invalid names cannot partly provision", (t) => {
@@ -49,7 +51,9 @@ test("single, copy and task assignments appear on main and invalid names cannot 
   assert.match(roster()["tasks-2"].brief!, /two/);
   const msgs = new BoardStore(dir).readAll();
   assert(msgs.every((m) => m.channel === "main"));
-  assert(msgs.some((m) => m.text === "@worker-2 Inspect"));
+  assert.equal(msgs.length, 2);
+  assert(msgs.every((m) => m.kind === "brief"));
+  assert.equal(roster()["worker-2"].last_read_seq, 1);
   for (const name of [
     "../bad",
     "A",
@@ -88,12 +92,15 @@ for (const mode of ["share", "branch"] as const) {
       "-qm",
       "dependency",
     );
-    manage({ action: "add", name: "isolated", workspaceMode: mode, brief: "edit" });
+    manage({ action: "add", name: "isolated", workspace: mode, brief: "edit" });
     const m = roster().isolated,
       path = m.worktree_path!;
     assert.equal(git(path, "branch", "--show-current"), "swarm/test/isolated");
     assert.equal(statSync(join(path, ".git")).isDirectory(), mode === "branch");
-    assert(lstatSync(join(path, "node_modules")).isSymbolicLink());
+    assert.equal(
+      !!lstatSync(join(path, "node_modules"), { throwIfNoEntry: false })?.isSymbolicLink(),
+      mode === "share",
+    );
     assert(!lstatSync(join(path, "venv")).isSymbolicLink());
     assert.equal(git(path, "status", "--porcelain"), "");
     writeFileSync(join(path, "tracked"), "edited");
@@ -108,7 +115,7 @@ test("non-git isolated copies exclude session files and never delete the caller 
   const { manage, workspace, roster } = sandbox(t);
   writeFileSync(join(workspace, "file"), "original");
   for (const mode of ["share", "branch", "inherit"] as const) {
-    manage({ action: "add", name: mode, workspaceMode: mode, brief: "inspect" });
+    manage({ action: "add", name: mode, workspace: mode, brief: "inspect" });
     assert.equal(roster()[mode].branch_name, null);
     const path = roster()[mode].worktree_path!;
     assert.equal(path === realpathSync(workspace), mode === "inherit");
@@ -127,13 +134,18 @@ test("fork and model changes preserve transcript, resume only on matching runtim
   const { manage, dir, roster } = sandbox(t);
   manage({ action: "add", name: "parent", model: "opus", brief: "test" });
   appendTranscript(dir, "parent", { kind: "text", text: "past answer" });
-  mutateMembersDoc(dir, (d) => Object.assign(d.members.parent, { session_id: "abc", session_runtime: "claude" }));
+  mutateMembersDoc(dir, (d) =>
+    Object.assign(d.members.parent, { session_id: "abc", session_runtime: "claude" }),
+  );
   manage({ action: "add", name: "kid", caller: "parent", fork: "parent", model: "sonnet", brief: "follow" });
   manage({ action: "add", name: "cross", fork: "parent", model: "astra", brief: "check" });
   assert.deepEqual(roster().kid.pending_fork_session, { runtime: "claude", session_id: "abc" });
   assert.equal(roster().cross.pending_fork_session, null);
   assert(readTranscript(dir, "kid").some((e) => e.text === "past answer"));
-  assert.throws(() => manage({ action: "model", caller: "kid", name: "parent", model: "astra" }), /Permission/);
+  assert.throws(
+    () => manage({ action: "model", caller: "kid", name: "parent", model: "astra" }),
+    /Permission/,
+  );
   manage({ action: "model", caller: "parent", name: "kid", model: "opus" });
   mutateMembersDoc(dir, (d) => {
     d.members.parent.status = "working";
@@ -145,7 +157,7 @@ test("fork and model changes preserve transcript, resume only on matching runtim
   assert.equal(roster().parent.session_id, null);
   assert.equal(roster().parent.provider, "codex");
   assert(readTranscript(dir, "parent").some((e) => e.text === "past answer"));
-  assert(roster().parent.last_nudged_seq! > roster().parent.last_read_seq);
+  assert.match(roster().parent.pending_run!, /switched/);
 });
 test("kill permissions, permanent names and independently owned helpers", (t) => {
   const { manage, roster } = sandbox(t);
@@ -160,12 +172,12 @@ test("kill permissions, permanent names and independently owned helpers", (t) =>
   assert.throws(() => manage({ action: "add", name: "kid", brief: "revive" }), /killed/);
   assert.throws(() => manage({ action: "add", caller: "kid", name: "new", brief: "bad" }), /killed/);
 });
-test("read pagination and board_wait parking, immediate wake, polling, timeout and close", async (t) => {
+test("read pagination and swarm_wait parking, immediate wake, polling, timeout and close", async (t) => {
   const { manage, dir, roster } = sandbox(t);
   manage({ action: "add", name: "dev", brief: "test" });
   const opts = { swarmDir: dir, agent: "dev" };
   const post = (text: string) => boardPost({ swarmDir: dir, agent: "coordinator", text });
-  assert((await boardWait({ ...opts, park: true })).woke);
+  assert((await boardWait({ ...opts, park: true })).parked);
   assert((await boardWait({ ...opts, timeoutMs: 0 })).parked);
   post("incidental");
   const timeout = await boardWait({ ...opts, timeoutMs: 5 });
@@ -173,6 +185,8 @@ test("read pagination and board_wait parking, immediate wake, polling, timeout a
   const wait = boardWait({ ...opts, timeoutMs: 1000, wakeMode: "mentions" });
   post("@dev respond");
   assert((await wait).woke);
+  assert.equal(roster().dev.last_park_blocked_seq, 3);
+  boardRead(opts);
   post("one");
   post("two");
   assert.equal(boardRead({ ...opts, unreadOnly: true, markRead: false }).messages.length, 2);
@@ -187,34 +201,33 @@ test("read pagination and board_wait parking, immediate wake, polling, timeout a
   assert("reason" in stopped && stopped.reason === "closed");
   assert.equal(roster().dev.status, "stopped");
 });
-test("overview tracks head, clears individual alerts and fits the byte cap", (t) => {
-  const { dir } = sandbox(t);
-  raiseAttention(dir, { id: "warn", kind: "info", title: "test" });
-  boardPost({ swarmDir: dir, agent: "coordinator", text: "note" });
-  const o = updateOverview({
-    swarmDir: dir,
-    goal: "goal",
-    summary: "summary",
-    groups: [{ id: "g", title: "Work", owners: ["dev"], status: "running", refs: [1] }],
-    screenshots: [{ id: "s", path: "example.png", caption: "Example" }],
-    clearAttentionId: "warn",
-  });
-  assert.equal(o.as_of_seq, 1);
-  assert.equal(o.groups[0].refs![0], 1);
-  assert.equal(o.screenshots[0].id, "s");
-  assert.deepEqual(o.attention, []);
-  updateOverview({ swarmDir: dir, summary: "字".repeat(70000) });
-  assert(statSync(join(dir, "overview.json")).size <= 65536);
+test("coordinator plan validates roster, unique coverage and UTF8 bytes without writing an overview", (t) => {
+  const { dir, manage } = sandbox(t);
+  manage({ action: "add", name: "dev", brief: "develop" });
+  const plan = {
+    goal: { title: "Build a live demo", line: "Wire tests" },
+    tasks: { dev: "API" },
+    threads: [{ id: "t-api", title: "API", goal: "Deliver API", tasks: ["dev"] }],
+  };
+  assert.throws(() => writePlan(dir, plan, "dev"));
+  writePlan(dir, plan, "coordinator");
+  assert.deepEqual(readPlan(dir), plan);
+  for (const bad of [
+    { ...plan, status: "active" },
+    { ...plan, tasks: { dev: "字".repeat(30000) } },
+    { ...plan, threads: [...plan.threads, ...plan.threads] },
+  ])
+    assert.throws(() => writePlan(dir, bad, "coordinator"));
+  assert.deepEqual(readPlan(dir), plan);
 });
-
-test("an inherited helper keeps a usable cwd after its parent worktree is removed", (t) => {
+test("an inherited helper pins the retired parent checkout until both are retired", (t) => {
   const { workspace, manage, roster } = sandbox(t, true);
   manage({
     action: "add",
     name: "owner",
     model: "opus",
     effort: "xhigh",
-    workspaceMode: "share",
+    workspace: "share",
     brief: "build",
   });
   manage({ action: "add", name: "helper", caller: "owner", brief: "review" });
@@ -226,7 +239,11 @@ test("an inherited helper keeps a usable cwd after its parent worktree is remove
   assert.equal(roster().helper.worktree_path, roster().owner.worktree_path);
   manage({ action: "kill", name: "owner" });
   assert.equal(roster().helper.status, "waiting");
-  assert.equal(roster().helper.worktree_path, realpathSync(workspace));
+  const path = roster().helper.worktree_path!;
+  assert.notEqual(path, realpathSync(workspace));
+  assert(existsSync(path));
+  manage({ action: "kill", name: "helper" });
+  assert(!existsSync(path));
 });
 test("transcript pages retain order and bound individual events; board references remain addressable by seq", (t) => {
   const { dir } = sandbox(t);
@@ -298,6 +315,7 @@ test("posting and reading a later channel do not consume earlier unread work", a
   const opts = { swarmDir: dir, agent: "coordinator" };
   boardPost({ ...opts, agent: "user", text: "@coordinator first" });
   boardPost({ ...opts, text: "outgoing" });
+  manage({ action: "channel", op: "create", channel: "ops" });
   boardPost({ ...opts, agent: "user", text: "second", channel: "ops" });
   assert.equal(boardRead({ ...opts, channel: "ops" }).last_read_seq, 0);
   assert.deepEqual(
@@ -309,9 +327,10 @@ test("posting and reading a later channel do not consume earlier unread work", a
     wait.messages.map((m) => m.seq),
     [1],
   );
-  assert.equal(boardRead({ ...opts, unreadOnly: true }).last_read_seq, 3);
+  assert.equal(boardRead({ ...opts, unreadOnly: true }).last_read_seq, 4);
   manage({ action: "add", name: "child", brief: "continue", fork: "coordinator" });
   assert.match(readTranscript(dir, "child")[0].text, /@coordinator first/);
   manage({ action: "kill", name: "child" });
-  assert.throws(() => manage({ action: "add", name: "other", brief: "continue", fork: "child" }), /killed/);
+  manage({ action: "add", name: "other", brief: "continue", fork: "child" });
+  assert.match(readTranscript(dir, "other")[0].text, /@coordinator first/);
 });

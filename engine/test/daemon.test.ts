@@ -4,15 +4,9 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
-import {
-  BoardStore,
-  mutateMembersDoc,
-  readMembersDoc,
-  readOverviewDoc,
-  readTranscript,
-} from "../src/board_store";
+import { BoardStore, mutateMembersDoc, readMembersDoc, readTranscript } from "../src/board_store";
 import { atomicWriteJson, isPidAlive, sleep } from "../src/fsx";
-import { closeSwarm, boardPost } from "../src/swarm_ops";
+import { closeSwarm } from "../src/swarm_ops";
 import { bin, sandbox } from "./fixture";
 
 async function until<T>(label: string, read: () => T): Promise<NonNullable<T>> {
@@ -120,14 +114,26 @@ async function rig(
   const waiting = (name: string, turn = 1) =>
     until(name + " waiting after turn " + turn, () => {
       const m = roster()[name];
-      return m?.status === "waiting" && m.steps >= turn ? m : null;
+      return m?.status === "waiting" && (m.turns ?? 0) >= turn && m.claimed_seq === undefined ? m : null;
     });
   const manageCli = (payload: object) => {
     const file = join(control, "manage.json");
     atomicWriteJson(file, payload);
     return cli("manage", "--agent", "coordinator", "--payload-file", file);
   };
-  return { ...s, env, cli, calls, rpc, plan, release, waiting, manageCli, control, board: new BoardStore(dir) };
+  return {
+    ...s,
+    env,
+    cli,
+    calls,
+    rpc,
+    plan,
+    release,
+    waiting,
+    manageCli,
+    control,
+    board: new BoardStore(dir),
+  };
 }
 
 test("CLI starts one daemon, workers run concurrently, P2P MCP wakes persisted sessions and model changes resume", async (t) => {
@@ -153,13 +159,23 @@ test("CLI starts one daemon, workers run concurrently, P2P MCP wakes persisted s
     assert.equal(r.calls(name)[0].cwd, m.worktree_path);
     assert.deepEqual(
       readTranscript(r.dir, name).map((e) => e.kind),
-      ["system", "prompt", "thinking", "text"],
+      ["system", "prompt", "thinking", "text", "system"],
     );
-    assert(r.board.readAll().some((msg) => msg.agent === name && msg.text === name + " completed the request"));
+    assert(!r.board.readAll().some((msg) => msg.agent === name));
   }
   assert(!r.roster().monitor);
+  r.manageCli({ action: "channel", op: "create", channel: "team" });
   r.plan("alice", { post: "@bob check the peer request" });
-  r.cli("post", "--agent", "coordinator", "--text", "@alice contact your peer", "--wake", "--channel", "team");
+  r.cli(
+    "post",
+    "--agent",
+    "coordinator",
+    "--text",
+    "@alice contact your peer",
+    "--wake",
+    "--channel",
+    "team",
+  );
   await r.waiting("alice", 2);
   await r.waiting("bob", 2);
   const alice = r.calls("alice"),
@@ -184,7 +200,7 @@ test("CLI starts one daemon, workers run concurrently, P2P MCP wakes persisted s
   assert.equal(bob[1].serverPid, bob[0].serverPid);
   assert.match(bob[1].prompt, /check the peer request/);
   assert(!bob[1].prompt.includes("Assignment:"));
-  assert.equal(r.board.readAll().filter((m) => m.agent === "alice").length, 2);
+  assert.equal(r.board.readAll().filter((m) => m.agent === "alice").length, 1);
   r.manageCli({ action: "model", name: "bob", model: "astra-xhigh" });
   await r.waiting("bob", 3);
   assert.equal(r.calls("bob")[2].effort, "xhigh");
@@ -213,13 +229,13 @@ test("Claude SDK approves user plugin tools and redirects questions on a fork", 
   assert.equal(copy.error, null);
   const fork = r.calls("copy")[0];
   assert.equal(fork.permissionApproved, false);
-  assert.match(fork.permissionMessage!, /board_post.*@coordinator/);
+  assert.match(fork.permissionMessage!, /post_message.*@coordinator/);
   assert.equal(fork.resumed, source.session_id);
   assert(fork.forked && fork.args.includes("--fork-session"));
   assert.notEqual(copy.session_id, source.session_id);
 });
 
-test("monitor silently observes progress, posts one nudge per stalled head, kill removes group and worktree", async (t) => {
+test("quiet working task cannot emit synthetic stalls and kill cleans up after termination", async (t) => {
   const r = await rig(t, { stall: 180 });
   r.plan("slow", { gate: "never", child: true });
   r.manageCli({ action: "add", name: "slow", model: "opus", workspace: "share", brief: "Long running" });
@@ -227,15 +243,12 @@ test("monitor silently observes progress, posts one nudge per stalled head, kill
     existsSync(join(r.control, "slow.child")) ? +readFileSync(join(r.control, "slow.child"), "utf8") : null,
   );
   const worker = r.roster().slow;
-  await until("stuck attention", () => readOverviewDoc(r.dir).attention.some((a) => a.kind === "stuck"));
-  assert.equal(r.roster().monitor.provider, "system");
   await sleep(320);
-  const stalls = r.board.readAll().filter((m) => m.text.startsWith("[stall]"));
-  assert.equal(stalls.length, 1);
-  assert.match(stalls[0].text, /@coordinator/);
+  assert(!r.roster().monitor);
+  assert(!r.board.readAll().some((m) => m.text.includes("[stall]")));
   r.manageCli({ action: "kill", name: "slow" });
   await until("whole process group terminated", () => !isPidAlive(child) && !isPidAlive(worker.active_pid));
-  assert(!existsSync(worker.worktree_path!));
+  await until("cleanup", () => !existsSync(worker.worktree_path!));
   assert.equal(r.roster().slow.status, "killed");
 });
 
@@ -246,7 +259,8 @@ for (const model of ["astra", "opus"]) {
     r.manageCli({ action: "add", name: "dev", model, brief: "Resolve quota" });
     const paused = await r.waiting("dev");
     assert(paused.quota_paused_at);
-    assert(readOverviewDoc(r.dir).attention.some((a) => a.kind === "429"));
+    assert(paused.error);
+    for (const channel of ["hidden", "review"]) r.manageCli({ action: "channel", op: "create", channel });
     r.cli("post", "--agent", "coordinator", "--channel", "hidden", "--text", "invisible");
     await sleep(500);
     assert.equal(r.calls("dev").length, 1);
@@ -254,7 +268,7 @@ for (const model of ["astra", "opus"]) {
     const src = await r.waiting("dev", 2);
     assert.match(r.calls("dev")[1].prompt, /Resolve quota/);
     assert.equal(r.calls("dev").length, 2);
-    assert(!readOverviewDoc(r.dir).attention.some((a) => a.kind === "429"));
+    assert.equal(src.quota_paused_at, undefined);
     r.plan("copy", { rejectSession: true });
     r.manageCli({ action: "add", name: "copy", model, brief: "Continue", fork: "dev" });
     await r.waiting("copy");
@@ -281,10 +295,7 @@ for (const model of ["astra", "opus"]) {
     );
     assert.equal(r.calls("copy").length, 3);
     assert.equal(failed.session_id, calls[1].id);
-    assert(readOverviewDoc(r.dir).attention.some((a) => a.kind === "error" && a.agent === "copy"));
-    assert(
-      r.board.readAll().some((m) => m.channel === "main" && m.text.includes("@coordinator Worker copy failed")),
-    );
+    assert(!r.board.readAll().some((m) => m.text.includes("fixture failure")));
     r.plan("copy", {});
     r.cli("post", "--agent", "coordinator", "--text", "@copy recover", "--channel", "review");
     await r.waiting("copy", 3);
@@ -324,7 +335,7 @@ test("MCP supports framed UTF-8 and newline JSON-RPC and publishes exactly four 
         jsonrpc: "2.0",
         id: 3,
         method: "tools/call",
-        params: { name: "board_post", arguments: { text: "您好 🐝" } },
+        params: { name: "post_message", arguments: { text: "您好 🐝" } },
       },
     ]
       .map((m) => JSON.stringify(m))
@@ -340,16 +351,17 @@ test("MCP supports framed UTF-8 and newline JSON-RPC and publishes exactly four 
     );
     assert.deepEqual(
       replies[1].result.tools.map((s: { name: string }) => s.name),
-      ["board_post", "board_read", "board_wait", "swarm"],
+      ["post_message", "read_board", "swarm_wait", "swarm"],
     );
     for (const tool of replies[1].result.tools) {
       assert.deepEqual(tool.annotations, {
-        readOnlyHint: ["board_read", "board_wait"].includes(tool.name),
-        destructiveHint: false,
+        readOnlyHint: ["read_board", "swarm_wait"].includes(tool.name),
+        destructiveHint: tool.name === "swarm",
         openWorldHint: false,
       });
     }
-    assert.equal(replies[2].result.structuredContent.message.text, "您好 🐝");
+    assert.equal(replies[2].result.structuredContent.status, "posted");
+    assert.equal(r.board.readAll().at(-1)!.text, "您好 🐝");
   }
   const report = r.cli("doctor", "--no-probe", "--json");
   assert(report.ok);
@@ -381,7 +393,7 @@ test("MCP supports framed UTF-8 and newline JSON-RPC and publishes exactly four 
     assert.equal(params.ephemeral, true);
   }
 });
-test("concurrent CLI writers preserve consecutive sequences, cursors and overview head", async (t) => {
+test("concurrent CLI writers preserve consecutive sequences, cursors and board head", async (t) => {
   const r = await rig(t);
   await Promise.all(
     Array.from({ length: 12 }, (_, i) =>
@@ -399,23 +411,9 @@ test("concurrent CLI writers preserve consecutive sequences, cursors and overvie
     Array.from({ length: 12 }, (_, i) => i + 1),
   );
   assert.equal(r.roster().coordinator.last_read_seq, 12);
-  assert.equal(readOverviewDoc(r.dir).as_of_seq, 12);
+  assert.equal(r.board.headSeq(), 12);
 });
-test("idle monitor detects an outstanding nudge even when no message currently wakes its recipient", async (t) => {
-  const r = await rig(t, { stall: 150 });
-  r.manage({ action: "add", name: "idle", brief: "Initial work" });
-  const { message } = boardPost({ swarmDir: r.dir, agent: "coordinator", text: "unconsumed notification" });
-  mutateMembersDoc(r.dir, (d) =>
-    Object.assign(d.members.idle, { last_read_seq: message.seq - 1, last_nudged_seq: message.seq }),
-  );
-  r.cli("ensure-daemon");
-  await until("idle stall", () =>
-    r.board.readAll().some((m) => m.agent === "monitor" && m.text.includes("idle")),
-  );
-  assert.equal(r.calls("idle").length, 0);
-});
-
-test("messages arriving during a turn survive auto-post and appear in the next delta exactly once", async (t) => {
+test("messages arriving during a turn survive turn completion and appear in the next delta exactly once", async (t) => {
   const r = await rig(t);
   r.plan("reader", { gate: "release" });
   r.manageCli({ action: "add", name: "reader", brief: "Check inbox" });
@@ -449,7 +447,9 @@ test("SIGTERM stops an active daemon, releases its lock and leaves interrupted w
   r.plan("active", { gate: "hold", child: true });
   r.manageCli({ action: "add", name: "active", brief: "Interrupt me" });
   const child = await until("running grandchild", () =>
-    existsSync(join(r.control, "active.child")) ? Number(readFileSync(join(r.control, "active.child"), "utf8")) : null,
+    existsSync(join(r.control, "active.child"))
+      ? Number(readFileSync(join(r.control, "active.child"), "utf8"))
+      : null,
   );
   assert(isPidAlive(child));
   process.kill(readMembersDoc(r.dir).daemon_pid!, "SIGTERM");
@@ -475,7 +475,8 @@ test("a failed worker waiting on anything cannot wake itself with its own error 
   await sleep(300);
   assert.equal(r.calls("listener").length, 1);
   assert.equal(r.roster().listener.status, "waiting");
-  assert.match(r.board.readAll().at(-1)!.text, /@coordinator Worker listener failed/);
+  assert.match(r.roster().listener.error!, /failure/);
+  assert.equal(r.board.readAll().length, 1);
 });
 
 test("workers refuse stored API-key logins before inference", async (t) => {
@@ -504,8 +505,8 @@ test("worker MCP passes effort aliases to helpers, guards active workers and pre
   }
   for (const invalid of [{ tasks: [null] }, { n: "2" }, { effort: 1 }])
     assert(call("swarm", { action: "add", name: "bad", brief: "bad", ...invalid }).isError);
-  assert(call("board_wait", { wake_mode: "bad", park: true }).isError);
-  assert(call("board_read", { limit: -1 }).isError);
+  assert(call("swarm_wait", { wake_mode: "bad", park: true }).isError);
+  assert(call("read_board", { limit: -1 }).isError);
   r.plan("kid", { gate: "go" });
   const add = call("swarm", {
     action: "add",
@@ -514,7 +515,8 @@ test("worker MCP passes effort aliases to helpers, guards active workers and pre
     model: "astra",
     reasoning_effort: "low",
   });
-  assert.equal(add.structuredContent.reasoning_effort, "low");
+  assert.equal(add.structuredContent.status, "added");
+  assert.equal(r.roster().kid.reasoning_effort, "low");
   await until("kid running", () => r.calls("kid").length);
   assert.equal(r.calls("kid")[0].effort, "low");
   assert(call("swarm", { action: "model", name: "kid", effort: "max" }).isError);
@@ -523,32 +525,15 @@ test("worker MCP passes effort aliases to helpers, guards active workers and pre
   assert(!call("swarm", { action: "model", name: "kid", effort: "max" }).isError);
   await r.waiting("kid", 2);
   assert.equal(r.calls("kid")[1].effort, "max");
-  call("board_read", { unread_only: true });
-  assert(call("board_wait", { wake_mode: "anything", park: true }).structuredContent.parked);
-  assert.equal(call("board_wait", { park: true }).structuredContent.wake_mode, "anything");
+  const read = call("read_board", { since: 0 });
+  assert.match(
+    call("swarm_wait", { since: read.structuredContent.head, mentions_only: false }).content[0].text,
+    /Waiting for any post/,
+  );
+  assert.equal(r.roster().parent.wake_mode, "anything");
   r.cli("post", "--agent", "user", "--text", "no mention", "--wake");
   await r.waiting("parent", 2);
   assert.match(r.calls("parent")[1].prompt, /no mention/);
-});
-
-test("monitor waits for team-wide silence and flags settled workers with unfinished groups", async (t) => {
-  const r = await rig(t, { stall: 450 });
-  r.plan("slow", { gate: "begin" });
-  r.manageCli({ action: "add", name: "slow", brief: "Inspect" });
-  await until("live worker", () => r.calls("slow").length);
-  for (let i = 0; i < 4; i++) {
-    await sleep(180);
-    boardPost({ swarmDir: r.dir, agent: "coordinator", text: "progress" });
-  }
-  assert(!r.board.readAll().some((m) => m.agent === "monitor"));
-  r.release("begin");
-  await r.waiting("slow");
-  const file = join(r.control, "overview.json");
-  atomicWriteJson(file, { groups: [{ id: "work", status: "blocked", title: "Work", owners: ["slow"] }] });
-  r.cli("overview", "--payload-file", file);
-  await until("stalled group", () => r.board.readAll().some((m) => m.agent === "monitor"));
-  r.manageCli({ action: "kill", name: "slow" });
-  assert(!readOverviewDoc(r.dir).attention.some((a) => a.kind === "stuck"));
 });
 
 test("concurrent Codex workers share one server, isolate worktrees and MCP posts, resume and fork", async (t) => {
@@ -594,7 +579,7 @@ test("concurrent Codex workers share one server, isolate worktrees and MCP posts
     assert(r.board.readAll().some((m) => m.agent === name && m.text === "MCP from " + name));
     assert.deepEqual(
       readTranscript(r.dir, name).map((e) => e.kind),
-      ["system", "prompt", "thinking", "text"],
+      ["system", "prompt", "thinking", "text", "system"],
     );
     r.plan(name, {});
   }
@@ -665,7 +650,7 @@ for (const ignoreInterrupt of [false, true]) {
     assert(isPidAlive(sibling.serverPid));
     r.release("hold");
     assert.equal((await r.waiting("sibling")).session_id, sibling.threadId);
-    assert(r.board.readAll().some((m) => m.agent === "sibling" && m.text.includes("completed")));
+    assert(readTranscript(r.dir, "sibling").some((e) => e.text.includes("completed")));
     assert(!r.board.readAll().some((m) => m.agent === "target"));
     assert.equal(readMembersDoc(r.dir).codex_server_pid, sibling.serverPid);
   });
@@ -818,4 +803,39 @@ test("startup recovery and close without a daemon reap an orphaned Codex process
       child.stdin.end();
     }
   }
+});
+
+for (const model of ["opus", "astra"]) {
+  test(model + " successful park is terminal even if the provider tries to continue", async (t) => {
+    const r = await rig(t);
+    r.plan("sleeper", { park: 1 });
+    r.manageCli({ action: "add", model, name: "sleeper", brief: "park" });
+    const m = await r.waiting("sleeper");
+    assert.equal(m.error, null);
+    assert.equal(m.delivered_seq, 1);
+    assert.equal(m.session_id, r.calls("sleeper")[0].id);
+    assert.equal(r.board.headSeq(), 1);
+    assert(readTranscript(r.dir, "sleeper").some((e) => e.text.includes("Parked by swarm_wait")));
+    r.plan("sleeper", {});
+    r.cli("post", "--agent", "coordinator", "--text", "@sleeper resume");
+    await r.waiting("sleeper", 2);
+    assert.equal(r.calls("sleeper").length, 2);
+    assert.equal(r.board.headSeq(), 2);
+  });
+}
+test("uncommitted claim recovers at restart and delivers once", async (t) => {
+  const r = await rig(t);
+  r.manage({ action: "add", name: "resume", brief: "recover" });
+  mutateMembersDoc(r.dir, (d) => {
+    const m = d.members.resume;
+    m.claimed_seq = 1;
+    m.status = "working";
+    delete m.pending_run;
+  });
+  r.cli("ensure-daemon");
+  const m = await r.waiting("resume");
+  assert.equal(m.delivered_seq, 1);
+  assert.equal(m.claimed_seq, undefined);
+  assert.equal(r.calls("resume").length, 1);
+  assert.match(r.calls("resume")[0].prompt, /interrupted/);
 });

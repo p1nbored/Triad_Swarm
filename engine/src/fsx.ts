@@ -24,7 +24,7 @@ export function atomicWriteFile(target: string, data: string): void {
   tmpCounter += 1;
   const tmp = join(dirname(target), `${basename(target)}.tmp.${process.pid}.${tmpCounter}`);
   try {
-    writeFileSync(tmp, data, "utf8");
+    writeFileSync(tmp, data, { encoding: "utf8", mode: 0o600, flag: "wx" });
     renameSync(tmp, target);
   } catch (err) {
     rmSync(tmp, { force: true });

@@ -86,7 +86,7 @@ export function loadConfig(
     "auth_isolation.strip_env",
   );
   check(positive(cfg.concurrency.max_total), "concurrency.max_total");
-  for (const key of ["doctor_probe_ms", "worker_turn_ms", "idle_stall_ms", "daemon_idle_exit_ms"] as const)
+  for (const key of ["doctor_probe_ms", "worker_turn_ms", "daemon_idle_exit_ms"] as const)
     check(positive(cfg.timeouts?.[key]), `timeouts.${key}`);
   check(string(cfg.quota?.pattern), "quota.pattern");
   new RegExp(cfg.quota.pattern, "i");
@@ -177,7 +177,12 @@ export function assertAllowedArgs(cfg: EngineConfig, runtime: Runtime, args: str
   const forbidden = new Set([
     ...cfg.runtimes[runtime].forbidden_args,
     ...(runtime === "claude"
-      ? ["--bare", "--strict-mcp-config", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"]
+      ? [
+          "--bare",
+          "--strict-mcp-config",
+          "--dangerously-skip-permissions",
+          "--allow-dangerously-skip-permissions",
+        ]
       : ["--dangerously-bypass-approvals-and-sandbox", "--yolo"]),
   ]);
   for (const [i, arg] of args.entries())

@@ -1,1 +1,1 @@
-export type { SwarmSummaryEntry, SwarmPollSnapshot } from "../../ui/src/types";
+export type * from "../../ui/src/types";

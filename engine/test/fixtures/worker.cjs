@@ -39,14 +39,35 @@ async function work(job) {
     fs.writeSync(2, "fixture crashed mid-turn\n");
     process.exit(17);
   }
+  if (plan.park) {
+    const req = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "swarm_wait", arguments: { since: plan.park } },
+    };
+    const result = spawnSync(mcp.command, mcp.args, {
+      cwd,
+      input: JSON.stringify(req) + "\n",
+      encoding: "utf8",
+    });
+    if (result.status !== 0 || !JSON.parse(result.stdout).result.content[0].text.includes("Waiting for"))
+      throw Error("Park failed");
+    while (!job.stopped) await delay(20);
+    return;
+  }
   if (plan.post) {
     const req = {
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: "board_post", arguments: { text: plan.post } },
+      params: { name: "post_message", arguments: { text: plan.post } },
     };
-    const res = spawnSync(mcp.command, mcp.args, { cwd, input: JSON.stringify(req) + "\n", encoding: "utf8" });
+    const res = spawnSync(mcp.command, mcp.args, {
+      cwd,
+      input: JSON.stringify(req) + "\n",
+      encoding: "utf8",
+    });
     if (res.status !== 0 || JSON.parse(res.stdout).result.isError)
       throw Error("MCP post failed " + res.stdout + res.stderr);
   }
@@ -214,7 +235,13 @@ async function claudeSdk() {
   const id = resumed && !forked ? resumed : randomUUID();
   const cwd = process.cwd();
   const call = {
-    args, cwd, id, pid: process.pid, leaked, resumed, forked,
+    args,
+    cwd,
+    id,
+    pid: process.pid,
+    leaked,
+    resumed,
+    forked,
     model: flagValue("--model"),
     effort: flagValue("--effort"),
     strictMcp: args.includes("--strict-mcp-config"),
@@ -245,8 +272,13 @@ async function claudeSdk() {
     }
     if (msg.type === "user") {
       const content = msg.message.content;
-      call.prompt = typeof content === "string" ? content :
-        content.filter((b) => b.type === "text").map((b) => b.text).join("");
+      call.prompt =
+        typeof content === "string"
+          ? content
+          : content
+              .filter((b) => b.type === "text")
+              .map((b) => b.text)
+              .join("");
       if (plan.requestPermissionTool) {
         pending = randomUUID();
         emit({
@@ -270,10 +302,22 @@ async function claudeSdk() {
     } else continue;
 
     log(agent + ".calls", call);
-    const failure = plan.rejectSession && resumed ? "Session unavailable" :
-      quota(agent, plan) ? "429 rate limit" : plan.fail ? "Worker fixture failure" : null;
+    const failure =
+      plan.rejectSession && resumed
+        ? "Session unavailable"
+        : quota(agent, plan)
+          ? "429 rate limit"
+          : plan.fail
+            ? "Worker fixture failure"
+            : null;
     if (failure) {
-      emit({ type: "result", subtype: "error_during_execution", is_error: true, errors: [failure], session_id: id });
+      emit({
+        type: "result",
+        subtype: "error_during_execution",
+        is_error: true,
+        errors: [failure],
+        session_id: id,
+      });
       process.exitCode = 1;
       return;
     }

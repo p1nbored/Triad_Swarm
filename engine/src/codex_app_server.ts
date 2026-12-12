@@ -1,3 +1,4 @@
+import { rolePrompt } from "./roles";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { assertAllowedArgs, buildWorkerEnv, ENGINE_VERSION, type EngineConfig } from "./config";
@@ -91,9 +92,9 @@ export function buildCodexThreadRequest(cfg: EngineConfig, turn: Turn) {
           args: [cfg.cliBundle, "mcp-worker", "--swarm-dir", turn.swarmDir, "--agent", turn.agent],
           default_tools_approval_mode: "approve",
           tools: {
-            board_post: { approval_mode: "approve" },
-            board_read: { approval_mode: "approve" },
-            board_wait: { approval_mode: "approve" },
+            post_message: { approval_mode: "approve" },
+            read_board: { approval_mode: "approve" },
+            swarm_wait: { approval_mode: "approve" },
             swarm: { approval_mode: "approve" },
           },
         },
@@ -103,6 +104,7 @@ export function buildCodexThreadRequest(cfg: EngineConfig, turn: Turn) {
   const common = {
     model: spec.slug,
     modelProvider: "openai",
+    ...(!turn.readonly && { developerInstructions: rolePrompt(cfg, turn) }),
     cwd,
     approvalPolicy: "never",
     sandbox: turn.readonly ? "read-only" : "workspace-write",
@@ -201,6 +203,8 @@ export function reduceCodexAppServerNotification(method: string, params: unknown
           add("thinking", str(i.text), "Plan");
           break;
       }
+      if (out.events.length && (i.status === "failed" || i.error || Number(i.exitCode) > 0))
+        out.events.at(-1)!.status = "ERROR";
       break;
     case "error": {
       const detail = errorDetail(p.error) || "Codex error";
@@ -303,7 +307,9 @@ class Connection {
     this.exited = new Promise<void>((resolve) => {
       const finish = (reason: string) => {
         if (this.failure) return;
-        this.failure = new Error(["Codex app-server " + reason, this.stderr.trim()].filter(Boolean).join(": "));
+        this.failure = new Error(
+          ["Codex app-server " + reason, this.stderr.trim()].filter(Boolean).join(": "),
+        );
         for (const pending of this.pending.values()) pending.reject(this.failure);
         this.pending.clear();
         for (const sub of this.subscriptions.values()) sub.failed(this.failure);
@@ -517,7 +523,10 @@ export class CodexAppServer {
       threadId = thread.id;
       if (cancelled) return finish(cancelled);
       server.subscriptions.set(threadId, { notify, failed: (err) => finish(err.message) });
-      const result = await server.request("turn/start", buildCodexTurnStartParams(threadId, turn, turn.prompt));
+      const result = await server.request(
+        "turn/start",
+        buildCodexTurnStartParams(threadId, turn, turn.prompt),
+      );
       turnId = result.turn?.id;
       if (!turnId) throw new Error("Codex returned no turn ID");
       if (cancelled) interrupt();

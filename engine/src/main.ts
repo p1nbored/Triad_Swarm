@@ -1,10 +1,13 @@
+import { watchBoard } from "./watch";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "./config";
 import { runDaemon, ensureDaemon } from "./daemon";
 import { runDoctor } from "./doctor";
-import { initSwarm, closeSwarm, boardPost, boardRead, swarmManage, updateOverview } from "./swarm_ops";
+import { initSwarm, closeSwarm, boardPost, boardRead, swarmManage, waitForRetirement } from "./swarm_ops";
+import { nativeCall } from "./protocol";
+import { writePlan } from "./plan";
 import { runSwarmMcpStdio } from "./worker_mcp";
 
 async function main() {
@@ -19,6 +22,8 @@ async function main() {
       agent: { type: "string" },
       text: { type: "string" },
       channel: { type: "string" },
+      "wake-mode": { type: "string" },
+      "timeout-sec": { type: "string" },
       wake: { type: "boolean" },
       "since-seq": { type: "string" },
       "unread-only": { type: "boolean" },
@@ -44,7 +49,8 @@ async function main() {
     if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("Expected a JSON object");
     return p;
   }
-  const cfg = loadConfig();
+  // Keep child CLIs on the exact same release even inside an existing swarm.
+  const cfg = loadConfig(resolve(__dirname, ".."));
   if (command === "doctor") {
     const report = await runDoctor(cfg, !v["no-probe"]);
     if (!report.ok) process.exitCode = 1;
@@ -57,6 +63,13 @@ async function main() {
   const swarmDir = resolve(required("swarm-dir"));
   const ensure = () => ensureDaemon(cfg, swarmDir);
   switch (command) {
+    case "watch": {
+      const mode = v["wake-mode"] ?? "mentions",
+        seconds = Number(v["timeout-sec"] ?? 540);
+      if ((mode !== "mentions" && mode !== "anything") || !Number.isFinite(seconds) || seconds < 0)
+        throw Error("Invalid watch parameters");
+      return watchBoard(swarmDir, number("since-seq"), mode, seconds);
+    }
     case "daemon":
       return runDaemon(cfg, swarmDir);
     case "ensure-daemon":
@@ -73,7 +86,12 @@ async function main() {
     case "close":
       return closeSwarm({ swarmDir });
     case "post": {
-      const res = boardPost({ swarmDir, agent: required("agent"), text: required("text"), channel: v.channel });
+      const res = boardPost({
+        swarmDir,
+        agent: required("agent"),
+        text: required("text"),
+        channel: v.channel,
+      });
       if (v.wake && res.woke_members.length) await ensure();
       return res;
     }
@@ -90,10 +108,20 @@ async function main() {
       const p = payload();
       const result = swarmManage({ ...p, cfg, swarmDir, caller: required("agent") });
       if (p.action === "model" || p.action === "add") await ensure();
+      if (result.action === "kill") await waitForRetirement(swarmDir, result.names);
       return result;
     }
-    case "overview":
-      return updateOverview({ ...payload(), swarmDir });
+    case "plan":
+      return writePlan(swarmDir, payload(), required("agent"));
+    case "call": {
+      const { name, args } = payload();
+      const data = await nativeCall(
+        { swarmDir, cfg, agent: "coordinator", host: true, onWakeNeeded: ensure },
+        name,
+        args,
+      );
+      return { data };
+    }
     default:
       throw new Error("Unknown swarm-engine command: " + command);
   }

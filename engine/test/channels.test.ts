@@ -23,9 +23,12 @@ test("mentions match whole names and numbered shards, respecting Unicode token b
   assert(mentionsMember("@ALL", "jack"));
 });
 test("channel tokens are unique and reserved names are rejected", () => {
-  assert.deepEqual(extractChannelMentions("@#Api @#api @#main @#all x@#dev @#here @#bad_name"), ["api", "main"]);
+  assert.deepEqual(extractChannelMentions("@#Api @#api @#main @#all x@#dev @#here @#bad_name"), [
+    "api",
+    "main",
+  ]);
   for (const name of ["all", "here", "main", "a_b", "1a"]) assert.throws(() => validateChannelName(name));
-  assert.equal(validateChannelName("#API"), "api");
+  assert.throws(() => validateChannelName("#API"));
   for (const role of ["coordinator", "narrator", "monitor"])
     assert.deepEqual(effectiveChannels(role, null, "x"), ["*"]);
   assert.deepEqual(effectiveChannels("helper", null, "x"), []);
@@ -33,17 +36,19 @@ test("channel tokens are unique and reserved names are rejected", () => {
 test("control records replay historical visibility, channel addressing and both wake modes", (t) => {
   const { dir, manage, roster } = sandbox(t);
   manage({ action: "add", name: "dev", brief: "Build" });
-  const p = (text: string, channel = "main") => boardPost({ swarmDir: dir, agent: "coordinator", text, channel });
+  const p = (text: string, channel = "main") =>
+    boardPost({ swarmDir: dir, agent: "coordinator", text, channel });
+  manage({ action: "channel", op: "create", channel: "other" });
   const early = p("@#api before creation", "other").message;
-  manage({ action: "channel", channel: "api", channelOp: "create" });
+  manage({ action: "channel", channel: "api", op: "create" });
   const hidden = p("before subscription", "api").message;
-  manage({ action: "channel", channel: "api", channelOp: "subscribe", members: ["dev"] });
+  manage({ action: "channel", channel: "api", op: "subscribe", name: "dev" });
   const plain = p("visible", "api").message;
   const addressed = p("@#api during subscription", "other").message;
-  manage({ action: "channel", channel: "api", channelOp: "unsubscribe", members: ["dev"] });
+  manage({ action: "channel", channel: "api", op: "unsubscribe", name: "dev" });
   const late = p("hidden again", "api").message;
   const direct = p("@dev direct", "other").message;
-  manage({ action: "channel", channel: "api", channelOp: "archive" });
+  manage({ action: "channel", channel: "api", op: "archive" });
   const after = p("@#api after archive", "other").message;
   assert.throws(() => p("blocked", "api"), /archived/);
   const msgs = new BoardStore(dir).readAll();
@@ -64,23 +69,24 @@ test("control records replay historical visibility, channel addressing and both 
   assert(!messageWakesMember("dev", { ...member, status: "killed" }, direct, view.registry));
   assert.deepEqual(
     msgs.filter((m) => m.control).map((m) => m.control!.op),
-    ["create", "subscribe", "subscribe", "unsubscribe", "archive"],
+    ["create", "create", "subscribe", "unsubscribe", "archive"],
   );
 });
 
-test("implicit channels wake only from creation, main includes everyone and shards have no phantom recipients", (t) => {
+test("channels wake only from explicit creation, main cannot be addressed and shards have no phantom recipients", (t) => {
   const { manage, dir, roster } = sandbox(t);
   manage({ action: "add", name: "fix", n: 2, brief: "Check" });
   const post = (text: string, channel = "main") => boardPost({ swarmDir: dir, agent: "user", text, channel });
   assert.throws(() => post("invalid", "##bad"));
   post("@#implicit early");
-  post("now", "implicit");
+  assert.throws(() => post("now", "implicit"));
+  manage({ action: "channel", op: "create", channel: "implicit" });
   post("@#implicit later");
   assert.deepEqual(
     inbox("coordinator", roster().coordinator, new BoardStore(dir).readAll()).waking.map((m) => m.text),
     ["@#implicit later"],
   );
-  assert.deepEqual(post("@#main hello").woke_members, ["coordinator", "fix-1", "fix-2"]);
+  assert.throws(() => post("@#main hello"), /@#main/);
   assert.deepEqual(post("@FIX @fix-1 @fix猫 #10000000 #0").message.mentions, ["fix-1", "fix-2"]);
   assert.deepEqual(new BoardStore(dir).readAll().at(-1)?.refs, [10000000]);
 });

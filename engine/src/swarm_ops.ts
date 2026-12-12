@@ -1,19 +1,20 @@
+import { authorizeAlert, observer } from "./monitor";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   BoardStore,
-  clearAttention,
+  saveMembersDoc,
+  stageBatch,
+  extractMentions,
   appendTranscript,
   mutateMembersDoc,
-  mutateOverviewDoc,
   readMembersDoc,
   copyTranscript,
 } from "./board_store";
 import {
   buildChannelRegistry,
-  channelsAtEachMessage,
-  activeChannelsAtEachMessage,
+  inbox,
   computeMemberBoardView,
   effectiveChannels,
   messageWakesMember,
@@ -21,13 +22,12 @@ import {
   validateChannelName,
 } from "./channels";
 import { loadConfig, resolveModel, type EngineConfig } from "./config";
-import { ensureDir, atomicWriteJson, isPidAlive, killProcessTree, nowIso, sleep } from "./fsx";
+import { ensureDir, isPidAlive, killProcessTree, nowIso, sleep } from "./fsx";
 import type {
   BoardMessage,
   ChannelControl,
   MemberRecord,
   MembersDoc,
-  OverviewDoc,
   WakeMode,
   WorkspaceMode,
 } from "./types";
@@ -54,16 +54,8 @@ export function initSwarm({
     writeFileSync(join(dir, "board.jsonl"), "");
     writeFileSync(join(dir, "logs/daemon.log"), "");
     const ts = nowIso();
-    atomicWriteJson(join(dir, "overview.json"), {
-      version: 1,
-      goal: title,
-      as_of_seq: 0,
-      groups: [],
-      screenshots: [],
-      attention: [],
-      updated_at: ts,
-    } satisfies OverviewDoc);
-    atomicWriteJson(join(dir, "members.json"), {
+    saveMembersDoc(dir, {
+      format_version: 2,
       swarm_id: swarmId,
       workspace,
       title,
@@ -74,6 +66,7 @@ export function initSwarm({
       members: {
         coordinator: {
           role: "coordinator",
+          conversation_id: randomUUID(),
           model: "antigravity",
           provider: "antigravity",
           status: "working",
@@ -103,7 +96,7 @@ function active(d: MembersDoc, name: string) {
   return m;
 }
 function markWorking(m: MemberRecord) {
-  if (m.status === "waiting")
+  if (m.status === "waiting" || m.status === "stopped")
     Object.assign(m, {
       status: "working",
       wait_since: null,
@@ -124,13 +117,33 @@ function appendPost(d: MembersDoc, opts: Post, control?: ChannelControl) {
   const { swarmDir, agent } = opts;
   const text = opts.text?.trim();
   if (!text) throw new Error("Empty post");
-  const target = (opts.channel || "main").trim().toLowerCase().replace(/^#/, "");
-  const channel = target === "main" ? target : validateChannelName(target);
-  if (channel !== target) throw new Error("Invalid channel name");
   if (d.status === "closed") throw new Error("Swarm is closed");
   const sender = ["system", "user"].includes(agent) ? undefined : active(d, agent);
-  if (d.channels.some((c) => c.name === channel && c.archived)) throw new Error("Channel is archived");
   const board = new BoardStore(swarmDir);
+  const channel = opts.channel ?? home(d, sender?.channels);
+  if (channel !== "main" && !control) checkChannel(d, channel);
+  if (!control && opts.kind !== "brief" && Buffer.byteLength(opts.text) > 65536)
+    throw Error("Post exceeds 65,536 bytes");
+  const warnings: string[] = [];
+  if (!control && opts.kind !== "brief") {
+    if (sender?.role === "narrator") throw Error("Narrator cannot post");
+    if (sender?.role === "monitor") authorizeAlert(d, agent, text, board.readAll());
+    if (extractChannelMentions(text).includes("main"))
+      throw Error("@#main is not a channel mention. Address a member or use @all.");
+    const plain = text.replace(/```[\s\S]*?```|`[^`]+`|^>.*$/gm, "");
+    if (/@<[^>]+>|@\{[^}]+\}/.test(plain)) throw Error("Replace mention placeholders with member names");
+    for (const ch of extractChannelMentions(plain))
+      if (!d.channels.some((c) => c.name === ch && !c.archived))
+        warnings.push("Unknown or archived channel @#" + ch);
+    for (const n of extractMentions(plain)) {
+      if (n === "all") continue;
+      const group = groupNames(d, n);
+      if (!group.length) warnings.push("Unknown member @" + n);
+      else if (group.every((name) => d.members[name].killed)) warnings.push("Retired member @" + n);
+      else if (group.every((name) => d.members[name].quota_paused_at !== undefined))
+        warnings.push("Paused member @" + n);
+    }
+  }
   const message = board.append({
     ...opts,
     text,
@@ -155,10 +168,19 @@ function appendPost(d: MembersDoc, opts: Post, control?: ChannelControl) {
     d.members[n].last_nudged_seq = message.seq;
     if (n === "coordinator") markWorking(d.members[n]);
   }
-  mutateOverviewDoc(swarmDir, (o) => {
-    o.as_of_seq = message.seq;
-  });
-  return { ok: true, message, woke_members, channels: d.channels };
+
+  return { ok: true, message, warnings, woke_members, channels: d.channels };
+}
+function groupNames(d: MembersDoc, name: string) {
+  return Object.keys(d.members).filter((n) => n === name || n.replace(/-\d+$/, "") === name);
+}
+function checkChannel(d: MembersDoc, channel: string) {
+  validateChannelName(channel);
+  const c = d.channels.find((c) => c.name === channel);
+  if (!c || c.archived) throw Error("Unknown or archived channel #" + channel);
+}
+function home(d: MembersDoc, channels?: string[] | null) {
+  return channels?.find((ch) => d.channels.some((c) => c.name === ch && !c.archived)) ?? "main";
 }
 export function boardPost(opts: Post) {
   return mutateMembersDoc(opts.swarmDir, (d) => appendPost(d, opts));
@@ -167,6 +189,7 @@ export function boardPost(opts: Post) {
 export function boardRead(opts: {
   swarmDir: string;
   agent: string;
+  seqs?: number[];
   sinceSeq?: number;
   channel?: string;
   unreadOnly?: boolean;
@@ -175,14 +198,57 @@ export function boardRead(opts: {
 }) {
   const read = (d: MembersDoc) => {
     const m = getMember(d, opts.agent);
+    if (m.killed) throw Error("Member killed");
     for (const n of [opts.limit, opts.sinceSeq])
       if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) throw new Error("Invalid read parameter");
     const all = new BoardStore(opts.swarmDir).readAll();
     const view = computeMemberBoardView(opts.agent, m, all);
     const channel = opts.channel?.toLowerCase().replace(/^#/, "");
-    const messages = (opts.unreadOnly ? view.unread : view.visible)
-      .filter((msg) => msg.seq > (opts.sinceSeq ?? 0) && (!channel || msg.channel === channel))
-      .slice(0, Math.min(500, Math.max(0, opts.limit ?? 100)));
+    const pool = channel
+      ? all.filter((msg) => channel === "*" || msg.channel === channel)
+      : opts.unreadOnly
+        ? view.unread
+        : view.visible;
+    const selected = opts.seqs ? new Set(opts.seqs) : null;
+    const matches = selected
+      ? all.filter((m) => selected.has(m.seq))
+      : pool.filter((msg) => msg.seq > (opts.sinceSeq ?? 0));
+    const limit = opts.limit ?? 20;
+    const backwards = !selected && opts.sinceSeq === undefined && !opts.unreadOnly;
+    const page = selected
+      ? matches
+      : backwards
+        ? matches.slice(Math.max(0, matches.length - limit))
+        : matches.slice(0, limit);
+    const messages: BoardMessage[] = [];
+    let bytes = 0;
+    for (const msg of backwards ? page.reverse() : page) {
+      bytes += Buffer.byteLength(JSON.stringify(msg));
+      if (bytes > 1024 * 1024 && messages.length) break;
+      messages.push(msg);
+    }
+    if (backwards) messages.reverse();
+    const notes: string[] = [];
+    if (matches.length > messages.length)
+      notes.push(
+        "Showing " +
+          messages.length +
+          " of " +
+          matches.length +
+          " posts. Page with since set to the last seq actually read.",
+      );
+    const missed = inbox(opts.agent, { ...m, wake_mode: "mentions" }, all).waking.filter(
+      (x) => !messages.includes(x),
+    );
+    if (missed.length)
+      notes.push(
+        "Missed mentions: " +
+          missed
+            .slice(0, 10)
+            .map((x) => "#" + x.seq)
+            .join(", ") +
+          ". Read with seqs.",
+      );
     if (opts.markRead !== false) {
       if (opts.agent === "coordinator") markWorking(m);
       // Filtered reads may leave holes. Collapse the sparse acknowledgements as gaps close.
@@ -201,33 +267,17 @@ export function boardRead(opts: {
       messages,
       last_read_seq: m.last_read_seq,
       head_seq: all.at(-1)?.seq ?? 0,
+      note: notes.join(" ") || undefined,
       unread_before: view.unreadCount,
       channels: view.registry,
     };
   };
-  return opts.markRead === false ? read(readMembersDoc(opts.swarmDir)) : mutateMembersDoc(opts.swarmDir, read);
+  return opts.markRead === false || readMembersDoc(opts.swarmDir).format_version !== 2
+    ? read(readMembersDoc(opts.swarmDir))
+    : mutateMembersDoc(opts.swarmDir, read);
 }
 
-// Replay subscriptions and channel lifetimes at the message, including when the daemon was offline.
-export function inbox(name: string, m: MemberRecord, all: BoardMessage[]) {
-  if (!all.length || m.last_read_seq >= all[all.length - 1].seq || m.killed) return { unread: [], waking: [] };
-  const view = computeMemberBoardView(name, m, all);
-  const sets = channelsAtEachMessage(name, m.channels, all);
-  const activeAt = activeChannelsAtEachMessage(view.registry, all);
-  const indices = new Map(all.map((msg, i) => [msg.seq, i]));
-  const waking = view.unread.filter((msg) => {
-    if (m.quota_paused_at !== undefined) return msg.seq > m.quota_paused_at && msg.kind !== "system";
-    const i = indices.get(msg.seq)!;
-    const member = { ...m, channels: sets[i] };
-    if (!extractChannelMentions(msg.text).length) return messageWakesMember(name, member, msg, view.registry);
-    const registry = view.registry
-      .filter((ch) => activeAt[i]?.(ch.name))
-      .map((ch) => ({ ...ch, archived: false }));
-    return messageWakesMember(name, member, msg, registry);
-  });
-  return { unread: view.unread, waking };
-}
-
+export { inbox } from "./channels";
 export async function boardWait(opts: {
   swarmDir: string;
   agent: string;
@@ -260,13 +310,17 @@ export async function boardWait(opts: {
           agent,
           {
             ...rec,
-            last_read_seq: baseline,
+            last_read_seq: Math.min(baseline, Math.max(rec.last_read_seq, rec.claimed_seq ?? 0)),
             wake_mode: mode,
-            read_seqs: opts.sinceSeq === undefined ? rec.read_seqs : undefined,
+            read_seqs: rec.read_seqs,
           },
           msgs,
         );
+        if (baseline > head) throw Error("Cannot wait beyond board head");
         const woke = waking.length > 0;
+        rec.parked_turn = !woke && rec.claimed_seq !== undefined;
+        rec.wait_since_seq = baseline;
+        if (woke) rec.last_park_blocked_seq = waking[0].seq;
         Object.assign(rec, {
           status: woke ? "working" : "waiting",
           wake_mode: mode,
@@ -274,11 +328,15 @@ export async function boardWait(opts: {
           activity: woke ? "Reading board" : "Waiting on board",
           updated_at: nowIso(),
         });
-        if (woke) {
-          rec.last_read_seq = Math.max(rec.last_read_seq, head);
-          delete rec.read_seqs;
-        }
-        return { ok: true, woke, parked: !woke, head_seq: head, messages: woke ? unread : [], wake_mode: mode };
+
+        return {
+          ok: true,
+          woke,
+          parked: !woke,
+          head_seq: head,
+          messages: woke ? unread : [],
+          wake_mode: mode,
+        };
       });
       if (!result) continue;
       if (result.woke || opts.park || opts.timeoutMs === 0) return result;
@@ -289,7 +347,7 @@ export async function boardWait(opts: {
   }
 }
 export type SwarmAction = "status" | "models" | "title" | "add" | "model" | "kill" | "channel";
-interface Manage {
+export interface Manage {
   swarmDir: string;
   cfg?: EngineConfig;
   caller: string;
@@ -304,13 +362,10 @@ interface Manage {
   n?: number;
   tasks?: string[];
   fork?: string;
-  workspaceMode?: WorkspaceMode;
   workspace?: WorkspaceMode;
-  workspace_mode?: WorkspaceMode;
-  channelOp?: ChannelControl["op"];
-  channel_op?: ChannelControl["op"];
+  channels?: string[];
+  op?: ChannelControl["op"] | "list";
   channel?: string;
-  members?: string[];
   topic?: string;
 }
 function workerName(name?: string) {
@@ -326,6 +381,7 @@ export function swarmManage(input: Manage) {
   const { caller, swarmDir, action } = input;
   const cfg = input.cfg ?? loadConfig();
   const board = new BoardStore(swarmDir);
+  if (caller !== "coordinator") active(readMembersDoc(swarmDir), caller);
   if (action === "models")
     return {
       ok: true,
@@ -373,18 +429,18 @@ export function swarmManage(input: Manage) {
   }
   return mutateMembersDoc(swarmDir, (d) => {
     const parent = active(d, caller);
+    if (parent.role === "monitor" || parent.role === "narrator")
+      throw Error("Observer cannot manage the roster");
+    if (caller === "coordinator") markWorking(parent);
     if (action === "title") {
       if (caller !== "coordinator" || !input.title?.trim())
         throw new Error("A title and coordinator permission are required");
       d.title = input.title.trim();
-      mutateOverviewDoc(swarmDir, (o) => {
-        if (!o.goal) o.goal = d.title;
-      });
       return { ok: true, action, title: d.title };
     }
     if (action === "add") {
       const base = workerName(input.name);
-      const mode = input.workspaceMode ?? input.workspace_mode ?? input.workspace ?? "inherit";
+      const mode = input.workspace ?? "inherit";
       if (!["inherit", "share", "branch"].includes(mode)) throw new Error("Invalid workspace mode");
       const effortInput = input.effort ?? input.reasoning_effort;
       const { spec, alias } = resolveModel(
@@ -393,21 +449,60 @@ export function swarmManage(input: Manage) {
         parent.model_alias,
         effortInput ?? (!input.model ? parent.reasoning_effort : undefined),
       );
-      const source = input.fork && active(d, input.fork);
+      const source = input.fork && getMember(d, input.fork);
       const tasks = input.tasks;
       if (tasks !== undefined && (!Array.isArray(tasks) || tasks.some((task) => typeof task !== "string")))
         throw new Error("Invalid tasks");
       const count = tasks?.length ?? input.n ?? 1;
-      if (!Number.isSafeInteger(count) || count < 1 || (tasks && input.n !== undefined))
+      if (
+        !Number.isSafeInteger(count) ||
+        count < 1 ||
+        count > 10000 ||
+        (tasks && input.n !== undefined && input.n !== count)
+      )
         throw new Error("Invalid shard count");
       const brief = input.brief?.trim() || "";
+      const role = observer(base) ?? "worker";
+      if (
+        role !== "worker" &&
+        (caller !== "coordinator" ||
+          count !== 1 ||
+          Object.values(d.members).some((m) => m.role === role && !m.killed))
+      )
+        throw Error("Only one live observer of each role is allowed");
+      const channels =
+        role !== "worker"
+          ? ["*"]
+          : (input.channels ??
+            (caller === "coordinator"
+              ? []
+              : (parent.channels ?? []).filter((ch) =>
+                  d.channels.some((c) => c.name === ch && !c.archived),
+                )));
+      for (const ch of channels) if (ch !== "*" || role === "worker") checkChannel(d, ch);
+      const body = ["@" + base, brief, tasks?.map((task, i) => String(i + 1) + ". " + task).join("\n")]
+        .filter(Boolean)
+        .join(" ");
+      if (Buffer.byteLength(body) > 262144) throw Error("Brief exceeds 262144 bytes");
       const shards = Array.from({ length: count }, (_, i) => {
         const name = workerName(tasks || count > 1 ? `${base}-${i + 1}` : base);
         if (Object.hasOwn(d.members, name))
           throw new Error(`@${name} already exists (${d.members[name].status})`);
         const task = tasks?.[i]?.trim();
         if ((!task && tasks) || (!task && !brief)) throw new Error("Assignment requires a brief or task");
-        return { name, brief: [brief, task].filter(Boolean).join("\n") };
+        const slice =
+          !task && count > 1
+            ? "Copy " +
+              (i + 1) +
+              " of " +
+              count +
+              ". Unless assigned otherwise, take zero-based items whose index modulo " +
+              count +
+              " is " +
+              i +
+              "."
+            : task;
+        return { name, brief: [brief, slice].filter(Boolean).join("\n") };
       });
       const head = board.headSeq();
       const added: string[] = [];
@@ -423,7 +518,11 @@ export function swarmManage(input: Manage) {
             parent.worktree_path,
           );
           d.members[name] = {
-            role: caller === "coordinator" ? "worker" : "helper",
+            role,
+            conversation_id: randomUUID(),
+            channels: [...new Set(channels)],
+            brief_seq: head + 1,
+            pending_run: "assignment",
             model: spec.board_model,
             model_alias: alias,
             reasoning_effort: spec.reasoning_effort ?? null,
@@ -431,7 +530,8 @@ export function swarmManage(input: Manage) {
             status: "waiting",
             activity: "Waiting on board",
             steps: 0,
-            last_read_seq: head,
+            last_read_seq: head + 1,
+            wait_since_seq: head + 1,
             wake_mode: "mentions",
             added_by: caller,
             wait_since: nowIso(),
@@ -467,13 +567,24 @@ export function swarmManage(input: Manage) {
         }
         throw err;
       }
-      const posts = shards.map(
-        (s) => appendPost(d, { swarmDir, agent: caller, text: `@${s.name} ${s.brief}` }).message.seq,
-      );
+      const channel = home(d, channels);
+      const msg = {
+        request_id: randomUUID(),
+        agent: caller,
+        text: body,
+        kind: "brief" as const,
+        channel,
+        rosterNames: Object.keys(d.members),
+      };
+      if (parent.last_read_seq === head) parent.last_read_seq = head + 1;
+      if (caller === "coordinator") markWorking(parent);
+      stageBatch(swarmDir, d, msg);
+      const posts = [board.append(msg).seq];
       return {
         ok: true,
         action,
         added,
+        channel,
         posts,
         model: spec.board_model,
         model_alias: alias,
@@ -484,40 +595,52 @@ export function swarmManage(input: Manage) {
     }
     if (action === "model" || action === "kill") {
       const name = input.name ?? (action === "model" ? caller : "");
-      const m = getMember(d, name);
-      if (name === "coordinator" || m.provider === "system") throw new Error("Expected a CLI worker");
-      if (caller !== "coordinator" && m.added_by !== caller && !(action === "model" && name === caller))
-        throw new Error("Permission denied");
       if (action === "kill") {
-        if (!m.killed) {
-          if (m.active_pid) killProcessTree(m.active_pid);
-          cleanupMemberWorkspace(d.workspace, swarmDir, name, m.workspace_mode ?? "inherit", m.worktree_path);
-          if (m.workspace_mode !== "inherit") {
-            for (const peer of Object.values(d.members)) {
-              if (peer.workspace_mode === "inherit" && peer.worktree_path === m.worktree_path)
-                peer.worktree_path = d.workspace;
-            }
-          }
+        const names = groupNames(d, name);
+        if (!names.length) throw Error("Unknown member @" + name);
+        for (const n of names) {
+          const m = getMember(d, n);
+          if (
+            n === "coordinator" ||
+            m.provider === "system" ||
+            (caller !== "coordinator" && m.added_by !== caller)
+          )
+            throw Error("Permission denied");
+        }
+        for (const n of names) {
+          const m = d.members[n];
+          if (m.killed) continue;
           Object.assign(m, {
             status: "killed",
             killed: true,
-            active_pid: null,
-            worktree_path: null,
-            activity: `Killed by @${caller}`,
+            cleanup_pending: true,
+            activity: "Killed by @" + caller,
             wait_since: null,
             updated_at: nowIso(),
           });
-          for (const kind of ["error", "stall", "quota"]) clearAttention(swarmDir, kind + "-" + name);
-          appendPost(d, { swarmDir, agent: "system", kind: "system", text: `@${caller} ended @${name}.` });
         }
-        return { ok: true, action, killed: name };
+        cleanupRetired(d, swarmDir);
+        return { ok: true, action, killed: name, names };
       }
+      const m = getMember(d, name);
+      if (name === "coordinator" || m.provider === "system") throw Error("Expected an external worker");
+      if (caller !== "coordinator" && name !== caller && m.added_by !== caller)
+        throw Error("Permission denied");
       active(d, name);
-      if ((m.status === "working" || m.active_pid) && name !== caller)
-        throw new Error("Worker is currently working");
+      if (name !== caller && (m.status !== "waiting" || m.active_pid || m.claimed_seq !== undefined))
+        throw Error(
+          m.status === "stopped"
+            ? "Mention stopped worker first and wait for it to park"
+            : "Worker is currently working",
+        );
       const effortInput = input.effort ?? input.reasoning_effort;
-      if (!input.model && !effortInput) throw new Error("Model or effort is required");
-      const { alias, spec } = resolveModel(cfg, input.model || m.model_alias || m.model, undefined, effortInput);
+      if (name === caller && !input.model) throw Error("Model is required for self switch");
+      const { alias, spec } = resolveModel(
+        cfg,
+        input.model ?? (effortInput ? m.model_alias : parent.model_alias),
+        undefined,
+        effortInput ?? (!input.model ? parent.reasoning_effort : undefined),
+      );
       if (m.provider !== spec.runtime)
         Object.assign(m, { session_id: null, session_runtime: null, pending_fork_session: null });
       Object.assign(m, {
@@ -529,7 +652,9 @@ export function swarmManage(input: Manage) {
       });
       const text = `@${name} switched to ${spec.display_name} by ${caller}. Resume unfinished work.`;
       appendTranscript(swarmDir, name, { kind: "system", text });
-      const notice = appendPost(d, { swarmDir, agent: name === caller ? "system" : caller, text });
+      m.pending_run = text;
+      delete m.quota_paused_at;
+      m.error = null;
       return {
         ok: true,
         action,
@@ -538,85 +663,78 @@ export function swarmManage(input: Manage) {
         model_alias: alias,
         display_name: spec.display_name,
         reasoning_effort: spec.reasoning_effort ?? null,
-        seq: notice.message.seq,
       };
     }
     if (action !== "channel") throw new Error("Unknown swarm action");
-    const op = input.channelOp ?? input.channel_op ?? "create";
+    const op = input.op;
+    if (op === "list") return { ok: true, action, op, channels: d.channels };
+    if (!op || !["create", "archive", "subscribe", "unsubscribe"].includes(op))
+      throw Error("Invalid channel operation");
     const ch = validateChannelName(input.channel ?? "");
     const existing = d.channels.find((c) => c.name === ch);
-    if (existing?.archived || (op === "create" ? existing : !existing))
-      throw new Error("Invalid channel state for " + op);
-    if (!["create", "archive", "subscribe", "unsubscribe"].includes(op))
-      throw new Error("Unknown channel operation");
-    const names = [
-      ...new Set(op === "create" ? [caller, ...(input.members ?? [])] : (input.members ?? [caller])),
-    ];
-    for (const name of names) getMember(d, name);
-    const record = (c: ChannelControl) =>
-      appendPost(
-        d,
-        {
-          swarmDir,
-          agent: caller,
-          channel: ch,
-          kind: "control",
-          text: `${c.op} #${ch}${c.members ? " " + c.members.map((n) => "@" + n).join(" ") : ""}`,
-        },
-        c,
-      );
-    if (op === "create" || op === "archive") record({ op, channel: ch, topic: input.topic });
-    if (op !== "archive") {
-      const prev: Record<string, string[] | null> = {},
-        next: typeof prev = {};
+    if (op === "create") {
+      if (existing) throw Error("Channel exists");
+      if (input.topic && (Buffer.byteLength(input.topic) > 1024 || /[@\r\n]/.test(input.topic)))
+        throw Error("Invalid topic");
+    } else checkChannel(d, ch);
+    if (op === "archive" && caller !== "coordinator" && existing?.created_by !== caller)
+      throw Error("Permission denied");
+    const control: ChannelControl = { op, channel: ch, topic: op === "create" ? input.topic : undefined };
+    if (op === "subscribe" || op === "unsubscribe") {
+      const names = [input.name ?? caller];
+      control.members = names;
+      control.prev = {};
+      control.next = {};
+      let changed = false;
       for (const name of names) {
-        const m = d.members[name];
-        prev[name] = m.channels ?? null;
+        const m = active(d, name);
+        if (name !== caller && caller !== "coordinator" && m.added_by !== caller)
+          throw Error("Permission denied");
+        control.prev[name] = m.channels ?? null;
         const eff = effectiveChannels(m.role, m.channels, name);
-        if (!eff.includes("*"))
-          m.channels = op === "unsubscribe" ? eff.filter((n) => n !== ch) : [...new Set([...eff, ch])];
-        next[name] = m.channels ?? null;
+        if (!eff.includes("*") && eff.includes(ch) !== (op === "subscribe")) {
+          changed = true;
+          m.channels = op === "unsubscribe" ? eff.filter((n) => n !== ch) : [...eff, ch];
+        }
+        control.next[name] = m.channels ?? null;
       }
-      record({ op: op === "unsubscribe" ? op : "subscribe", channel: ch, members: names, prev, next });
+      if (!changed) return { ok: true, action, op, channel: ch, channels: d.channels };
     }
-    return { ok: true, action, op, channel: ch, channels: d.channels, seq: board.headSeq() };
+    const { message } = appendPost(
+      d,
+      { swarmDir, agent: caller, channel: ch, kind: "control", text: op + " #" + ch },
+      control,
+    );
+    return { ok: true, action, op, channel: ch, channels: d.channels, seq: message.seq };
   });
 }
-export function updateOverview(
-  input: { swarmDir: string; clearAttentionId?: string } & Partial<
-    Pick<OverviewDoc, "goal" | "summary" | "groups" | "screenshots">
-  >,
-) {
-  return mutateOverviewDoc(input.swarmDir, (o) => {
-    for (const key of ["goal", "summary"] as const) {
-      if (input[key] !== undefined && typeof input[key] !== "string") throw new Error("Invalid overview " + key);
-    }
+
+// The daemon removes the claim only after the scoped provider abort completes.
+// A surviving inherited helper pins its parent's checkout until its own retirement.
+export function cleanupRetired(d: MembersDoc, dir: string) {
+  for (const [name, m] of Object.entries(d.members)) {
+    if (!m.killed || !m.cleanup_pending || m.claimed_seq !== undefined || m.active_pid) continue;
     if (
-      input.groups !== undefined &&
-      (!Array.isArray(input.groups) ||
-        !input.groups.every(
-          (g) =>
-            g &&
-            typeof g.id === "string" &&
-            typeof g.title === "string" &&
-            ["queued", "running", "done", "blocked"].includes(g.status) &&
-            Array.isArray(g.owners) &&
-            g.owners.every((n) => typeof n === "string"),
-        ))
+      m.workspace_mode !== "inherit" &&
+      Object.values(d.members).some(
+        (x) => x !== m && x.worktree_path === m.worktree_path && (!x.killed || x.claimed_seq !== undefined),
+      )
     )
-      throw new Error("Invalid overview groups");
-    if (
-      input.screenshots !== undefined &&
-      (!Array.isArray(input.screenshots) ||
-        !input.screenshots.every((s) => s && [s.id, s.path, s.caption].every((v) => typeof v === "string")))
-    )
-      throw new Error("Invalid overview screenshots");
-    if (input.goal !== undefined) o.goal = input.goal;
-    if (input.summary !== undefined) o.summary = input.summary;
-    if (input.groups !== undefined) o.groups = input.groups;
-    if (input.screenshots !== undefined) o.screenshots = input.screenshots;
-    if (input.clearAttentionId) o.attention = o.attention.filter((a) => a.id !== input.clearAttentionId);
-  });
+      continue;
+    cleanupMemberWorkspace(d.workspace, dir, name, m.workspace_mode ?? "inherit", m.worktree_path);
+    m.worktree_path = null;
+    delete m.cleanup_pending;
+  }
+}
+export async function waitForRetirement(dir: string, names: string[]) {
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    const d = readMembersDoc(dir);
+    if (names.every((n) => d.members[n].claimed_seq === undefined && !d.members[n].active_pid)) return;
+    if (!isPidAlive(d.daemon_pid)) throw Error("Worker retired. Cleanup awaits daemon recovery.");
+    if (Date.now() >= deadline) throw Error("Worker retired. Timed out waiting for provider shutdown.");
+    await sleep(25);
+  }
 }
 export async function closeSwarm({ swarmDir }: { swarmDir: string }) {
   const pid = mutateMembersDoc(swarmDir, (d) => {
@@ -624,7 +742,12 @@ export async function closeSwarm({ swarmDir }: { swarmDir: string }) {
     for (const m of Object.values(d.members)) {
       if (m.active_pid) killProcessTree(m.active_pid);
       if (!m.killed)
-        Object.assign(m, { status: "stopped", activity: "Swarm closed", active_pid: null, updated_at: nowIso() });
+        Object.assign(m, {
+          status: "stopped",
+          activity: "Swarm closed",
+          active_pid: null,
+          updated_at: nowIso(),
+        });
     }
     return d.daemon_pid;
   });

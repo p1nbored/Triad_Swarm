@@ -1,3 +1,4 @@
+import { rolePrompt } from "../src/roles";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -106,7 +107,7 @@ test("Claude SDK workers keep local settings, tools, plugins and skills alongsid
   const input = { key: "value" };
   for (const tool of [
     ...cfg.runtimes.claude.worker_allowed_tools,
-    ...["board_post", "board_read", "board_wait", "swarm"].map((name) => "mcp__swarm_board__" + name),
+    ...["post_message", "read_board", "swarm_wait", "swarm"].map((name) => "mcp__swarm_board__" + name),
     "mcp__davinci_resolve__get_project",
     "mcp__plugin_figma__get_design_context",
     "mcp__claude_ai_calendar__get_event",
@@ -114,11 +115,14 @@ test("Claude SDK workers keep local settings, tools, plugins and skills alongsid
     "Agent",
     "OtherPluginTool",
   ]) {
-    assert.deepEqual(await fresh.canUseTool(tool, input, context), { behavior: "allow", updatedInput: input });
+    assert.deepEqual(await fresh.canUseTool(tool, input, context), {
+      behavior: "allow",
+      updatedInput: input,
+    });
   }
   assert.deepEqual(await fresh.canUseTool("AskUserQuestion", input, context), {
     behavior: "deny",
-    message: "Non-interactive swarm worker: use board_post to ask @coordinator or peers instead.",
+    message: "Non-interactive swarm worker: use post_message to ask @coordinator or peers instead.",
   });
   withEnv("ANTHROPIC_API_KEY", "test-only", () => {
     assert.equal(buildClaudeSdkOptions(cfg, turn).env?.ANTHROPIC_API_KEY, undefined);
@@ -128,8 +132,13 @@ test("Claude SDK workers keep local settings, tools, plugins and skills alongsid
 test("Claude doctor is read-only and never resumes, forks, installs a board or prompts", () => {
   const cfg = loadConfig();
   const turn = {
-    agent: "doctor", cwd: "/project", swarmDir: "/board", spec: cfg.models["opus-high"],
-    readonly: true, resumeSessionId: "ignored", forkSessionId: "also ignored",
+    agent: "doctor",
+    cwd: "/project",
+    swarmDir: "/board",
+    spec: cfg.models["opus-high"],
+    readonly: true,
+    resumeSessionId: "ignored",
+    forkSessionId: "also ignored",
   };
   const ro = buildClaudeSdkOptions(cfg, turn);
   assert.equal(ro.pathToClaudeCodeExecutable, cfg.runtimes.claude.bin);
@@ -151,15 +160,23 @@ test("Claude flags support booleans and values without overriding SDK or subscri
   runtime.worker_args = ["--permission-mode=default"];
   const options = buildClaudeSdkOptions(cfg, turn);
   assert.equal(options.permissionMode, "default");
-  assert.deepEqual(options.extraArgs, { debug: null, "add-dir": "/with space", "append-system-prompt": "a=b" });
+  assert.deepEqual(options.extraArgs, {
+    debug: null,
+    "add-dir": "/with space",
+    "append-system-prompt": "a=b",
+  });
   assert.throws(
     () => buildClaudeSdkOptions(cfg, { ...turn, spec: { ...turn.spec, reasoning_effort: "bad" } }),
     /effort/,
   );
   runtime.forbidden_args = [];
   for (const args of [
-    ["--bare"], ["--bare=true"], ["--strict-mcp-config"], ["--dangerously-skip-permissions"],
-    ["--allow-dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"],
+    ["--bare"],
+    ["--bare=true"],
+    ["--strict-mcp-config"],
+    ["--dangerously-skip-permissions"],
+    ["--allow-dangerously-skip-permissions"],
+    ["--permission-mode", "bypassPermissions"],
     ["--permission-mode=bypassPermissions"],
   ]) {
     assert.throws(() => assertAllowedArgs(cfg, "claude", args), /Forbidden/);
@@ -167,8 +184,14 @@ test("Claude flags support booleans and values without overriding SDK or subscri
     assert.throws(() => buildClaudeSdkOptions(cfg, turn), /Forbidden/);
   }
   for (const args of [
-    ["--mcp-config", "other"], ["--setting-sources=user"], ["--allowedTools", "Bash"],
-    ["--sdk-url=other"], ["--resume=other"], ["--debug", "--debug"], ["--__proto__"], ["-p"],
+    ["--mcp-config", "other"],
+    ["--setting-sources=user"],
+    ["--allowedTools", "Bash"],
+    ["--sdk-url=other"],
+    ["--resume=other"],
+    ["--debug", "--debug"],
+    ["--__proto__"],
+    ["-p"],
   ]) {
     runtime.base_args = args;
     assert.throws(() => buildClaudeSdkOptions(cfg, turn), /Forbidden|Invalid/);
@@ -270,6 +293,7 @@ test("Codex v2 threads isolate prompts, cwd, MCP approvals, provider and read-on
   };
   const worker = {
     ...common,
+    developerInstructions: rolePrompt(cfg, t),
     config: {
       ...config,
       mcp_servers: {
@@ -278,7 +302,7 @@ test("Codex v2 threads isolate prompts, cwd, MCP approvals, provider and read-on
           args: [cfg.cliBundle, "mcp-worker", "--swarm-dir", t.swarmDir, "--agent", "dev"],
           default_tools_approval_mode: "approve",
           tools: Object.fromEntries(
-            ["board_read", "board_post", "board_wait", "swarm"].map((name) => [
+            ["read_board", "post_message", "swarm_wait", "swarm"].map((name) => [
               name,
               { approval_mode: "approve" },
             ]),
@@ -485,7 +509,9 @@ test("Claude rethrows spawn and transcript callback failures after terminating t
           pid = id;
           if (stage === "spawn") throw failure;
         },
-        onEvent: () => { throw failure; },
+        onEvent: () => {
+          throw failure;
+        },
       }),
       (error) => error === failure,
     );

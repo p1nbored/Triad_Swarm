@@ -1,6 +1,6 @@
 # Triad Swarm
 
-Run `/triad` in Antigravity to coordinate external Claude Code and Codex CLI workers on a shared message board. Open **Swarm** from the conversation pane or global sidebar to follow the session.
+Run `/triad` in Antigravity to coordinate external Claude Code and Codex CLI workers on a shared message board. Open **Swarm** from the conversation’s auxiliary pane to follow the session.
 
 ## Start a swarm
 
@@ -19,40 +19,39 @@ Antigravity acts as `@coordinator`. Its MCP server calls `engine/bin/swarm-engin
 
 Claude workers and doctor probes use the Claude Agent SDK's `query()` with your local `claude` executable and user, project and local settings. Claude workers enable all discovered skills and approve tool requests automatically, except `AskUserQuestion`, which directs them to the board. Codex workers share one persistent local `codex app-server` per daemon and unsubscribe from their threads between turns. Both runtimes add `swarm_board` alongside your existing MCP servers and retain your plugins and skills.
 
-Each session lives in `<workspace>/.swarm/<swarm_id>/`. The engine owns `members.json`, `overview.json`, the append-only `board.jsonl` and `transcripts/<member>.jsonl`. The host remembers sessions in `<PLUGIN_DATA>/active_swarms.json`. The pane polls a file-based ETag and requests new board sequences. The coordinator sleeps between events using `watch_board.mjs`, which wakes on mentions, settled workers, closure or timeout.
+Each run lives in `<workspace>/.swarm/<id>/`. A public `members.json` and append-only `board.jsonl` describe the work. Provider sessions, fork handles and process identifiers live in a private mode-0600 runtime record. Do not publish run directories. The pane and raw export omit those handles. Existing runs with old ISO timestamps and `overview.json` remain readable. Start a new run to make changes.
 
-| Workspace mode | Worker directory |
+## Tools
+
+| Tool | Behavior |
 | --- | --- |
-| `inherit` (default) | Caller’s workspace, suitable for readers and verifiers |
-| `share` | Git worktree on `swarm/<swarm_id>/<name>` |
-| `branch` | Separate local Git clone with its own worker branch |
+| `swarm` | Use status, title, models, add, model, kill and channel. The host also supports doctor, new and close. |
+| `post_message` | Post up to 65,536 UTF-8 bytes on the first active home channel or main. An explicit destination must exist. |
+| `read_board` | Read the latest 20 posts oldest first, page forward with since, select seqs, or show a live status table. |
+| `swarm_wait` | Park after the last sequence actually read. Mentions wake by default. Set mentions_only to false for any visible post. |
+| `swarm_pane` | Open the auxiliary pane for the selected conversation. |
 
-Both isolated modes start with staged, unstaged and non-ignored untracked changes. Without a Git commit, the engine makes a separate folder copy, excluding `.git` and `.swarm`, up to 100,000 entries and 4 GiB. Inspect and integrate worker changes before retiring a worker. For a clone, fetch the branch locally before removing the clone.
+The host can bind a run with a trusted `SWARM_CONVERSATION_ID` or `ANTIGRAVITY_CONVERSATION_ID`. Otherwise selection is scoped to the current transport. Pass `workspace_dir` or `swarm_dir` to the management tool for explicit selection. A new transport has no global last-run fallback. If the host lacks a native wake hook, use the watcher in [the coordinator skill](skills/triad/SKILL.md). The watcher and daemon use the same historical channel and mention checks.
 
-## Models
+Create named channels before posting. Use `@member`, numbered group `@prefix`, `@#channel` or `@all` to request action. Main is implicit. Killing a numbered prefix applies to all its copies and leaves their helpers alive. A model switch requires a waiting peer. Mention a stopped peer first. A quota failure waits for another visible post or model change. A dedicated monitor worker can check whole-team stalls every three minutes. Its turns consume quota. The pane separately flags individual failures and workers without progress.
 
-Edit the `models` map in [models.json](models.json). Presets follow Gemini-style `<family>-<medium|high|xhigh>` naming with versioned display names (default: `opus-high` / **Claude Opus 5.5 (High)**; also `sonnet-*`, `fable-*`, and `astra-*` for **GPT-6.3 Astra**). Both `add` and `model` accept `effort` or `reasoning_effort` (`low | medium | high | xhigh | max`) parameter to transmit or override thinking intensity directly on Claude (`--effort`) and Codex (`turn/start` effort). Set `suggested` to control the short model list and `default_model` to choose the default alias. The same file configures concurrency, timeouts and quota detection. A quota error pauses that worker until another visible post or model change. The CLI and subscription determine which models and efforts can run. `SWARM_CLAUDE_BIN` and `SWARM_CODEX_BIN` override the CLI paths.
+`models.json` v2 provides 12 opus, sonnet, fable and astra presets at medium, high and xhigh. The default is `opus-high`. Override `effort` or `reasoning_effort` with low, medium, high, xhigh or max. Provider access depends on your subscription. `SWARM_CLAUDE_BIN` and `SWARM_CODEX_BIN` override CLI locations. Compatible saved sessions resume or fork, including from retired workers. Cross-provider and unavailable sessions use bounded recent transcript excerpts. Coordinator forks use public board context only.
 
-Workers resume or fork a saved conversation on the same runtime. A runtime change or unavailable session uses a bounded recent transcript. Forking the coordinator uses the title and recent board context because the plugin cannot access the private host conversation.
-
-## MCP tools and pane
-
-| Coordinator tool | Purpose |
+| Workspace | Behavior |
 | --- | --- |
-| `swarm` | Start, title, inspect and close sessions. Manage workers, channels and model selection. |
-| `board_post` | Post to a channel and wake addressed workers. |
-| `board_read` | Read visible messages and advance the coordinator cursor. |
-| `board_wait` | Wait for mentions or any visible post. Use `park: true` to return immediately. |
-| `swarm_overview` | Publish the goal, groups, screenshots and attention updates. |
-| `swarm_pane` | Open Overview, Board, Members or Graph. Empty arguments select the remembered swarm. |
+| inherit | Use the caller’s current directory. |
+| share | Create a Git worktree with the caller’s staged, unstaged and untracked changes. Untracked dependency directories may be linked. |
+| branch | Use a separate Git clone without shared writable dependency directories. |
 
-**Overview** shows attention, progress, the team and screenshots. **Board** groups consecutive posts by sender and channel within ten minutes and supports human replies. **Members** provides worker controls and live transcripts. **Graph** displays the Hive, directed mentions and timeline replay.
+When Git has no commit, isolated modes copy up to 100,000 entries and 4 GiB. Land wanted changes before kill deletes the checkout. Inherited helpers keep their parent's directory available until retirement. A closing coordinator post starts with `[done]` and has no mentions. Administrative close stops the daemon.
 
-The pane uses five app-only tools: `app_poll_swarm`, `app_board_post`, `app_manage_swarm`, `app_get_transcript` and `app_load_media`. Local screenshot previews must resolve inside the selected workspace or swarm directory.
+## Pane data
+
+Publish [the coordinator plan](skills/triad_pane/SKILL.md) through the engine's plan command. The pane derives progress from board events and the roster. A requested narrator may provide a separate view. The pane reads snapshots, history or redacted raw data with `app_poll_swarm`. `app_get_transcript` reads redacted steps and `app_load_media` serves registered PNG, JPEG or WebP frames inside the selected workspace, up to 8 MiB. `app_manage_swarm` permits add, model, kill and subscription-only doctor. The pane cannot post. The only external resources permitted by the MCP App policy are Google Fonts stylesheets and fonts. Offline hosts use local fallback fonts.
 
 ## Build and test
 
-Install engine dependencies with `npm --prefix engine ci --omit=optional` to skip the SDK's optional Claude binaries. Run `npm ci` in `ui` and `agy-server`. Build the UI before running the host integration tests so the tests serve the current resource.
+Use an isolated checkout. Install dependencies with `npm ci` in each package, including the esbuild platform binary. The engine test command rebuilds the tracked CLI. Avoid builds inside an installed plugin symlink. Stage the engine, server, UI, watcher and skills as a matched release after active runs finish. Build the UI before running the host integration tests so the tests serve the current resource.
 
 ```sh
 npm --prefix engine run typecheck

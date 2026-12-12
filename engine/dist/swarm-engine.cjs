@@ -25,144 +25,158 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __template = (cooked, raw) => __freeze(__defProp(cooked, "raw", { value: __freeze(raw || cooked.slice()) }));
 
-// src/main.ts
-var import_node_fs10 = require("node:fs");
-var import_node_path9 = require("node:path");
-var import_node_util4 = require("node:util");
-
-// src/config.ts
-var import_node_fs = require("node:fs");
-var import_node_path = require("node:path");
-var ENGINE_VERSION = "1.0.0";
-var EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
-var EFFORT_LABELS = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "XHigh",
-  max: "Max"
-};
-function check(ok2, field) {
-  if (!ok2) throw new Error("Invalid models.json field: ".concat(field));
-}
-var string = (v8) => typeof v8 === "string" && !!v8.trim();
-var strings = (v8) => Array.isArray(v8) && v8.every(string);
-var positive = (v8) => Number.isSafeInteger(v8) && Number(v8) > 0;
-function loadConfig(root = (0, import_node_path.resolve)(process.env.SWARM_ENGINE_ROOT || (0, import_node_path.resolve)(__dirname, ".."))) {
-  const cfg = JSON.parse(
-    (0, import_node_fs.readFileSync)(process.env.SWARM_MODELS_FILE || (0, import_node_path.resolve)(root, "../models.json"), "utf8")
-  );
-  check(cfg?.version === 2, "version");
-  check(cfg.models && typeof cfg.models === "object" && !Array.isArray(cfg.models), "models");
-  check(string(cfg.default_model) && Object.hasOwn(cfg.models, cfg.default_model), "default_model");
-  for (const [alias, m] of Object.entries(cfg.models)) {
-    check(
-      string(alias) && m && ["claude", "codex"].includes(m.runtime) && m.provider === m.runtime && [m.slug, m.display_name, m.board_model].every(string) && typeof m.suggested === "boolean" && (m.reasoning_effort === void 0 || EFFORT_LEVELS.some((level) => level === m.reasoning_effort)),
-      "models.".concat(alias)
-    );
-  }
-  for (const runtime of ["claude", "codex"]) {
-    const r = cfg.runtimes?.[runtime];
-    check(
-      r && string(r.bin) && [r.base_args, r.readonly_args, r.worker_args, r.forbidden_args].every(strings),
-      "runtimes.".concat(runtime)
-    );
-    const key = runtime.toUpperCase() + "_BIN";
-    r.bin = process.env["SWARM_" + key] || r.bin;
-    assertAllowedArgs(cfg, runtime, [...r.base_args, ...r.readonly_args, ...r.worker_args]);
-    check(positive(cfg.concurrency?.per_runtime?.[runtime]), "concurrency.per_runtime.".concat(runtime));
-  }
-  check(strings(cfg.runtimes.claude.worker_allowed_tools), "worker_allowed_tools");
-  check(strings(cfg.runtimes.codex.config_overrides), "config_overrides");
-  assertAllowedArgs(cfg, "codex", cfg.runtimes.codex.config_overrides);
-  check(
-    strings(cfg.auth_isolation?.strip_env) && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"].every(
-      (k7) => cfg.auth_isolation.strip_env.includes(k7)
-    ),
-    "auth_isolation.strip_env"
-  );
-  check(positive(cfg.concurrency.max_total), "concurrency.max_total");
-  for (const key of ["doctor_probe_ms", "worker_turn_ms", "idle_stall_ms", "daemon_idle_exit_ms"])
-    check(positive(cfg.timeouts?.[key]), "timeouts.".concat(key));
-  check(string(cfg.quota?.pattern), "quota.pattern");
-  new RegExp(cfg.quota.pattern, "i");
-  check(
-    strings(cfg.worktree?.symlink_if_present) && cfg.worktree.symlink_if_present.every(
-      (n) => /^[\w.-]+$/.test(n) && ![".", "..", ".git", ".swarm"].includes(n)
-    ),
-    "worktree.symlink_if_present"
-  );
-  check(
-    string(cfg.worktree.commit_author?.name) && string(cfg.worktree.commit_author?.email),
-    "worktree.commit_author"
-  );
-  return { ...cfg, cliBundle: (0, import_node_path.resolve)(root, "dist/swarm-engine.cjs") };
-}
-function normalizeEffort(raw) {
-  if (raw === void 0 || raw === null || !String(raw).trim()) return void 0;
-  const clean = String(raw).trim().toLowerCase();
-  if (!EFFORT_LEVELS.includes(clean)) {
-    throw new Error('Invalid thinking effort "'.concat(raw, '". Expected one of: ').concat(EFFORT_LEVELS.join(", ")));
-  }
-  return clean;
-}
-function applyEffort(spec, effort) {
-  if (spec.reasoning_effort?.toLowerCase() === effort) return spec;
-  const label = EFFORT_LABELS[effort];
-  const display_name = /\s*\((?:low|medium|high|xhigh|max)\)\s*$/i.test(spec.display_name) ? spec.display_name.replace(/\s*\((?:low|medium|high|xhigh|max)\)\s*$/i, " (".concat(label, ")")) : "".concat(spec.display_name, " (").concat(label, ")");
-  const board_model = /-(?:low|medium|high|xhigh|max)$/i.test(spec.board_model) ? spec.board_model.replace(/-(?:low|medium|high|xhigh|max)$/i, "-".concat(effort)) : "".concat(spec.board_model, "-").concat(effort);
-  return { ...spec, display_name, board_model, reasoning_effort: effort };
-}
-function resolveModel(cfg, query, fallbackAlias, effortOverride) {
-  const effort = normalizeEffort(effortOverride);
-  const needle = (query?.trim() || fallbackAlias || cfg.default_model).toLowerCase();
-  const entries = Object.entries(cfg.models);
-  const findExact = (target) => entries.find(([a]) => a.toLowerCase() === target);
-  const bySlug = entries.filter(([, m]) => m.slug.toLowerCase() === needle);
-  const match = findExact(needle) ?? (effort ? findExact("".concat(needle, "-").concat(effort)) : void 0) ?? findExact("".concat(needle, "-high")) ?? entries.find(([, m]) => [m.board_model, m.display_name].some((s) => s.toLowerCase() === needle)) ?? (effort ? bySlug.find(([, m]) => m.reasoning_effort?.toLowerCase() === effort) : void 0) ?? bySlug.find(([, m]) => m.reasoning_effort?.toLowerCase() === "high") ?? bySlug.find(([, m]) => m.suggested) ?? bySlug[0];
-  if (!match) throw new Error('Unknown model "'.concat(needle, '"'));
-  if (!effort) return { alias: match[0], spec: match[1] };
-  const family = match[0].replace(/-(?:low|medium|high|xhigh|max)$/i, "").toLowerCase();
-  const preset = findExact("".concat(family, "-").concat(effort));
-  if (preset && preset[1].slug === match[1].slug && preset[1].runtime === match[1].runtime) {
-    return { alias: preset[0], spec: preset[1] };
-  }
-  return { alias: match[0], spec: applyEffort(match[1], effort) };
-}
-function buildCleanEnv(cfg) {
-  const env = { ...process.env };
-  for (const key of cfg.auth_isolation.strip_env) delete env[key];
-  return env;
-}
-function buildWorkerEnv(cfg, readonly = false) {
-  const env = buildCleanEnv(cfg);
-  if (!readonly) {
-    const { name, email } = cfg.worktree.commit_author;
-    env.GIT_AUTHOR_NAME ??= name;
-    env.GIT_AUTHOR_EMAIL ??= email;
-    env.GIT_COMMITTER_NAME ??= name;
-    env.GIT_COMMITTER_EMAIL ??= email;
-  }
-  return env;
-}
-function assertAllowedArgs(cfg, runtime, args) {
-  const forbidden = /* @__PURE__ */ new Set([
-    ...cfg.runtimes[runtime].forbidden_args,
-    ...runtime === "claude" ? ["--bare", "--strict-mcp-config", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"] : ["--dangerously-bypass-approvals-and-sandbox", "--yolo"]
-  ]);
-  for (const [i, arg] of args.entries())
-    if (forbidden.has(arg.split("=")[0]) || runtime === "claude" && (arg === "--permission-mode=bypassPermissions" || arg === "--permission-mode" && args[i + 1] === "bypassPermissions") || runtime === "codex" && /(?:\b|^-s)danger-full-access\b/i.test(arg))
-      throw new Error("Forbidden ".concat(runtime, " flag: ").concat(arg));
-}
-
-// src/daemon.ts
-var import_node_child_process5 = require("node:child_process");
-var import_node_fs8 = require("node:fs");
-var import_node_path7 = require("node:path");
+// src/watch.ts
+var import_node_fs3 = require("node:fs");
 
 // src/board_store.ts
-var import_node_fs3 = require("node:fs");
-var import_node_path3 = require("node:path");
+var import_node_crypto = require("node:crypto");
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = require("node:path");
+
+// src/fsx.ts
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var tmpCounter = 0;
+function ensureDir(dir) {
+  (0, import_node_fs.mkdirSync)(dir, { recursive: true });
+  return dir;
+}
+function atomicWriteFile(target, data) {
+  ensureDir((0, import_node_path.dirname)(target));
+  tmpCounter += 1;
+  const tmp = (0, import_node_path.join)((0, import_node_path.dirname)(target), "".concat((0, import_node_path.basename)(target), ".tmp.").concat(process.pid, ".").concat(tmpCounter));
+  try {
+    (0, import_node_fs.writeFileSync)(tmp, data, { encoding: "utf8", mode: 384, flag: "wx" });
+    (0, import_node_fs.renameSync)(tmp, target);
+  } catch (err) {
+    (0, import_node_fs.rmSync)(tmp, { force: true });
+    throw err;
+  }
+}
+function atomicWriteJson(target, value) {
+  atomicWriteFile(target, JSON.stringify(value, null, 2) + "\n");
+}
+function readJson(file) {
+  try {
+    return JSON.parse((0, import_node_fs.readFileSync)(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function readText(file) {
+  try {
+    return (0, import_node_fs.readFileSync)(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+function nowIso() {
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+function sleep(ms2) {
+  return new Promise((resolve6) => setTimeout(resolve6, ms2));
+}
+var sleepCell = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms2) {
+  Atomics.wait(sleepCell, 0, 0, ms2);
+}
+function withFileLock(lockDir, fn, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? 3e4;
+  const staleMs = opts.staleMs ?? 1e4;
+  const deadline = Date.now() + timeoutMs;
+  const owner = (0, import_node_path.join)(lockDir, process.pid + "-" + ++tmpCounter);
+  ensureDir((0, import_node_path.dirname)(lockDir));
+  for (; ; ) {
+    try {
+      (0, import_node_fs.mkdirSync)(lockDir);
+      (0, import_node_fs.writeFileSync)(owner, "");
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      try {
+        const [holder] = (0, import_node_fs.readdirSync)(lockDir);
+        if (holder && !isPidAlive(Number(holder.split("-")[0]))) {
+          (0, import_node_fs.unlinkSync)((0, import_node_path.join)(lockDir, holder));
+          (0, import_node_fs.rmdirSync)(lockDir);
+          continue;
+        }
+        if (!holder && Date.now() - (0, import_node_fs.statSync)(lockDir).mtimeMs > staleMs) {
+          (0, import_node_fs.rmdirSync)(lockDir);
+          continue;
+        }
+      } catch (race) {
+        if (!["ENOENT", "ENOTEMPTY"].includes(race.code ?? "")) throw race;
+      }
+      if (Date.now() >= deadline) throw new Error("Timed out waiting for lock ".concat(lockDir));
+      sleepSync(5 + Math.floor(Math.random() * 10));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    (0, import_node_fs.unlinkSync)(owner);
+    (0, import_node_fs.rmdirSync)(lockDir);
+  }
+}
+function truncate(text2, max, marker = "\u2026") {
+  if (text2.length <= max) return text2;
+  return text2.slice(0, Math.max(0, max - marker.length)) + marker;
+}
+function tail(text2, max) {
+  if (text2.length <= max) return text2;
+  return "\u2026" + text2.slice(text2.length - max + 1);
+}
+function firstLine(text2) {
+  const line = text2.split("\n").find((l) => l.trim());
+  return (line ?? "").trim();
+}
+function isPidAlive(pid) {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+function killProcessTree(pid, signal = "SIGKILL") {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return;
+  try {
+    process.kill(-pid, signal);
+  } catch (err) {
+    if (err.code !== "ESRCH") throw err;
+    try {
+      process.kill(pid, signal);
+    } catch (single) {
+      if (single.code !== "ESRCH") throw single;
+    }
+  }
+}
+
+// src/privacy.ts
+function redact(value) {
+  return value.replace(/\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[\w.-]+/gi, "[redacted]").replace(/(\bBearer\s+)[^\s"']+/gi, "$1[redacted]").replace(
+    /(["']?\b[\w-]*(?:api[_-]?key|token|secret|password|authorization|session[_-]?id|thread[_-]?id|cookie)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)/gi,
+    '$1"[redacted]"'
+  );
+}
+function safeEvent(e) {
+  const kind = e.kind ?? (e.type === "USER_INPUT" ? "prompt" : e.type === "ERROR_MESSAGE" ? "error" : e.type === "PLANNER_RESPONSE" ? "text" : "system");
+  const hidden = kind === "thinking" || kind === "prompt" || e.type === "USER_INPUT";
+  const raw = e;
+  const type = e.type ?? (e.kind === "error" ? "ERROR_MESSAGE" : e.kind === "prompt" ? "USER_INPUT" : e.kind === "text" ? "PLANNER_RESPONSE" : "GENERIC");
+  return {
+    ts: e.ts,
+    kind,
+    turn: e.turn,
+    step_index: e.step_index,
+    type,
+    status: e.status ?? (e.kind === "error" ? "ERROR" : "DONE"),
+    background: e.background,
+    title: !hidden && e.title ? truncate(redact(e.title), 160) : void 0,
+    text: hidden ? "[private]" : truncate(redact(String(e.text ?? raw.error ?? "")), 8192)
+  };
+}
 
 // src/channels.ts
 var MAIN_CHANNEL = "main";
@@ -194,19 +208,19 @@ function isNamedInText(lowerText, lowerMemberName) {
   const shard = lowerMemberName.match(/^(.+)-\d+$/);
   return shard ? namedToken(lowerText, shard[1]) : false;
 }
-function mentionsOfRoster(text, rosterNames) {
-  const lower = String(text || "").toLowerCase();
+function mentionsOfRoster(text2, rosterNames) {
+  const lower = String(text2 || "").toLowerCase();
   return {
     mentions: rosterNames.filter((n) => isNamedInText(lower, n.toLowerCase())),
     all: namedToken(lower, "all")
   };
 }
-function mentionsMember(text, memberName) {
-  const lower = String(text || "").toLowerCase();
+function mentionsMember(text2, memberName) {
+  const lower = String(text2 || "").toLowerCase();
   return isNamedInText(lower, memberName.toLowerCase()) || namedToken(lower, "all");
 }
-function extractChannelMentions(text) {
-  const lower = String(text || "").toLowerCase();
+function extractChannelMentions(text2) {
+  const lower = String(text2 || "").toLowerCase();
   const out = [];
   for (let i = lower.indexOf("@#"); i >= 0; i = lower.indexOf("@#", i + 1)) {
     if (i > 0 && NAME_RUNE.test(prevRune(lower, i))) continue;
@@ -226,7 +240,7 @@ function extractChannelMentions(text) {
   return out;
 }
 function validateChannelName(name) {
-  const clean = name.trim().replace(/^#/, "").toLowerCase();
+  const clean = name;
   if (!CHANNEL_NAME_RE.test(clean) || RESERVED_CHANNELS.has(clean)) {
     throw new Error(
       'Invalid channel name "'.concat(name, '": must match /^[a-z][a-z0-9-]{0,23}$/ and cannot be main, all, or here.')
@@ -292,15 +306,6 @@ function buildChannelRegistry(msgs) {
       }
       continue;
     }
-    const ch2 = channelOfMessage(m);
-    if (ch2 !== MAIN_CHANNEL && !byName.has(ch2)) {
-      byName.set(ch2, {
-        name: ch2,
-        topic: "",
-        created_by: m.agent || "system",
-        archived: false
-      });
-    }
   }
   return Array.from(byName.values());
 }
@@ -328,10 +333,9 @@ function activeChannelsAtEachMessage(registry, msgs) {
     return true;
   });
 }
-function mentionsMemberInContext(text, memberName, effSet, isActiveChannel) {
-  if (mentionsMember(text, memberName)) return true;
-  const channels = extractChannelMentions(text);
-  if (channels.includes(MAIN_CHANNEL)) return true;
+function mentionsMemberInContext(text2, memberName, effSet, isActiveChannel) {
+  if (mentionsMember(text2, memberName)) return true;
+  const channels = extractChannelMentions(text2);
   if (!isActiveChannel) return false;
   const seesAll = effSet.includes(ALL_CHANNELS);
   return channels.some(
@@ -379,145 +383,76 @@ function messageWakesMember(memberName, member, msg, registry) {
   }
   return mentionsMemberInContext(msg.text, memberName, eff, isActive);
 }
-
-// src/fsx.ts
-var import_node_fs2 = require("node:fs");
-var import_node_path2 = require("node:path");
-var tmpCounter = 0;
-function ensureDir(dir) {
-  (0, import_node_fs2.mkdirSync)(dir, { recursive: true });
-  return dir;
-}
-function atomicWriteFile(target, data) {
-  ensureDir((0, import_node_path2.dirname)(target));
-  tmpCounter += 1;
-  const tmp = (0, import_node_path2.join)((0, import_node_path2.dirname)(target), "".concat((0, import_node_path2.basename)(target), ".tmp.").concat(process.pid, ".").concat(tmpCounter));
-  try {
-    (0, import_node_fs2.writeFileSync)(tmp, data, "utf8");
-    (0, import_node_fs2.renameSync)(tmp, target);
-  } catch (err) {
-    (0, import_node_fs2.rmSync)(tmp, { force: true });
-    throw err;
-  }
-}
-function atomicWriteJson(target, value) {
-  atomicWriteFile(target, JSON.stringify(value, null, 2) + "\n");
-}
-function readJson(file) {
-  try {
-    return JSON.parse((0, import_node_fs2.readFileSync)(file, "utf8"));
-  } catch {
-    return null;
-  }
-}
-function readText(file) {
-  try {
-    return (0, import_node_fs2.readFileSync)(file, "utf8");
-  } catch {
-    return null;
-  }
-}
-function nowIso() {
-  return (/* @__PURE__ */ new Date()).toISOString();
-}
-function sleep(ms2) {
-  return new Promise((resolve5) => setTimeout(resolve5, ms2));
-}
-var sleepCell = new Int32Array(new SharedArrayBuffer(4));
-function sleepSync(ms2) {
-  Atomics.wait(sleepCell, 0, 0, ms2);
-}
-function withFileLock(lockDir, fn, opts = {}) {
-  const timeoutMs = opts.timeoutMs ?? 3e4;
-  const staleMs = opts.staleMs ?? 1e4;
-  const deadline = Date.now() + timeoutMs;
-  const owner = (0, import_node_path2.join)(lockDir, process.pid + "-" + ++tmpCounter);
-  ensureDir((0, import_node_path2.dirname)(lockDir));
-  for (; ; ) {
-    try {
-      (0, import_node_fs2.mkdirSync)(lockDir);
-      (0, import_node_fs2.writeFileSync)(owner, "");
-      break;
-    } catch (err) {
-      if (err.code !== "EEXIST") throw err;
-      try {
-        const [holder] = (0, import_node_fs2.readdirSync)(lockDir);
-        if (holder && !isPidAlive(Number(holder.split("-")[0]))) {
-          (0, import_node_fs2.unlinkSync)((0, import_node_path2.join)(lockDir, holder));
-          (0, import_node_fs2.rmdirSync)(lockDir);
-          continue;
-        }
-        if (!holder && Date.now() - (0, import_node_fs2.statSync)(lockDir).mtimeMs > staleMs) {
-          (0, import_node_fs2.rmdirSync)(lockDir);
-          continue;
-        }
-      } catch (race) {
-        if (!["ENOENT", "ENOTEMPTY"].includes(race.code ?? "")) throw race;
-      }
-      if (Date.now() >= deadline) throw new Error("Timed out waiting for lock ".concat(lockDir));
-      sleepSync(5 + Math.floor(Math.random() * 10));
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    (0, import_node_fs2.unlinkSync)(owner);
-    (0, import_node_fs2.rmdirSync)(lockDir);
-  }
-}
-function truncate(text, max, marker = "\u2026") {
-  if (text.length <= max) return text;
-  return text.slice(0, Math.max(0, max - marker.length)) + marker;
-}
-function tail(text, max) {
-  if (text.length <= max) return text;
-  return "\u2026" + text.slice(text.length - max + 1);
-}
-function firstLine(text) {
-  const line = text.split("\n").find((l) => l.trim());
-  return (line ?? "").trim();
-}
-function isPidAlive(pid) {
-  if (!pid || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err.code === "EPERM";
-  }
-}
-function killProcessTree(pid, signal = "SIGKILL") {
-  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return;
-  try {
-    process.kill(-pid, signal);
-  } catch (err) {
-    if (err.code !== "ESRCH") throw err;
-    try {
-      process.kill(pid, signal);
-    } catch (single) {
-      if (single.code !== "ESRCH") throw single;
-    }
-  }
+function inbox(name, m, all) {
+  if (!all.length || m.last_read_seq >= all[all.length - 1].seq || m.killed)
+    return { unread: [], waking: [] };
+  const view = computeMemberBoardView(name, m, all);
+  const sets = channelsAtEachMessage(name, m.channels, all);
+  const activeAt = activeChannelsAtEachMessage(view.registry, all);
+  const indices = new Map(all.map((msg, i) => [msg.seq, i]));
+  const waking = view.unread.filter((msg) => {
+    if (msg.kind === "system") return false;
+    if (m.quota_paused_at !== void 0) return msg.seq > m.quota_paused_at;
+    if (m.wake_mode === "anything") return true;
+    const i = indices.get(msg.seq);
+    return mentionsMemberInContext(msg.text, name, effectiveChannels(m.role, sets[i], name), activeAt[i]);
+  });
+  return { unread: view.unread, waking };
 }
 
 // src/board_store.ts
 var TAIL_WINDOW = 64 * 1024;
 var MENTION_RE = /(?<![\p{L}\p{Nd}_-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{Nd}_-])/giu;
 var REF_RE = /(?<![\w&])#(\d+)\b/g;
-function extractMentions(text) {
-  return Array.from(new Set(Array.from(text.matchAll(MENTION_RE), (m) => m[1].toLowerCase())));
+function extractMentions(text2) {
+  return Array.from(new Set(Array.from(text2.matchAll(MENTION_RE), (m) => m[1].toLowerCase())));
 }
-function extractRefs(text) {
+function extractRefs(text2) {
   return Array.from(
     new Set(
-      Array.from(text.matchAll(REF_RE), (m) => Number(m[1])).filter((n) => n > 0 && Number.isSafeInteger(n))
+      Array.from(text2.matchAll(REF_RE), (m) => Number(m[1])).filter((n) => n > 0 && Number.isSafeInteger(n))
     )
   );
+}
+function localTime(ts) {
+  const dt2 = new Date(ts);
+  return new Date(+dt2 - dt2.getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace("T", " ");
+}
+function wireMessage(m) {
+  return {
+    seq: m.seq,
+    agent: m.agent,
+    text: m.text,
+    time: m.time ?? localTime(m.ts),
+    kind: m.kind === "post" ? void 0 : m.kind,
+    request_id: m.request_id,
+    channel: m.channel === "main" ? void 0 : m.channel,
+    control: m.control ?? void 0
+  };
 }
 function parseBoardLine(line) {
   try {
     const m = JSON.parse(line);
-    return m && Number.isSafeInteger(m.seq) && m.seq > 0 && typeof m.text === "string" ? m : null;
+    if (!m || !Number.isSafeInteger(m.seq) || m.seq < 1 || typeof m.text !== "string" || typeof m.agent !== "string")
+      return null;
+    const ts = new Date(m.ts ?? String(m.time).replace(" ", "T")).toISOString();
+    const control = m.control || void 0;
+    const body = control ? "" : m.text;
+    return {
+      seq: m.seq,
+      agent: m.agent,
+      text: m.text,
+      time: m.time ?? localTime(ts),
+      ts,
+      channel: m.channel || "main",
+      control,
+      kind: m.kind ?? (control ? "control" : "post"),
+      request_id: m.request_id,
+      refs: extractRefs(body),
+      mentions: extractMentions(body).filter((n) => n !== "all"),
+      all: mentionsOfRoster(body, []).all,
+      channel_mentions: extractChannelMentions(body)
+    };
   } catch {
     return null;
   }
@@ -526,52 +461,64 @@ var BoardStore = class {
   file;
   lockDir;
   constructor(runDir) {
-    ensureDir(runDir);
-    this.file = (0, import_node_path3.join)(runDir, "board.jsonl");
-    this.lockDir = (0, import_node_path3.join)(runDir, "board.jsonl.lock");
+    this.file = (0, import_node_path2.join)(runDir, "board.jsonl");
+    if ((0, import_node_fs2.existsSync)(this.file) && (0, import_node_fs2.realpathSync)(this.file) !== this.file)
+      throw new Error("Unexpected board symlink");
+    this.lockDir = (0, import_node_path2.join)(runDir, "board.jsonl.lock");
   }
   /** Allocate sequence numbers under the same lock as the append. */
   append(input) {
     return withFileLock(this.lockDir, () => {
+      if (input.request_id) {
+        const prior = this.readAll().find((m) => m.request_id === input.request_id);
+        if (prior) return prior;
+      }
       const { lastSeq, endsWithNewline } = this.tailInfo();
-      const text = input.text;
-      const rosterParsed = input.rosterNames ? mentionsOfRoster(text, input.rosterNames) : null;
-      const rawMentions = extractMentions(text).filter((m) => m.toLowerCase() !== "all");
-      const allFlag = rosterParsed ? rosterParsed.all : /(?:^|[^\w@/])@all\b/i.test(text);
-      const chMentions = extractChannelMentions(text);
+      const text2 = input.text;
+      const rosterParsed = input.rosterNames ? mentionsOfRoster(text2, input.rosterNames) : null;
+      const rawMentions = extractMentions(text2).filter((m) => m.toLowerCase() !== "all");
+      const allFlag = rosterParsed ? rosterParsed.all : /(?:^|[^\w@/])@all\b/i.test(text2);
+      const chMentions = extractChannelMentions(text2);
       const mergedMentions = Array.from(
         /* @__PURE__ */ new Set([...input.mentions ?? [], ...rosterParsed?.mentions ?? rawMentions])
       );
       const message = {
         seq: lastSeq + 1,
         ts: nowIso(),
+        request_id: input.request_id,
         agent: input.agent,
         role: input.role,
         model: input.model,
-        text,
+        text: text2,
         mentions: mergedMentions,
         ...chMentions.length > 0 ? { channel_mentions: chMentions } : {},
         ...allFlag ? { all: true } : {},
-        refs: Array.from(/* @__PURE__ */ new Set([...input.refs ?? [], ...extractRefs(text)])),
+        refs: Array.from(/* @__PURE__ */ new Set([...input.refs ?? [], ...extractRefs(text2)])),
         channel: input.channel ?? "main",
         kind: input.kind ?? (input.control ? "control" : "post"),
         ...input.control ? { control: input.control } : {}
       };
-      (0, import_node_fs3.appendFileSync)(this.file, "".concat(endsWithNewline ? "" : "\n").concat(JSON.stringify(message), "\n"), "utf8");
+      message.time = localTime(message.ts);
+      if (input.control) Object.assign(message, { mentions: [], all: false, channel_mentions: [] });
+      (0, import_node_fs2.appendFileSync)(
+        this.file,
+        "".concat(endsWithNewline ? "" : "\n").concat(JSON.stringify(wireMessage(message)), "\n"),
+        "utf8"
+      );
       return message;
     });
   }
   tailInfo() {
-    if (!(0, import_node_fs3.existsSync)(this.file)) return { lastSeq: 0, endsWithNewline: true };
-    const size = (0, import_node_fs3.statSync)(this.file).size;
+    if (!(0, import_node_fs2.existsSync)(this.file)) return { lastSeq: 0, endsWithNewline: true };
+    const size = (0, import_node_fs2.statSync)(this.file).size;
     if (size === 0) return { lastSeq: 0, endsWithNewline: true };
     const start = Math.max(0, size - TAIL_WINDOW);
     const buf = Buffer.alloc(size - start);
-    const fd2 = (0, import_node_fs3.openSync)(this.file, "r");
+    const fd2 = (0, import_node_fs2.openSync)(this.file, "r");
     try {
-      (0, import_node_fs3.readSync)(fd2, buf, 0, buf.length, start);
+      (0, import_node_fs2.readSync)(fd2, buf, 0, buf.length, start);
     } finally {
-      (0, import_node_fs3.closeSync)(fd2);
+      (0, import_node_fs2.closeSync)(fd2);
     }
     const chunk = buf.toString("utf8");
     const lines2 = chunk.split("\n");
@@ -593,16 +540,16 @@ var BoardStore = class {
    * for the next call, so a concurrent append is never half-consumed.
    */
   readFrom(offset = 0, afterSeq = 0) {
-    if (!(0, import_node_fs3.existsSync)(this.file)) return { messages: [], nextOffset: 0, lastSeq: afterSeq };
-    const size = (0, import_node_fs3.statSync)(this.file).size;
+    if (!(0, import_node_fs2.existsSync)(this.file)) return { messages: [], nextOffset: 0, lastSeq: afterSeq };
+    const size = (0, import_node_fs2.statSync)(this.file).size;
     if (offset > size) offset = 0;
     if (size === offset) return { messages: [], nextOffset: offset, lastSeq: afterSeq };
     const buf = Buffer.alloc(size - offset);
-    const fd2 = (0, import_node_fs3.openSync)(this.file, "r");
+    const fd2 = (0, import_node_fs2.openSync)(this.file, "r");
     try {
-      (0, import_node_fs3.readSync)(fd2, buf, 0, buf.length, offset);
+      (0, import_node_fs2.readSync)(fd2, buf, 0, buf.length, offset);
     } finally {
-      (0, import_node_fs3.closeSync)(fd2);
+      (0, import_node_fs2.closeSync)(fd2);
     }
     const lastNewline = buf.lastIndexOf(10);
     if (lastNewline < 0) return { messages: [], nextOffset: offset, lastSeq: afterSeq };
@@ -618,84 +565,453 @@ var BoardStore = class {
   }
 };
 function readDoc(dir, name) {
-  const doc = readJson((0, import_node_path3.join)(dir, name));
+  const doc = readJson((0, import_node_path2.join)(dir, name));
   if (!doc) throw new Error("Missing or invalid ".concat(name, " in ").concat(dir));
   return doc;
 }
-var readMembersDoc = (dir) => readDoc(dir, "members.json");
-var readOverviewDoc = (dir) => readDoc(dir, "overview.json");
+function publicRoster(d) {
+  return {
+    format_version: d.format_version,
+    swarm_id: d.swarm_id,
+    title: d.title,
+    workspace: d.workspace,
+    status: d.status,
+    created_at: d.created_at,
+    updated_at: d.updated_at,
+    channels: d.channels,
+    members: Object.fromEntries(
+      Object.entries(d.members).map(([name, m]) => [
+        name,
+        {
+          role: m.role,
+          model: m.model,
+          model_alias: m.model_alias,
+          reasoning_effort: m.reasoning_effort,
+          provider: m.provider,
+          status: m.status,
+          activity: redact(m.activity ?? ""),
+          steps: m.steps,
+          channels: m.channels,
+          last_read_seq: m.last_read_seq,
+          last_nudged_seq: m.last_nudged_seq,
+          last_park_blocked_seq: m.last_park_blocked_seq,
+          added_by: m.added_by,
+          workspace_mode: m.workspace_mode,
+          workspace: m.worktree_path,
+          branch_name: m.branch_name,
+          killed: !!m.killed,
+          conversation_id: m.conversation_id,
+          wake_mode: m.wake_mode,
+          wait_since: m.wait_since_seq ?? 0,
+          parked_at: m.wait_since,
+          updated_at: m.updated_at
+        }
+      ])
+    )
+  };
+}
+function saveMembersDoc(dir, d) {
+  const revision = (0, import_node_crypto.randomUUID)();
+  const path = (0, import_node_path2.join)(dir, ".runtime.json");
+  const runtime = readJson(path);
+  const committed = readJson((0, import_node_path2.join)(dir, "members.json"))?.revision;
+  const previous = runtime?.current.revision === committed ? runtime?.current : runtime?.previous;
+  const current = {
+    revision,
+    daemon_pid: d.daemon_pid,
+    codex_server_pid: d.codex_server_pid,
+    members: Object.fromEntries(
+      Object.entries(d.members).map(([name, m]) => [
+        name,
+        {
+          active_pid: m.active_pid,
+          session_id: m.session_id,
+          session_runtime: m.session_runtime,
+          pending_fork_session: m.pending_fork_session,
+          forked_from: m.forked_from,
+          error: m.error,
+          brief: m.brief,
+          read_seqs: m.read_seqs,
+          quota_paused_at: m.quota_paused_at,
+          claimed_seq: m.claimed_seq,
+          delivered_seq: m.delivered_seq,
+          pending_run: m.pending_run,
+          parked_turn: m.parked_turn,
+          monitor: m.monitor,
+          turns: m.turns,
+          brief_seq: m.brief_seq,
+          cleanup_pending: m.cleanup_pending
+        }
+      ])
+    )
+  };
+  atomicWriteJson(path, { current, previous });
+  atomicWriteJson((0, import_node_path2.join)(dir, "members.json"), {
+    ...publicRoster(d),
+    revision,
+    feed_size: (0, import_node_fs2.lstatSync)((0, import_node_path2.join)(dir, "board.jsonl"), { throwIfNoEntry: false })?.size ?? 0
+  });
+}
+function readMembersDoc(dir) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const d = readDoc(dir, "members.json");
+    let runtime;
+    if (d.revision) {
+      const side = readJson((0, import_node_path2.join)(dir, ".runtime.json"));
+      runtime = [side?.current, side?.previous].find((x4) => x4?.revision === d.revision);
+      if (!runtime) continue;
+      d.daemon_pid = runtime.daemon_pid;
+      d.codex_server_pid = runtime.codex_server_pid;
+    }
+    d.workspace ??= (0, import_node_path2.dirname)((0, import_node_path2.dirname)(dir));
+    d.swarm_id ??= (0, import_node_path2.basename)(dir);
+    d.status ??= "active";
+    d.title ??= "";
+    d.created_at ??= (/* @__PURE__ */ new Date(0)).toISOString();
+    d.updated_at ??= d.created_at;
+    for (const [name, m] of Object.entries(d.members)) {
+      const row = m;
+      m.role ??= name === "coordinator" ? "coordinator" : "worker";
+      m.status ??= m.killed ? "killed" : m.wake_mode ? "waiting" : "working";
+      m.activity ??= "";
+      m.provider ??= "unknown";
+      m.steps ??= 0;
+      m.last_read_seq ??= 0;
+      m.updated_at ??= d.updated_at;
+      m.worktree_path ??= row.workspace;
+      if (typeof row.wait_since === "number") {
+        m.wait_since_seq = row.wait_since;
+        m.wait_since = row.parked_at ?? null;
+      }
+      Object.assign(m, runtime?.members[name] ?? {});
+    }
+    if (!d.channels || !d.format_version || (d.feed_size ?? 0) !== ((0, import_node_fs2.lstatSync)((0, import_node_path2.join)(dir, "board.jsonl"), { throwIfNoEntry: false })?.size ?? 0))
+      reconcileControls(d, new BoardStore(dir).readAll());
+    return d;
+  }
+  throw new Error("Missing or inconsistent private runtime generation");
+}
+function reconcileControls(doc, rows) {
+  doc.channels = buildChannelRegistry(rows);
+  for (const row of rows) {
+    const c4 = row.control;
+    if (!c4?.next) continue;
+    for (const n of c4.members ?? [])
+      if (Object.hasOwn(doc.members, n) && Object.hasOwn(c4.next, n)) doc.members[n].channels = c4.next[n];
+  }
+}
 function mutateMembersDoc(dir, fn) {
-  return withFileLock((0, import_node_path3.join)(dir, "members.json.lock"), () => {
+  return withFileLock((0, import_node_path2.join)(dir, "members.json.lock"), () => {
+    recoverBatch(dir);
     const doc = readMembersDoc(dir);
+    if (doc.format_version !== 2) throw new Error("Legacy runs are read-only. Start a new swarm.");
     const result = fn(doc);
     doc.updated_at = nowIso();
-    atomicWriteJson((0, import_node_path3.join)(dir, "members.json"), doc);
+    saveMembersDoc(dir, doc);
+    (0, import_node_fs2.rmSync)((0, import_node_path2.join)(dir, ".pending.json"), { force: true });
     return result;
   });
 }
-function fitOverview(doc) {
-  const size = () => Buffer.byteLength(JSON.stringify(doc, null, 2) + "\n");
-  if (size() <= 65536) return doc;
-  doc.goal = truncate(doc.goal, 2e3);
-  if (doc.summary) doc.summary = truncate(doc.summary, 4e3);
-  for (const entries of [doc.screenshots, doc.groups, doc.attention]) {
-    while (entries.length && size() > 65536) entries.splice(0, Math.ceil(entries.length / 4));
-  }
-  return doc;
+function stageBatch(dir, doc, input) {
+  atomicWriteJson((0, import_node_path2.join)(dir, ".pending.json"), { doc, input });
 }
-function mutateOverviewDoc(dir, fn) {
-  return withFileLock((0, import_node_path3.join)(dir, "overview.json.lock"), () => {
-    const doc = readOverviewDoc(dir);
-    fn(doc);
-    doc.updated_at = nowIso();
-    atomicWriteJson((0, import_node_path3.join)(dir, "overview.json"), fitOverview(doc));
-    return doc;
-  });
-}
-function raiseAttention(dir, alert) {
-  return mutateOverviewDoc(dir, (d) => {
-    d.attention = d.attention.filter((a) => a.id !== alert.id);
-    d.attention.push({ ...alert, ts: nowIso() });
-  });
-}
-function clearAttention(dir, id2) {
-  return mutateOverviewDoc(dir, (d) => {
-    d.attention = d.attention.filter((a) => a.id !== id2);
-  });
+function recoverBatch(dir) {
+  const path = (0, import_node_path2.join)(dir, ".pending.json");
+  if (!(0, import_node_fs2.existsSync)(path)) return;
+  const { doc, input } = readDoc(dir, ".pending.json");
+  if (!input.request_id || doc.swarm_id !== (0, import_node_path2.basename)(dir) || doc.format_version !== 2)
+    throw Error("Invalid pending batch");
+  new BoardStore(dir).append(input);
+  saveMembersDoc(dir, doc);
+  (0, import_node_fs2.rmSync)(path);
 }
 function transcriptFile(dir, member) {
   if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(member)) throw new Error("Invalid transcript member");
-  return (0, import_node_path3.join)(dir, "transcripts", member + ".jsonl");
+  const file = (0, import_node_path2.join)(dir, "transcripts", member + ".jsonl");
+  for (const target of [(0, import_node_path2.dirname)(file), file]) {
+    if ((0, import_node_fs2.lstatSync)(target, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw Error("Unexpected transcript symlink");
+  }
+  return file;
 }
 function copyTranscript(dir, source, target) {
   const from = transcriptFile(dir, source);
   withFileLock(from + ".lock", () => {
-    if ((0, import_node_fs3.existsSync)(from)) (0, import_node_fs3.copyFileSync)(from, transcriptFile(dir, target));
+    if ((0, import_node_fs2.existsSync)(from)) (0, import_node_fs2.copyFileSync)(from, transcriptFile(dir, target));
   });
 }
 function appendTranscript(dir, member, event2) {
   const file = transcriptFile(dir, member);
+  ensureDir((0, import_node_path2.dirname)(file));
   withFileLock(
     file + ".lock",
-    () => (0, import_node_fs3.appendFileSync)(
-      file,
-      JSON.stringify({
-        ...event2,
-        ts: event2.ts ?? nowIso(),
-        title: event2.title && truncate(event2.title, 160),
-        text: truncate(event2.text, 8192)
-      }) + "\n"
-    )
+    () => (0, import_node_fs2.appendFileSync)(file, JSON.stringify(safeEvent({ ...event2, ts: event2.ts ?? nowIso() })) + "\n")
   );
 }
 function readTranscript(dir, member, opts = {}) {
   const file = transcriptFile(dir, member);
-  if (!(0, import_node_fs3.existsSync)(file)) return [];
-  const raw = (0, import_node_fs3.readFileSync)(file, "utf8");
+  if (!(0, import_node_fs2.existsSync)(file)) return [];
+  if ((0, import_node_fs2.realpathSync)(file) !== file) throw Error("Unexpected transcript symlink");
+  const raw = (0, import_node_fs2.readFileSync)(file, "utf8");
   const lines2 = raw.split("\n").slice(0, -1);
   const index = opts.sinceIndex ?? 0;
   const start = index < 0 ? Math.max(0, lines2.length + index) : index;
-  return lines2.slice(start, opts.limit === void 0 ? void 0 : Math.max(0, start) + opts.limit).map((l) => JSON.parse(l));
+  return lines2.slice(start, opts.limit === void 0 ? void 0 : Math.max(0, start) + opts.limit).flatMap((l) => {
+    try {
+      return [safeEvent(JSON.parse(l))];
+    } catch {
+      return [];
+    }
+  });
+}
+
+// src/watch.ts
+async function watchBoard(dir, baseline, mode, timeout) {
+  const deadline = Date.now() + timeout * 1e3;
+  const board = new BoardStore(dir);
+  const check2 = () => {
+    const d = readMembersDoc(dir), m = d.members.coordinator;
+    const all = board.readAll();
+    baseline ??= m.last_read_seq;
+    const { waking, unread } = inbox(
+      "coordinator",
+      { ...m, last_read_seq: Math.min(m.last_read_seq, baseline), wake_mode: mode },
+      all
+    );
+    const status2 = d.status === "closed" ? "swarm_closed" : waking.length ? mode : Date.now() >= deadline ? "watch_window_elapsed" : null;
+    return status2 ? { status: status2, head_seq: all.at(-1)?.seq ?? 0, swarm_dir: dir, unread_messages: unread } : null;
+  };
+  const initial = check2();
+  if (initial) return initial;
+  return new Promise((resolve6, reject) => {
+    const timer = setInterval(poll, 600), alarm = setTimeout(poll, Math.max(0, deadline - Date.now()));
+    let subscription;
+    function stop() {
+      clearInterval(timer);
+      clearTimeout(alarm);
+      subscription?.close();
+    }
+    function poll() {
+      try {
+        const r = check2();
+        if (r) {
+          stop();
+          resolve6(r);
+        }
+      } catch (e) {
+        stop();
+        reject(e);
+      }
+    }
+    try {
+      subscription = (0, import_node_fs3.watch)(dir, poll);
+      subscription.on("error", () => subscription?.close());
+    } catch {
+    }
+    poll();
+  });
+}
+
+// src/main.ts
+var import_node_fs12 = require("node:fs");
+var import_node_path11 = require("node:path");
+var import_node_util4 = require("node:util");
+
+// src/config.ts
+var import_node_fs4 = require("node:fs");
+var import_node_path3 = require("node:path");
+var ENGINE_VERSION = "1.0.0";
+var EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+var EFFORT_LABELS = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max"
+};
+function check(ok2, field) {
+  if (!ok2) throw new Error("Invalid models.json field: ".concat(field));
+}
+var string = (v8) => typeof v8 === "string" && !!v8.trim();
+var strings = (v8) => Array.isArray(v8) && v8.every(string);
+var positive = (v8) => Number.isSafeInteger(v8) && Number(v8) > 0;
+function loadConfig(root = (0, import_node_path3.resolve)(process.env.SWARM_ENGINE_ROOT || (0, import_node_path3.resolve)(__dirname, ".."))) {
+  const cfg = JSON.parse(
+    (0, import_node_fs4.readFileSync)(process.env.SWARM_MODELS_FILE || (0, import_node_path3.resolve)(root, "../models.json"), "utf8")
+  );
+  check(cfg?.version === 2, "version");
+  check(cfg.models && typeof cfg.models === "object" && !Array.isArray(cfg.models), "models");
+  check(string(cfg.default_model) && Object.hasOwn(cfg.models, cfg.default_model), "default_model");
+  for (const [alias, m] of Object.entries(cfg.models)) {
+    check(
+      string(alias) && m && ["claude", "codex"].includes(m.runtime) && m.provider === m.runtime && [m.slug, m.display_name, m.board_model].every(string) && typeof m.suggested === "boolean" && (m.reasoning_effort === void 0 || EFFORT_LEVELS.some((level) => level === m.reasoning_effort)),
+      "models.".concat(alias)
+    );
+  }
+  for (const runtime of ["claude", "codex"]) {
+    const r = cfg.runtimes?.[runtime];
+    check(
+      r && string(r.bin) && [r.base_args, r.readonly_args, r.worker_args, r.forbidden_args].every(strings),
+      "runtimes.".concat(runtime)
+    );
+    const key = runtime.toUpperCase() + "_BIN";
+    r.bin = process.env["SWARM_" + key] || r.bin;
+    assertAllowedArgs(cfg, runtime, [...r.base_args, ...r.readonly_args, ...r.worker_args]);
+    check(positive(cfg.concurrency?.per_runtime?.[runtime]), "concurrency.per_runtime.".concat(runtime));
+  }
+  check(strings(cfg.runtimes.claude.worker_allowed_tools), "worker_allowed_tools");
+  check(strings(cfg.runtimes.codex.config_overrides), "config_overrides");
+  assertAllowedArgs(cfg, "codex", cfg.runtimes.codex.config_overrides);
+  check(
+    strings(cfg.auth_isolation?.strip_env) && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"].every(
+      (k7) => cfg.auth_isolation.strip_env.includes(k7)
+    ),
+    "auth_isolation.strip_env"
+  );
+  check(positive(cfg.concurrency.max_total), "concurrency.max_total");
+  for (const key of ["doctor_probe_ms", "worker_turn_ms", "daemon_idle_exit_ms"])
+    check(positive(cfg.timeouts?.[key]), "timeouts.".concat(key));
+  check(string(cfg.quota?.pattern), "quota.pattern");
+  new RegExp(cfg.quota.pattern, "i");
+  check(
+    strings(cfg.worktree?.symlink_if_present) && cfg.worktree.symlink_if_present.every(
+      (n) => /^[\w.-]+$/.test(n) && ![".", "..", ".git", ".swarm"].includes(n)
+    ),
+    "worktree.symlink_if_present"
+  );
+  check(
+    string(cfg.worktree.commit_author?.name) && string(cfg.worktree.commit_author?.email),
+    "worktree.commit_author"
+  );
+  return { ...cfg, cliBundle: (0, import_node_path3.resolve)(root, "dist/swarm-engine.cjs") };
+}
+function normalizeEffort(raw) {
+  if (raw === void 0 || raw === null || !String(raw).trim()) return void 0;
+  const clean = String(raw).trim().toLowerCase();
+  if (!EFFORT_LEVELS.includes(clean)) {
+    throw new Error('Invalid thinking effort "'.concat(raw, '". Expected one of: ').concat(EFFORT_LEVELS.join(", ")));
+  }
+  return clean;
+}
+function applyEffort(spec, effort2) {
+  if (spec.reasoning_effort?.toLowerCase() === effort2) return spec;
+  const label = EFFORT_LABELS[effort2];
+  const display_name = /\s*\((?:low|medium|high|xhigh|max)\)\s*$/i.test(spec.display_name) ? spec.display_name.replace(/\s*\((?:low|medium|high|xhigh|max)\)\s*$/i, " (".concat(label, ")")) : "".concat(spec.display_name, " (").concat(label, ")");
+  const board_model = /-(?:low|medium|high|xhigh|max)$/i.test(spec.board_model) ? spec.board_model.replace(/-(?:low|medium|high|xhigh|max)$/i, "-".concat(effort2)) : "".concat(spec.board_model, "-").concat(effort2);
+  return { ...spec, display_name, board_model, reasoning_effort: effort2 };
+}
+function resolveModel(cfg, query, fallbackAlias, effortOverride) {
+  const effort2 = normalizeEffort(effortOverride);
+  const needle = (query?.trim() || fallbackAlias || cfg.default_model).toLowerCase();
+  const entries = Object.entries(cfg.models);
+  const findExact = (target) => entries.find(([a]) => a.toLowerCase() === target);
+  const bySlug = entries.filter(([, m]) => m.slug.toLowerCase() === needle);
+  const match = findExact(needle) ?? (effort2 ? findExact("".concat(needle, "-").concat(effort2)) : void 0) ?? findExact("".concat(needle, "-high")) ?? entries.find(([, m]) => [m.board_model, m.display_name].some((s) => s.toLowerCase() === needle)) ?? (effort2 ? bySlug.find(([, m]) => m.reasoning_effort?.toLowerCase() === effort2) : void 0) ?? bySlug.find(([, m]) => m.reasoning_effort?.toLowerCase() === "high") ?? bySlug.find(([, m]) => m.suggested) ?? bySlug[0];
+  if (!match) throw new Error('Unknown model "'.concat(needle, '"'));
+  if (!effort2) return { alias: match[0], spec: match[1] };
+  const family = match[0].replace(/-(?:low|medium|high|xhigh|max)$/i, "").toLowerCase();
+  const preset = findExact("".concat(family, "-").concat(effort2));
+  if (preset && preset[1].slug === match[1].slug && preset[1].runtime === match[1].runtime) {
+    return { alias: preset[0], spec: preset[1] };
+  }
+  return { alias: match[0], spec: applyEffort(match[1], effort2) };
+}
+function buildCleanEnv(cfg) {
+  const env = { ...process.env };
+  for (const key of cfg.auth_isolation.strip_env) delete env[key];
+  return env;
+}
+function buildWorkerEnv(cfg, readonly = false) {
+  const env = buildCleanEnv(cfg);
+  if (!readonly) {
+    const { name, email } = cfg.worktree.commit_author;
+    env.GIT_AUTHOR_NAME ??= name;
+    env.GIT_AUTHOR_EMAIL ??= email;
+    env.GIT_COMMITTER_NAME ??= name;
+    env.GIT_COMMITTER_EMAIL ??= email;
+  }
+  return env;
+}
+function assertAllowedArgs(cfg, runtime, args) {
+  const forbidden = /* @__PURE__ */ new Set([
+    ...cfg.runtimes[runtime].forbidden_args,
+    ...runtime === "claude" ? [
+      "--bare",
+      "--strict-mcp-config",
+      "--dangerously-skip-permissions",
+      "--allow-dangerously-skip-permissions"
+    ] : ["--dangerously-bypass-approvals-and-sandbox", "--yolo"]
+  ]);
+  for (const [i, arg] of args.entries())
+    if (forbidden.has(arg.split("=")[0]) || runtime === "claude" && (arg === "--permission-mode=bypassPermissions" || arg === "--permission-mode" && args[i + 1] === "bypassPermissions") || runtime === "codex" && /(?:\b|^-s)danger-full-access\b/i.test(arg))
+      throw new Error("Forbidden ".concat(runtime, " flag: ").concat(arg));
+}
+
+// src/daemon.ts
+var import_node_child_process5 = require("node:child_process");
+var import_node_fs10 = require("node:fs");
+var import_node_path8 = require("node:path");
+
+// src/roles.ts
+var import_node_fs5 = require("node:fs");
+var import_node_path4 = require("node:path");
+
+// src/monitor.ts
+var TICK_MS = 18e4;
+function observer(name) {
+  return /^(monitor|narrator)(?:-\d+)?$/.exec(name)?.[1];
+}
+function stalled(d, name, rows) {
+  const others = Object.entries(d.members).filter(([n, m]) => n !== name && !m.killed);
+  const finished = rows.filter((p) => !p.control && !observer(p.agent)).at(-1);
+  return !(finished?.agent === "coordinator" && /^\s*\[done\]/i.test(finished.text)) && others.some(([n]) => observer(n) !== "narrator") && others.every(([, m]) => ["waiting", "stopped"].includes(m.status));
+}
+function monitorDue(m, now = Date.now()) {
+  return m.role === "monitor" && !!m.monitor && !m.monitor.dormant && m.monitor.next <= now && m.quota_paused_at === void 0 && !m.killed;
+}
+function prepareTick(d, name, rows, now = Date.now()) {
+  const m = d.members[name];
+  const peers = Object.entries(d.members).filter(([n, p]) => n !== name && !p.killed);
+  const last = rows.filter((p) => !p.control && !observer(p.agent)).at(-1);
+  const signature = JSON.stringify([last?.seq, peers.map(([n, p]) => [n, p.status])]);
+  const clock = m.monitor ??= {
+    next: 0,
+    idle: 0,
+    tick: 0,
+    signature: "",
+    alerts: 0,
+    lastAlert: -3,
+    dormant: false
+  };
+  clock.next = (Math.floor(now / TICK_MS) + 1) * TICK_MS;
+  clock.tick++;
+  if (clock.signature !== signature) {
+    clock.idle = 0;
+    clock.alerts = 0;
+    clock.lastAlert = -3;
+  } else if (peers.every(([, p]) => p.status !== "working")) clock.idle++;
+  clock.signature = signature;
+  clock.dormant = !!(last?.agent === "coordinator" && /^\s*\[done\]/i.test(last.text)) || !peers.some(([n]) => observer(n) !== "narrator") || clock.idle >= 5 && (!clock.alerts || clock.alerts >= 3);
+  m.wake_mode = clock.dormant ? "anything" : "mentions";
+  return !clock.dormant;
+}
+function authorizeAlert(d, name, text2, rows) {
+  const c4 = d.members[name].monitor;
+  const targets = mentionsOfRoster(text2, Object.keys(d.members));
+  const who = targets.mentions[0];
+  if (!c4 || c4.dormant || !stalled(d, name, rows) || c4.alerts >= 3 || c4.tick - c4.lastAlert < 3 || !/^@[a-z0-9_-]+\s+\[stall\]/i.test(text2) || !/#\d+\b/.test(text2) || text2.split("@").length !== 2 || targets.all || targets.mentions.length !== 1 || observer(who) || d.members[who].killed)
+    throw Error("Monitor may only address one live member about a new whole-team stall, citing #seq");
+  c4.alerts++;
+  c4.lastAlert = c4.tick;
+}
+
+// src/roles.ts
+function rolePrompt(cfg, t) {
+  const role = observer(t.agent);
+  const intro = "You are @" + t.agent + " in a shared swarm. Your working directory is " + t.cwd + ". The only coordination tools are swarm, post_message, read_board and swarm_wait. Use this identity even after a fork. Earlier owners' plans are context only.\n";
+  if (role)
+    return intro + "This observer assignment overrides normal worker rules. Run directory: " + t.swarmDir + "\n" + (0, import_node_fs5.readFileSync)((0, import_node_path4.resolve)(cfg.cliBundle, "../../../skills/triad_" + role + "/SKILL.md"), "utf8");
+  return intro + "Start your assigned slice immediately. Do not greet or acknowledge. Stay within owned paths. Claim only unassigned work after reading the board. Honor the brief, including read-only constraints. If a permission or policy blocks a path, report the blocker and proceed only on independent work. Avoid competing builds, bound time and concurrency, and stop temporary services. Do not create commits, branches, pushes or PRs on inherit unless asked.\nRead new messages on a nudge. Cite #seq and ignore your own messages. Address only the next actor, @name or a numbered group's @prefix. Main is implicit. Use @#channel only for active named channels and @all only for team-wide action. Your first active subscription is home. Public posts are the only way to report results.\nOn multi-step parallel work send a verified [checkpoint] with stable paths, signatures and checks early, then keep working. Report a concrete blocker after about 15\u201320 calls without a passing slice. Skip routine checkpoints on a solo task. Verify against requirements and stop when they pass.\nCheck status and reuse your waiting helpers before adding independent work. Give a public brief with distinct ownership, checks and the instruction to report to you. Keep the current preset unless instructed. Verifiers report defects to authors. Integrate and verify before retiring your own helpers. Killing a parent leaves helpers alive. Kill deletes isolated checkouts. Use model on quota, capacity failure or user request.\nKeep results concise (about 1200\u20131500 characters or fewer), including files, revision, checks with counts or cited findings. Post @".concat(t.reportTo ?? "coordinator", " [done] <result> then call swarm_wait in that turn. Wait only when done or blocked. Use the highest seq actually read, never an unread head. The default wakes on mentions. mentions_only:false hears all visible posts. Never poll or ask the user directly. A normal reply stays private.");
 }
 
 // src/codex_app_server.ts
@@ -765,9 +1081,9 @@ function buildCodexThreadRequest(cfg, turn) {
           args: [cfg.cliBundle, "mcp-worker", "--swarm-dir", turn.swarmDir, "--agent", turn.agent],
           default_tools_approval_mode: "approve",
           tools: {
-            board_post: { approval_mode: "approve" },
-            board_read: { approval_mode: "approve" },
-            board_wait: { approval_mode: "approve" },
+            post_message: { approval_mode: "approve" },
+            read_board: { approval_mode: "approve" },
+            swarm_wait: { approval_mode: "approve" },
             swarm: { approval_mode: "approve" }
           }
         }
@@ -777,6 +1093,7 @@ function buildCodexThreadRequest(cfg, turn) {
   const common = {
     model: spec.slug,
     modelProvider: "openai",
+    ...!turn.readonly && { developerInstructions: rolePrompt(cfg, turn) },
     cwd,
     approvalPolicy: "never",
     sandbox: turn.readonly ? "read-only" : "workspace-write",
@@ -811,17 +1128,17 @@ function reduceCodexAppServerNotification(method, params) {
   const p = obj(params);
   const i = obj(p.item);
   const out = { events: [] };
-  function add(kind, text, title) {
-    if (text.trim()) out.events.push({ kind, text, title, ts: nowIso() });
+  function add(kind, text2, title) {
+    if (text2.trim()) out.events.push({ kind, text: text2, title, ts: nowIso() });
   }
-  const tool = [str(i.server) || str(i.namespace), str(i.tool)].filter(Boolean).join(".");
+  const tool2 = [str(i.server) || str(i.namespace), str(i.tool)].filter(Boolean).join(".");
   switch (method) {
     case "thread/started":
       out.session_id = str(obj(p.thread).id) || void 0;
       break;
     case "item/started":
       if (i.type === "commandExecution") out.activity = "Running " + str(i.command);
-      else if (tool) out.activity = "Calling " + tool;
+      else if (tool2) out.activity = "Calling " + tool2;
       else if (i.type === "reasoning") out.activity = "Reasoning";
       else if (i.type === "agentMessage") out.activity = "Drafting response";
       break;
@@ -851,7 +1168,7 @@ function reduceCodexAppServerNotification(method, params) {
           break;
         case "mcpToolCall":
         case "dynamicToolCall":
-          add("tool_use", describe(i.arguments), tool);
+          add("tool_use", describe(i.arguments), tool2);
           break;
         case "webSearch":
           add("tool_use", describe(i.query ?? i.action), "web_search");
@@ -860,6 +1177,8 @@ function reduceCodexAppServerNotification(method, params) {
           add("thinking", str(i.text), "Plan");
           break;
       }
+      if (out.events.length && (i.status === "failed" || i.error || Number(i.exitCode) > 0))
+        out.events.at(-1).status = "ERROR";
       break;
     case "error": {
       const detail = errorDetail(p.error) || "Codex error";
@@ -924,15 +1243,17 @@ var Connection = class {
       stdio: ["pipe", "pipe", "pipe"]
     });
     this.child = child;
-    this.exited = new Promise((resolve5) => {
+    this.exited = new Promise((resolve6) => {
       const finish = (reason) => {
         if (this.failure) return;
-        this.failure = new Error(["Codex app-server " + reason, this.stderr.trim()].filter(Boolean).join(": "));
+        this.failure = new Error(
+          ["Codex app-server " + reason, this.stderr.trim()].filter(Boolean).join(": ")
+        );
         for (const pending of this.pending.values()) pending.reject(this.failure);
         this.pending.clear();
         for (const sub of this.subscriptions.values()) sub.failed(this.failure);
         this.subscriptions.clear();
-        resolve5();
+        resolve6();
         onExit();
       };
       child.once("error", (err) => finish(err.message));
@@ -989,7 +1310,7 @@ var Connection = class {
   request(method, params, timeout = 3e4) {
     if (this.failure) return Promise.reject(this.failure);
     const id2 = this.nextId++;
-    return new Promise((resolve5, reject) => {
+    return new Promise((resolve6, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id2);
         reject(new Error("Codex " + method + " timed out"));
@@ -997,7 +1318,7 @@ var Connection = class {
       this.pending.set(id2, {
         resolve: (value) => {
           clearTimeout(timer);
-          resolve5(value);
+          resolve6(value);
         },
         reject: (err) => {
           clearTimeout(timer);
@@ -1049,7 +1370,7 @@ var CodexAppServer = class {
     server.users++;
     let threadId;
     let turnId;
-    let text = "";
+    let text2 = "";
     let failure;
     let cancelled;
     let timedOut = false;
@@ -1057,12 +1378,12 @@ var CodexAppServer = class {
     let reset = false;
     let grace;
     let finish;
-    const done = new Promise((resolve5) => {
+    const done = new Promise((resolve6) => {
       finish = (error2) => {
         if (settled) return;
         settled = true;
         failure = error2;
-        resolve5();
+        resolve6();
       };
     });
     function interrupt() {
@@ -1101,7 +1422,7 @@ var CodexAppServer = class {
       const id2 = str(params.turnId) || str(obj(params.turn).id);
       if (id2 !== turnId) return;
       const result = reduceCodexAppServerNotification(method, params);
-      if (result.text !== void 0) text = result.text;
+      if (result.text !== void 0) text2 = result.text;
       if (result.error) failure = result.error;
       try {
         if (!cancelled) {
@@ -1127,7 +1448,10 @@ var CodexAppServer = class {
       threadId = thread.id;
       if (cancelled) return finish(cancelled);
       server.subscriptions.set(threadId, { notify, failed: (err) => finish(err.message) });
-      const result = await server.request("turn/start", buildCodexTurnStartParams(threadId, turn, turn.prompt));
+      const result = await server.request(
+        "turn/start",
+        buildCodexTurnStartParams(threadId, turn, turn.prompt)
+      );
       turnId = result.turn?.id;
       if (!turnId) throw new Error("Codex returned no turn ID");
       if (cancelled) interrupt();
@@ -1149,7 +1473,7 @@ var CodexAppServer = class {
       if (reset) await server.exited;
     }
     const error = cancelled ?? failure;
-    return { ok: !error, text: text.trim(), session_id: threadId, error, timedOut };
+    return { ok: !error, text: text2.trim(), session_id: threadId, error, timedOut };
   }
   async close() {
     await this.connection?.close();
@@ -1157,14 +1481,14 @@ var CodexAppServer = class {
 };
 
 // src/swarm_ops.ts
-var import_node_crypto = require("node:crypto");
-var import_node_fs5 = require("node:fs");
-var import_node_path5 = require("node:path");
+var import_node_crypto2 = require("node:crypto");
+var import_node_fs7 = require("node:fs");
+var import_node_path6 = require("node:path");
 
 // src/workspace_mgr.ts
 var import_node_child_process2 = require("node:child_process");
-var import_node_fs4 = require("node:fs");
-var import_node_path4 = require("node:path");
+var import_node_fs6 = require("node:fs");
+var import_node_path5 = require("node:path");
 function git(cwd, ...args) {
   return (0, import_node_child_process2.execFileSync)("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trimEnd();
 }
@@ -1175,33 +1499,34 @@ function probe(cwd, ...args) {
 function ensureGitExclude(cwd, names = []) {
   const common = probe(cwd, "rev-parse", "--git-common-dir");
   if (!common) return;
-  const file = (0, import_node_path4.resolve)(cwd, common, "info/exclude");
+  const file = (0, import_node_path5.resolve)(cwd, common, "info/exclude");
   withFileLock(file + ".swarm-lock", () => {
-    const raw = (0, import_node_fs4.existsSync)(file) ? (0, import_node_fs4.readFileSync)(file, "utf8") : "";
+    const raw = (0, import_node_fs6.existsSync)(file) ? (0, import_node_fs6.readFileSync)(file, "utf8") : "";
     const prefix = git(cwd, "rev-parse", "--show-prefix");
     const wanted = ["/.swarm/", ...prefix ? ["/".concat(prefix, ".swarm/")] : [], ...names.map((name) => "/" + name)];
     const missing = wanted.filter((line) => !raw.split(/\r?\n/).includes(line));
     if (missing.length)
-      (0, import_node_fs4.appendFileSync)(file, (raw && !raw.endsWith("\n") ? "\n" : "") + missing.join("\n") + "\n");
+      (0, import_node_fs6.appendFileSync)(file, (raw && !raw.endsWith("\n") ? "\n" : "") + missing.join("\n") + "\n");
   });
 }
 function memberPath(swarmDir, member) {
   if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(member)) throw new Error("Invalid workspace member");
-  const parent = (0, import_node_path4.join)(swarmDir, "worktrees");
-  if ((0, import_node_fs4.lstatSync)(parent).isSymbolicLink()) throw new Error("Unexpected worktrees symlink");
-  return (0, import_node_path4.resolve)(parent, member);
+  const parent = (0, import_node_path5.join)(swarmDir, "worktrees");
+  if ((0, import_node_fs6.lstatSync)(parent).isSymbolicLink()) throw new Error("Unexpected worktrees symlink");
+  return (0, import_node_path5.resolve)(parent, member);
 }
-function copyFolder(source, path) {
+function copyFolder(source, path, omitSymlinks) {
   let entries = 0, bytes = 0;
-  (0, import_node_fs4.mkdirSync)(path);
-  for (const name of (0, import_node_fs4.readdirSync)(source)) {
+  (0, import_node_fs6.mkdirSync)(path);
+  for (const name of (0, import_node_fs6.readdirSync)(source)) {
     if (name === ".swarm" || name === ".git") continue;
-    (0, import_node_fs4.cpSync)((0, import_node_path4.join)(source, name), (0, import_node_path4.join)(path, name), {
+    (0, import_node_fs6.cpSync)((0, import_node_path5.join)(source, name), (0, import_node_path5.join)(path, name), {
       recursive: true,
       verbatimSymlinks: true,
       filter(file) {
-        if ([".swarm", ".git"].includes((0, import_node_path4.basename)(file))) return false;
-        const stat = (0, import_node_fs4.lstatSync)(file);
+        if ([".swarm", ".git"].includes((0, import_node_path5.basename)(file))) return false;
+        const stat = (0, import_node_fs6.lstatSync)(file);
+        if (stat.isSymbolicLink() && omitSymlinks.includes((0, import_node_path5.basename)(file))) return false;
         if (stat.isFile()) bytes += stat.size;
         if (++entries > 1e5 || bytes > 4 * 1024 ** 3)
           throw new Error("Workspace exceeds isolated copy limits");
@@ -1241,36 +1566,39 @@ function copyLocalChanges(root, path) {
     maxBuffer
   });
   for (const name of files.split("\0")) {
-    if (!name || name.split(import_node_path4.sep).includes(".swarm")) continue;
-    const source = (0, import_node_path4.join)(root, name);
-    if ((0, import_node_fs4.lstatSync)(source).isDirectory()) continue;
-    (0, import_node_fs4.cpSync)(source, (0, import_node_path4.join)(path, name), { verbatimSymlinks: true });
+    if (!name || name.split(import_node_path5.sep).includes(".swarm")) continue;
+    const source = (0, import_node_path5.join)(root, name);
+    if ((0, import_node_fs6.lstatSync)(source).isDirectory()) continue;
+    (0, import_node_fs6.cpSync)(source, (0, import_node_path5.join)(path, name), { verbatimSymlinks: true });
   }
 }
 function provisionMemberWorkspace(workspace, swarmDir, member, mode, symlinks, callerCwd) {
   if (mode === "inherit") return { path: callerCwd || workspace, branch: null };
-  const head = probe(workspace, "rev-parse", "--verify", "HEAD");
+  const base = callerCwd || workspace;
+  const head = probe(base, "rev-parse", "--verify", "HEAD");
   const path = memberPath(swarmDir, member);
-  if ((0, import_node_fs4.lstatSync)(path, { throwIfNoEntry: false })) throw new Error("Workspace already exists: ".concat(path));
-  const branch = "swarm/".concat((0, import_node_path4.basename)(swarmDir), "/").concat(member);
+  if ((0, import_node_fs6.lstatSync)(path, { throwIfNoEntry: false })) throw new Error("Workspace already exists: ".concat(path));
+  const branch = "swarm/".concat((0, import_node_path5.basename)(swarmDir), "/").concat(member);
   try {
     if (!head) {
-      copyFolder(workspace, path);
+      copyFolder(base, path, mode === "branch" ? symlinks : []);
       return { path, branch: null };
     }
-    const root = git(workspace, "rev-parse", "--show-toplevel");
-    const deps = symlinks.filter((name) => (0, import_node_fs4.existsSync)((0, import_node_path4.join)(root, name)) && !git(root, "ls-files", "--", name));
+    const root = git(base, "rev-parse", "--show-toplevel");
+    const deps = symlinks.filter(
+      (name) => (0, import_node_fs6.existsSync)((0, import_node_path5.join)(root, name)) && !git(root, "ls-files", "--", name)
+    );
     ensureGitExclude(root, deps);
     if (mode === "share") git(root, "worktree", "add", "-b", branch, path, head);
     else {
-      git(workspace, "clone", "--local", "--no-hardlinks", "--", root, path);
+      git(base, "clone", "--local", "--no-hardlinks", "--", root, path);
       git(path, "checkout", "-b", branch, head);
       ensureGitExclude(path, deps);
     }
     copyLocalChanges(root, path);
-    for (const name of deps) {
-      const dest = (0, import_node_path4.join)(path, name);
-      if (!(0, import_node_fs4.lstatSync)(dest, { throwIfNoEntry: false })) (0, import_node_fs4.symlinkSync)((0, import_node_path4.join)(root, name), dest, "dir");
+    for (const name of mode === "share" ? deps : []) {
+      const dest = (0, import_node_path5.join)(path, name);
+      if (!(0, import_node_fs6.lstatSync)(dest, { throwIfNoEntry: false })) (0, import_node_fs6.symlinkSync)((0, import_node_path5.join)(root, name), dest, "dir");
     }
     return { path, branch };
   } catch (err) {
@@ -1279,42 +1607,34 @@ function provisionMemberWorkspace(workspace, swarmDir, member, mode, symlinks, c
   }
 }
 function cleanupMemberWorkspace(workspace, swarmDir, member, mode, worktreePath) {
-  if (mode === "inherit" || !worktreePath || (0, import_node_path4.resolve)(worktreePath) === (0, import_node_path4.resolve)(workspace)) return;
+  if (mode === "inherit" || !worktreePath || (0, import_node_path5.resolve)(worktreePath) === (0, import_node_path5.resolve)(workspace)) return;
   const path = memberPath(swarmDir, member);
-  if ((0, import_node_path4.resolve)(worktreePath) !== path || (0, import_node_fs4.realpathSync)(swarmDir) !== (0, import_node_path4.join)((0, import_node_fs4.realpathSync)(workspace), ".swarm", (0, import_node_path4.basename)(swarmDir)))
+  if ((0, import_node_path5.resolve)(worktreePath) !== path || (0, import_node_fs6.realpathSync)(swarmDir) !== (0, import_node_path5.join)((0, import_node_fs6.realpathSync)(workspace), ".swarm", (0, import_node_path5.basename)(swarmDir)))
     throw new Error("Unexpected worktree location");
-  if (mode === "share") probe(workspace, "worktree", "remove", "--force", path);
-  (0, import_node_fs4.rmSync)(path, { recursive: true, force: true });
+  if (mode === "share" && (0, import_node_fs6.existsSync)((0, import_node_path5.join)(path, ".git"))) probe(path, "worktree", "remove", "--force", path);
+  (0, import_node_fs6.rmSync)(path, { recursive: true, force: true });
 }
 
 // src/swarm_ops.ts
 function initSwarm({
   workspace,
   title = "",
-  swarmId = (0, import_node_crypto.randomUUID)()
+  swarmId = (0, import_node_crypto2.randomUUID)()
 }) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(swarmId)) throw new Error("Invalid swarm ID");
-  workspace = (0, import_node_fs5.realpathSync)(workspace);
+  workspace = (0, import_node_fs7.realpathSync)(workspace);
   ensureGitExclude(workspace);
-  const parent = ensureDir((0, import_node_path5.join)(workspace, ".swarm"));
-  if ((0, import_node_fs5.realpathSync)(parent) !== parent) throw new Error("Unexpected .swarm symlink");
-  const dir = (0, import_node_path5.join)(parent, swarmId);
-  (0, import_node_fs5.mkdirSync)(dir);
+  const parent = ensureDir((0, import_node_path6.join)(workspace, ".swarm"));
+  if ((0, import_node_fs7.realpathSync)(parent) !== parent) throw new Error("Unexpected .swarm symlink");
+  const dir = (0, import_node_path6.join)(parent, swarmId);
+  (0, import_node_fs7.mkdirSync)(dir);
   try {
-    for (const name of ["transcripts", "worktrees", "logs", "scratch"]) ensureDir((0, import_node_path5.join)(dir, name));
-    (0, import_node_fs5.writeFileSync)((0, import_node_path5.join)(dir, "board.jsonl"), "");
-    (0, import_node_fs5.writeFileSync)((0, import_node_path5.join)(dir, "logs/daemon.log"), "");
+    for (const name of ["transcripts", "worktrees", "logs", "scratch"]) ensureDir((0, import_node_path6.join)(dir, name));
+    (0, import_node_fs7.writeFileSync)((0, import_node_path6.join)(dir, "board.jsonl"), "");
+    (0, import_node_fs7.writeFileSync)((0, import_node_path6.join)(dir, "logs/daemon.log"), "");
     const ts = nowIso();
-    atomicWriteJson((0, import_node_path5.join)(dir, "overview.json"), {
-      version: 1,
-      goal: title,
-      as_of_seq: 0,
-      groups: [],
-      screenshots: [],
-      attention: [],
-      updated_at: ts
-    });
-    atomicWriteJson((0, import_node_path5.join)(dir, "members.json"), {
+    saveMembersDoc(dir, {
+      format_version: 2,
       swarm_id: swarmId,
       workspace,
       title,
@@ -1325,6 +1645,7 @@ function initSwarm({
       members: {
         coordinator: {
           role: "coordinator",
+          conversation_id: (0, import_node_crypto2.randomUUID)(),
           model: "antigravity",
           provider: "antigravity",
           status: "working",
@@ -1337,7 +1658,7 @@ function initSwarm({
       }
     });
   } catch (err) {
-    (0, import_node_fs5.rmSync)(dir, { recursive: true, force: true });
+    (0, import_node_fs7.rmSync)(dir, { recursive: true, force: true });
     throw err;
   }
   return { ok: true, swarm_id: swarmId, swarm_dir: dir, workspace };
@@ -1353,7 +1674,7 @@ function active(d, name) {
   return m;
 }
 function markWorking(m) {
-  if (m.status === "waiting")
+  if (m.status === "waiting" || m.status === "stopped")
     Object.assign(m, {
       status: "working",
       wait_since: null,
@@ -1363,18 +1684,38 @@ function markWorking(m) {
 }
 function appendPost(d, opts, control) {
   const { swarmDir, agent } = opts;
-  const text = opts.text?.trim();
-  if (!text) throw new Error("Empty post");
-  const target = (opts.channel || "main").trim().toLowerCase().replace(/^#/, "");
-  const channel = target === "main" ? target : validateChannelName(target);
-  if (channel !== target) throw new Error("Invalid channel name");
+  const text2 = opts.text?.trim();
+  if (!text2) throw new Error("Empty post");
   if (d.status === "closed") throw new Error("Swarm is closed");
   const sender = ["system", "user"].includes(agent) ? void 0 : active(d, agent);
-  if (d.channels.some((c4) => c4.name === channel && c4.archived)) throw new Error("Channel is archived");
   const board = new BoardStore(swarmDir);
+  const channel = opts.channel ?? home(d, sender?.channels);
+  if (channel !== "main" && !control) checkChannel(d, channel);
+  if (!control && opts.kind !== "brief" && Buffer.byteLength(opts.text) > 65536)
+    throw Error("Post exceeds 65,536 bytes");
+  const warnings = [];
+  if (!control && opts.kind !== "brief") {
+    if (sender?.role === "narrator") throw Error("Narrator cannot post");
+    if (sender?.role === "monitor") authorizeAlert(d, agent, text2, board.readAll());
+    if (extractChannelMentions(text2).includes("main"))
+      throw Error("@#main is not a channel mention. Address a member or use @all.");
+    const plain = text2.replace(/```[\s\S]*?```|`[^`]+`|^>.*$/gm, "");
+    if (/@<[^>]+>|@\{[^}]+\}/.test(plain)) throw Error("Replace mention placeholders with member names");
+    for (const ch2 of extractChannelMentions(plain))
+      if (!d.channels.some((c4) => c4.name === ch2 && !c4.archived))
+        warnings.push("Unknown or archived channel @#" + ch2);
+    for (const n of extractMentions(plain)) {
+      if (n === "all") continue;
+      const group = groupNames(d, n);
+      if (!group.length) warnings.push("Unknown member @" + n);
+      else if (group.every((name) => d.members[name].killed)) warnings.push("Retired member @" + n);
+      else if (group.every((name) => d.members[name].quota_paused_at !== void 0))
+        warnings.push("Paused member @" + n);
+    }
+  }
   const message = board.append({
     ...opts,
-    text,
+    text: text2,
     channel,
     role: opts.role ?? sender?.role,
     model: opts.model ?? sender?.model,
@@ -1395,10 +1736,18 @@ function appendPost(d, opts, control) {
     d.members[n].last_nudged_seq = message.seq;
     if (n === "coordinator") markWorking(d.members[n]);
   }
-  mutateOverviewDoc(swarmDir, (o) => {
-    o.as_of_seq = message.seq;
-  });
-  return { ok: true, message, woke_members, channels: d.channels };
+  return { ok: true, message, warnings, woke_members, channels: d.channels };
+}
+function groupNames(d, name) {
+  return Object.keys(d.members).filter((n) => n === name || n.replace(/-\d+$/, "") === name);
+}
+function checkChannel(d, channel) {
+  validateChannelName(channel);
+  const c4 = d.channels.find((c6) => c6.name === channel);
+  if (!c4 || c4.archived) throw Error("Unknown or archived channel #" + channel);
+}
+function home(d, channels) {
+  return channels?.find((ch2) => d.channels.some((c4) => c4.name === ch2 && !c4.archived)) ?? "main";
 }
 function boardPost(opts) {
   return mutateMembersDoc(opts.swarmDir, (d) => appendPost(d, opts));
@@ -1406,12 +1755,38 @@ function boardPost(opts) {
 function boardRead(opts) {
   const read = (d) => {
     const m = getMember(d, opts.agent);
+    if (m.killed) throw Error("Member killed");
     for (const n of [opts.limit, opts.sinceSeq])
       if (n !== void 0 && (!Number.isSafeInteger(n) || n < 0)) throw new Error("Invalid read parameter");
     const all = new BoardStore(opts.swarmDir).readAll();
     const view = computeMemberBoardView(opts.agent, m, all);
     const channel = opts.channel?.toLowerCase().replace(/^#/, "");
-    const messages = (opts.unreadOnly ? view.unread : view.visible).filter((msg) => msg.seq > (opts.sinceSeq ?? 0) && (!channel || msg.channel === channel)).slice(0, Math.min(500, Math.max(0, opts.limit ?? 100)));
+    const pool = channel ? all.filter((msg) => channel === "*" || msg.channel === channel) : opts.unreadOnly ? view.unread : view.visible;
+    const selected = opts.seqs ? new Set(opts.seqs) : null;
+    const matches = selected ? all.filter((m8) => selected.has(m8.seq)) : pool.filter((msg) => msg.seq > (opts.sinceSeq ?? 0));
+    const limit = opts.limit ?? 20;
+    const backwards = !selected && opts.sinceSeq === void 0 && !opts.unreadOnly;
+    const page = selected ? matches : backwards ? matches.slice(Math.max(0, matches.length - limit)) : matches.slice(0, limit);
+    const messages = [];
+    let bytes = 0;
+    for (const msg of backwards ? page.reverse() : page) {
+      bytes += Buffer.byteLength(JSON.stringify(msg));
+      if (bytes > 1024 * 1024 && messages.length) break;
+      messages.push(msg);
+    }
+    if (backwards) messages.reverse();
+    const notes = [];
+    if (matches.length > messages.length)
+      notes.push(
+        "Showing " + messages.length + " of " + matches.length + " posts. Page with since set to the last seq actually read."
+      );
+    const missed = inbox(opts.agent, { ...m, wake_mode: "mentions" }, all).waking.filter(
+      (x4) => !messages.includes(x4)
+    );
+    if (missed.length)
+      notes.push(
+        "Missed mentions: " + missed.slice(0, 10).map((x4) => "#" + x4.seq).join(", ") + ". Read with seqs."
+      );
     if (opts.markRead !== false) {
       if (opts.agent === "coordinator") markWorking(m);
       if (messages.length) {
@@ -1429,27 +1804,12 @@ function boardRead(opts) {
       messages,
       last_read_seq: m.last_read_seq,
       head_seq: all.at(-1)?.seq ?? 0,
+      note: notes.join(" ") || void 0,
       unread_before: view.unreadCount,
       channels: view.registry
     };
   };
-  return opts.markRead === false ? read(readMembersDoc(opts.swarmDir)) : mutateMembersDoc(opts.swarmDir, read);
-}
-function inbox(name, m, all) {
-  if (!all.length || m.last_read_seq >= all[all.length - 1].seq || m.killed) return { unread: [], waking: [] };
-  const view = computeMemberBoardView(name, m, all);
-  const sets = channelsAtEachMessage(name, m.channels, all);
-  const activeAt = activeChannelsAtEachMessage(view.registry, all);
-  const indices = new Map(all.map((msg, i) => [msg.seq, i]));
-  const waking = view.unread.filter((msg) => {
-    if (m.quota_paused_at !== void 0) return msg.seq > m.quota_paused_at && msg.kind !== "system";
-    const i = indices.get(msg.seq);
-    const member = { ...m, channels: sets[i] };
-    if (!extractChannelMentions(msg.text).length) return messageWakesMember(name, member, msg, view.registry);
-    const registry = view.registry.filter((ch2) => activeAt[i]?.(ch2.name)).map((ch2) => ({ ...ch2, archived: false }));
-    return messageWakesMember(name, member, msg, registry);
-  });
-  return { unread: view.unread, waking };
+  return opts.markRead === false || readMembersDoc(opts.swarmDir).format_version !== 2 ? read(readMembersDoc(opts.swarmDir)) : mutateMembersDoc(opts.swarmDir, read);
 }
 async function boardWait(opts) {
   const { swarmDir, agent } = opts;
@@ -1476,13 +1836,17 @@ async function boardWait(opts) {
           agent,
           {
             ...rec,
-            last_read_seq: baseline,
+            last_read_seq: Math.min(baseline, Math.max(rec.last_read_seq, rec.claimed_seq ?? 0)),
             wake_mode: mode,
-            read_seqs: opts.sinceSeq === void 0 ? rec.read_seqs : void 0
+            read_seqs: rec.read_seqs
           },
           msgs
         );
+        if (baseline > head) throw Error("Cannot wait beyond board head");
         const woke = waking.length > 0;
+        rec.parked_turn = !woke && rec.claimed_seq !== void 0;
+        rec.wait_since_seq = baseline;
+        if (woke) rec.last_park_blocked_seq = waking[0].seq;
         Object.assign(rec, {
           status: woke ? "working" : "waiting",
           wake_mode: mode,
@@ -1490,11 +1854,14 @@ async function boardWait(opts) {
           activity: woke ? "Reading board" : "Waiting on board",
           updated_at: nowIso()
         });
-        if (woke) {
-          rec.last_read_seq = Math.max(rec.last_read_seq, head);
-          delete rec.read_seqs;
-        }
-        return { ok: true, woke, parked: !woke, head_seq: head, messages: woke ? unread : [], wake_mode: mode };
+        return {
+          ok: true,
+          woke,
+          parked: !woke,
+          head_seq: head,
+          messages: woke ? unread : [],
+          wake_mode: mode
+        };
       });
       if (!result) continue;
       if (result.woke || opts.park || opts.timeoutMs === 0) return result;
@@ -1513,6 +1880,7 @@ function swarmManage(input) {
   const { caller, swarmDir, action } = input;
   const cfg = input.cfg ?? loadConfig();
   const board = new BoardStore(swarmDir);
+  if (caller !== "coordinator") active(readMembersDoc(swarmDir), caller);
   if (action === "models")
     return {
       ok: true,
@@ -1558,18 +1926,18 @@ function swarmManage(input) {
   }
   return mutateMembersDoc(swarmDir, (d) => {
     const parent = active(d, caller);
+    if (parent.role === "monitor" || parent.role === "narrator")
+      throw Error("Observer cannot manage the roster");
+    if (caller === "coordinator") markWorking(parent);
     if (action === "title") {
       if (caller !== "coordinator" || !input.title?.trim())
         throw new Error("A title and coordinator permission are required");
       d.title = input.title.trim();
-      mutateOverviewDoc(swarmDir, (o) => {
-        if (!o.goal) o.goal = d.title;
-      });
       return { ok: true, action, title: d.title };
     }
     if (action === "add") {
       const base = workerName(input.name);
-      const mode = input.workspaceMode ?? input.workspace_mode ?? input.workspace ?? "inherit";
+      const mode = input.workspace ?? "inherit";
       if (!["inherit", "share", "branch"].includes(mode)) throw new Error("Invalid workspace mode");
       const effortInput = input.effort ?? input.reasoning_effort;
       const { spec, alias } = resolveModel(
@@ -1578,21 +1946,31 @@ function swarmManage(input) {
         parent.model_alias,
         effortInput ?? (!input.model ? parent.reasoning_effort : void 0)
       );
-      const source = input.fork && active(d, input.fork);
+      const source = input.fork && getMember(d, input.fork);
       const tasks = input.tasks;
       if (tasks !== void 0 && (!Array.isArray(tasks) || tasks.some((task) => typeof task !== "string")))
         throw new Error("Invalid tasks");
       const count = tasks?.length ?? input.n ?? 1;
-      if (!Number.isSafeInteger(count) || count < 1 || tasks && input.n !== void 0)
+      if (!Number.isSafeInteger(count) || count < 1 || count > 1e4 || tasks && input.n !== void 0 && input.n !== count)
         throw new Error("Invalid shard count");
       const brief = input.brief?.trim() || "";
+      const role = observer(base) ?? "worker";
+      if (role !== "worker" && (caller !== "coordinator" || count !== 1 || Object.values(d.members).some((m) => m.role === role && !m.killed)))
+        throw Error("Only one live observer of each role is allowed");
+      const channels = role !== "worker" ? ["*"] : input.channels ?? (caller === "coordinator" ? [] : (parent.channels ?? []).filter(
+        (ch3) => d.channels.some((c4) => c4.name === ch3 && !c4.archived)
+      ));
+      for (const ch3 of channels) if (ch3 !== "*" || role === "worker") checkChannel(d, ch3);
+      const body = ["@" + base, brief, tasks?.map((task, i) => String(i + 1) + ". " + task).join("\n")].filter(Boolean).join(" ");
+      if (Buffer.byteLength(body) > 262144) throw Error("Brief exceeds 262144 bytes");
       const shards = Array.from({ length: count }, (_, i) => {
         const name = workerName(tasks || count > 1 ? "".concat(base, "-").concat(i + 1) : base);
         if (Object.hasOwn(d.members, name))
           throw new Error("@".concat(name, " already exists (").concat(d.members[name].status, ")"));
         const task = tasks?.[i]?.trim();
         if (!task && tasks || !task && !brief) throw new Error("Assignment requires a brief or task");
-        return { name, brief: [brief, task].filter(Boolean).join("\n") };
+        const slice = !task && count > 1 ? "Copy " + (i + 1) + " of " + count + ". Unless assigned otherwise, take zero-based items whose index modulo " + count + " is " + i + "." : task;
+        return { name, brief: [brief, slice].filter(Boolean).join("\n") };
       });
       const head = board.headSeq();
       const added = [];
@@ -1608,7 +1986,11 @@ function swarmManage(input) {
             parent.worktree_path
           );
           d.members[name] = {
-            role: caller === "coordinator" ? "worker" : "helper",
+            role,
+            conversation_id: (0, import_node_crypto2.randomUUID)(),
+            channels: [...new Set(channels)],
+            brief_seq: head + 1,
+            pending_run: "assignment",
             model: spec.board_model,
             model_alias: alias,
             reasoning_effort: spec.reasoning_effort ?? null,
@@ -1616,7 +1998,8 @@ function swarmManage(input) {
             status: "waiting",
             activity: "Waiting on board",
             steps: 0,
-            last_read_seq: head,
+            last_read_seq: head + 1,
+            wait_since_seq: head + 1,
             wake_mode: "mentions",
             added_by: caller,
             wait_since: nowIso(),
@@ -1630,10 +2013,10 @@ function swarmManage(input) {
           };
           added.push(name);
           if (input.fork === "coordinator") {
-            const history = board.readAll().filter((msg) => !msg.control).slice(-16);
+            const history = board.readAll().filter((msg2) => !msg2.control).slice(-16);
             appendTranscript(swarmDir, name, {
               kind: "system",
-              text: [d.title, ...history.map((msg) => "[#".concat(msg.seq, " @").concat(msg.agent, "] ").concat(msg.text))].join("\n")
+              text: [d.title, ...history.map((msg2) => "[#".concat(msg2.seq, " @").concat(msg2.agent, "] ").concat(msg2.text))].join("\n")
             });
           } else if (input.fork) copyTranscript(swarmDir, input.fork, name);
           appendTranscript(swarmDir, name, { kind: "system", text: "Assignment from @".concat(caller, ": ").concat(brief2) });
@@ -1641,17 +2024,28 @@ function swarmManage(input) {
       } catch (err) {
         for (const n of added) {
           cleanupMemberWorkspace(d.workspace, swarmDir, n, mode, d.members[n].worktree_path);
-          (0, import_node_fs5.rmSync)((0, import_node_path5.join)(swarmDir, "transcripts", n + ".jsonl"), { force: true });
+          (0, import_node_fs7.rmSync)((0, import_node_path6.join)(swarmDir, "transcripts", n + ".jsonl"), { force: true });
         }
         throw err;
       }
-      const posts = shards.map(
-        (s) => appendPost(d, { swarmDir, agent: caller, text: "@".concat(s.name, " ").concat(s.brief) }).message.seq
-      );
+      const channel = home(d, channels);
+      const msg = {
+        request_id: (0, import_node_crypto2.randomUUID)(),
+        agent: caller,
+        text: body,
+        kind: "brief",
+        channel,
+        rosterNames: Object.keys(d.members)
+      };
+      if (parent.last_read_seq === head) parent.last_read_seq = head + 1;
+      if (caller === "coordinator") markWorking(parent);
+      stageBatch(swarmDir, d, msg);
+      const posts = [board.append(msg).seq];
       return {
         ok: true,
         action,
         added,
+        channel,
         posts,
         model: spec.board_model,
         model_alias: alias,
@@ -1662,40 +2056,46 @@ function swarmManage(input) {
     }
     if (action === "model" || action === "kill") {
       const name = input.name ?? (action === "model" ? caller : "");
-      const m = getMember(d, name);
-      if (name === "coordinator" || m.provider === "system") throw new Error("Expected a CLI worker");
-      if (caller !== "coordinator" && m.added_by !== caller && !(action === "model" && name === caller))
-        throw new Error("Permission denied");
       if (action === "kill") {
-        if (!m.killed) {
-          if (m.active_pid) killProcessTree(m.active_pid);
-          cleanupMemberWorkspace(d.workspace, swarmDir, name, m.workspace_mode ?? "inherit", m.worktree_path);
-          if (m.workspace_mode !== "inherit") {
-            for (const peer of Object.values(d.members)) {
-              if (peer.workspace_mode === "inherit" && peer.worktree_path === m.worktree_path)
-                peer.worktree_path = d.workspace;
-            }
-          }
-          Object.assign(m, {
+        const names = groupNames(d, name);
+        if (!names.length) throw Error("Unknown member @" + name);
+        for (const n of names) {
+          const m8 = getMember(d, n);
+          if (n === "coordinator" || m8.provider === "system" || caller !== "coordinator" && m8.added_by !== caller)
+            throw Error("Permission denied");
+        }
+        for (const n of names) {
+          const m8 = d.members[n];
+          if (m8.killed) continue;
+          Object.assign(m8, {
             status: "killed",
             killed: true,
-            active_pid: null,
-            worktree_path: null,
-            activity: "Killed by @".concat(caller),
+            cleanup_pending: true,
+            activity: "Killed by @" + caller,
             wait_since: null,
             updated_at: nowIso()
           });
-          for (const kind of ["error", "stall", "quota"]) clearAttention(swarmDir, kind + "-" + name);
-          appendPost(d, { swarmDir, agent: "system", kind: "system", text: "@".concat(caller, " ended @").concat(name, ".") });
         }
-        return { ok: true, action, killed: name };
+        cleanupRetired(d, swarmDir);
+        return { ok: true, action, killed: name, names };
       }
+      const m = getMember(d, name);
+      if (name === "coordinator" || m.provider === "system") throw Error("Expected an external worker");
+      if (caller !== "coordinator" && name !== caller && m.added_by !== caller)
+        throw Error("Permission denied");
       active(d, name);
-      if ((m.status === "working" || m.active_pid) && name !== caller)
-        throw new Error("Worker is currently working");
+      if (name !== caller && (m.status !== "waiting" || m.active_pid || m.claimed_seq !== void 0))
+        throw Error(
+          m.status === "stopped" ? "Mention stopped worker first and wait for it to park" : "Worker is currently working"
+        );
       const effortInput = input.effort ?? input.reasoning_effort;
-      if (!input.model && !effortInput) throw new Error("Model or effort is required");
-      const { alias, spec } = resolveModel(cfg, input.model || m.model_alias || m.model, void 0, effortInput);
+      if (name === caller && !input.model) throw Error("Model is required for self switch");
+      const { alias, spec } = resolveModel(
+        cfg,
+        input.model ?? (effortInput ? m.model_alias : parent.model_alias),
+        void 0,
+        effortInput ?? (!input.model ? parent.reasoning_effort : void 0)
+      );
       if (m.provider !== spec.runtime)
         Object.assign(m, { session_id: null, session_runtime: null, pending_fork_session: null });
       Object.assign(m, {
@@ -1705,9 +2105,11 @@ function swarmManage(input) {
         reasoning_effort: spec.reasoning_effort ?? null,
         updated_at: nowIso()
       });
-      const text = "@".concat(name, " switched to ").concat(spec.display_name, " by ").concat(caller, ". Resume unfinished work.");
-      appendTranscript(swarmDir, name, { kind: "system", text });
-      const notice = appendPost(d, { swarmDir, agent: name === caller ? "system" : caller, text });
+      const text2 = "@".concat(name, " switched to ").concat(spec.display_name, " by ").concat(caller, ". Resume unfinished work.");
+      appendTranscript(swarmDir, name, { kind: "system", text: text2 });
+      m.pending_run = text2;
+      delete m.quota_paused_at;
+      m.error = null;
       return {
         ok: true,
         action,
@@ -1715,66 +2117,73 @@ function swarmManage(input) {
         model: m.model,
         model_alias: alias,
         display_name: spec.display_name,
-        reasoning_effort: spec.reasoning_effort ?? null,
-        seq: notice.message.seq
+        reasoning_effort: spec.reasoning_effort ?? null
       };
     }
     if (action !== "channel") throw new Error("Unknown swarm action");
-    const op2 = input.channelOp ?? input.channel_op ?? "create";
+    const op2 = input.op;
+    if (op2 === "list") return { ok: true, action, op: op2, channels: d.channels };
+    if (!op2 || !["create", "archive", "subscribe", "unsubscribe"].includes(op2))
+      throw Error("Invalid channel operation");
     const ch2 = validateChannelName(input.channel ?? "");
     const existing = d.channels.find((c4) => c4.name === ch2);
-    if (existing?.archived || (op2 === "create" ? existing : !existing))
-      throw new Error("Invalid channel state for " + op2);
-    if (!["create", "archive", "subscribe", "unsubscribe"].includes(op2))
-      throw new Error("Unknown channel operation");
-    const names = [
-      ...new Set(op2 === "create" ? [caller, ...input.members ?? []] : input.members ?? [caller])
-    ];
-    for (const name of names) getMember(d, name);
-    const record = (c4) => appendPost(
-      d,
-      {
-        swarmDir,
-        agent: caller,
-        channel: ch2,
-        kind: "control",
-        text: "".concat(c4.op, " #").concat(ch2).concat(c4.members ? " " + c4.members.map((n) => "@" + n).join(" ") : "")
-      },
-      c4
-    );
-    if (op2 === "create" || op2 === "archive") record({ op: op2, channel: ch2, topic: input.topic });
-    if (op2 !== "archive") {
-      const prev = {}, next = {};
+    if (op2 === "create") {
+      if (existing) throw Error("Channel exists");
+      if (input.topic && (Buffer.byteLength(input.topic) > 1024 || /[@\r\n]/.test(input.topic)))
+        throw Error("Invalid topic");
+    } else checkChannel(d, ch2);
+    if (op2 === "archive" && caller !== "coordinator" && existing?.created_by !== caller)
+      throw Error("Permission denied");
+    const control = { op: op2, channel: ch2, topic: op2 === "create" ? input.topic : void 0 };
+    if (op2 === "subscribe" || op2 === "unsubscribe") {
+      const names = [input.name ?? caller];
+      control.members = names;
+      control.prev = {};
+      control.next = {};
+      let changed = false;
       for (const name of names) {
-        const m = d.members[name];
-        prev[name] = m.channels ?? null;
+        const m = active(d, name);
+        if (name !== caller && caller !== "coordinator" && m.added_by !== caller)
+          throw Error("Permission denied");
+        control.prev[name] = m.channels ?? null;
         const eff = effectiveChannels(m.role, m.channels, name);
-        if (!eff.includes("*"))
-          m.channels = op2 === "unsubscribe" ? eff.filter((n) => n !== ch2) : [.../* @__PURE__ */ new Set([...eff, ch2])];
-        next[name] = m.channels ?? null;
+        if (!eff.includes("*") && eff.includes(ch2) !== (op2 === "subscribe")) {
+          changed = true;
+          m.channels = op2 === "unsubscribe" ? eff.filter((n) => n !== ch2) : [...eff, ch2];
+        }
+        control.next[name] = m.channels ?? null;
       }
-      record({ op: op2 === "unsubscribe" ? op2 : "subscribe", channel: ch2, members: names, prev, next });
+      if (!changed) return { ok: true, action, op: op2, channel: ch2, channels: d.channels };
     }
-    return { ok: true, action, op: op2, channel: ch2, channels: d.channels, seq: board.headSeq() };
+    const { message } = appendPost(
+      d,
+      { swarmDir, agent: caller, channel: ch2, kind: "control", text: op2 + " #" + ch2 },
+      control
+    );
+    return { ok: true, action, op: op2, channel: ch2, channels: d.channels, seq: message.seq };
   });
 }
-function updateOverview(input) {
-  return mutateOverviewDoc(input.swarmDir, (o) => {
-    for (const key of ["goal", "summary"]) {
-      if (input[key] !== void 0 && typeof input[key] !== "string") throw new Error("Invalid overview " + key);
-    }
-    if (input.groups !== void 0 && (!Array.isArray(input.groups) || !input.groups.every(
-      (g) => g && typeof g.id === "string" && typeof g.title === "string" && ["queued", "running", "done", "blocked"].includes(g.status) && Array.isArray(g.owners) && g.owners.every((n) => typeof n === "string")
-    )))
-      throw new Error("Invalid overview groups");
-    if (input.screenshots !== void 0 && (!Array.isArray(input.screenshots) || !input.screenshots.every((s) => s && [s.id, s.path, s.caption].every((v8) => typeof v8 === "string"))))
-      throw new Error("Invalid overview screenshots");
-    if (input.goal !== void 0) o.goal = input.goal;
-    if (input.summary !== void 0) o.summary = input.summary;
-    if (input.groups !== void 0) o.groups = input.groups;
-    if (input.screenshots !== void 0) o.screenshots = input.screenshots;
-    if (input.clearAttentionId) o.attention = o.attention.filter((a) => a.id !== input.clearAttentionId);
-  });
+function cleanupRetired(d, dir) {
+  for (const [name, m] of Object.entries(d.members)) {
+    if (!m.killed || !m.cleanup_pending || m.claimed_seq !== void 0 || m.active_pid) continue;
+    if (m.workspace_mode !== "inherit" && Object.values(d.members).some(
+      (x4) => x4 !== m && x4.worktree_path === m.worktree_path && (!x4.killed || x4.claimed_seq !== void 0)
+    ))
+      continue;
+    cleanupMemberWorkspace(d.workspace, dir, name, m.workspace_mode ?? "inherit", m.worktree_path);
+    m.worktree_path = null;
+    delete m.cleanup_pending;
+  }
+}
+async function waitForRetirement(dir, names) {
+  const deadline = Date.now() + 15e3;
+  for (; ; ) {
+    const d = readMembersDoc(dir);
+    if (names.every((n) => d.members[n].claimed_seq === void 0 && !d.members[n].active_pid)) return;
+    if (!isPidAlive(d.daemon_pid)) throw Error("Worker retired. Cleanup awaits daemon recovery.");
+    if (Date.now() >= deadline) throw Error("Worker retired. Timed out waiting for provider shutdown.");
+    await sleep(25);
+  }
 }
 async function closeSwarm({ swarmDir }) {
   const pid = mutateMembersDoc(swarmDir, (d) => {
@@ -1782,7 +2191,12 @@ async function closeSwarm({ swarmDir }) {
     for (const m of Object.values(d.members)) {
       if (m.active_pid) killProcessTree(m.active_pid);
       if (!m.killed)
-        Object.assign(m, { status: "stopped", activity: "Swarm closed", active_pid: null, updated_at: nowIso() });
+        Object.assign(m, {
+          status: "stopped",
+          activity: "Swarm closed",
+          active_pid: null,
+          updated_at: nowIso()
+        });
     }
     return d.daemon_pid;
   });
@@ -1812,8 +2226,8 @@ var import_node_child_process3 = require("node:child_process");
 // node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs
 var import_node_module = require("node:module");
 var import_crypto = require("crypto");
-var import_node_fs6 = require("node:fs");
-var import_node_path6 = require("node:path");
+var import_node_fs8 = require("node:fs");
+var import_node_path7 = require("node:path");
 var import_node_process = require("node:process");
 var import_fs = require("fs");
 var import_os = require("os");
@@ -1882,7 +2296,7 @@ var import_util3 = require("util");
 var import_path18 = require("path");
 var import_path19 = require("path");
 var import_path20 = require("path");
-var import_node_fs7 = require("node:fs");
+var import_node_fs9 = require("node:fs");
 var import_node_util = require("node:util");
 var import_path21 = require("path");
 var import_path22 = require("path");
@@ -2104,11 +2518,11 @@ function Dd(e) {
 }
 function tse(e) {
   if (process.platform === "linux" || e === "/") return e;
-  return (0, import_node_fs6.realpathSync)(e);
+  return (0, import_node_fs8.realpathSync)(e);
 }
 function BC() {
   let e = "";
-  if (typeof process < "u" && typeof process.cwd === "function" && typeof import_node_fs6.realpathSync === "function") try {
+  if (typeof process < "u" && typeof process.cwd === "function" && typeof import_node_fs8.realpathSync === "function") try {
     let t = (0, import_node_process.cwd)();
     try {
       e = Dd(tse(t));
@@ -2125,12 +2539,12 @@ function Ga() {
   return e !== void 0 && String(e).trim() === "bg" ? null : gu;
 }
 function nse(e, t) {
-  let { root: n } = (0, import_node_path6.parse)(e), r = [], o = n, s = n;
-  for (let i of e.slice(n.length).split(import_node_path6.sep).filter(Boolean)) {
-    o = (0, import_node_path6.join)(o, i), s = (0, import_node_path6.join)(s, i);
+  let { root: n } = (0, import_node_path7.parse)(e), r = [], o = n, s = n;
+  for (let i of e.slice(n.length).split(import_node_path7.sep).filter(Boolean)) {
+    o = (0, import_node_path7.join)(o, i), s = (0, import_node_path7.join)(s, i);
     let a = t(o);
     if (a !== void 0) {
-      let l = (0, import_node_path6.resolve)((0, import_node_path6.dirname)(s), a);
+      let l = (0, import_node_path7.resolve)((0, import_node_path7.dirname)(s), a);
       s = l.startsWith("\\\\?\\UNC\\") ? "\\\\".concat(l.slice(8)) : /^\\\\\?\\[A-Za-z]:\\/.test(l) ? l.slice(4) : l, r.push(s);
     }
   }
@@ -2157,8 +2571,8 @@ var Oi = k(() => {
     try {
       return Object.freeze(nse(gu, (e) => {
         try {
-          if (!(0, import_node_fs6.lstatSync)(e).isSymbolicLink()) return;
-          return (0, import_node_fs6.readlinkSync)(e);
+          if (!(0, import_node_fs8.lstatSync)(e).isSymbolicLink()) return;
+          return (0, import_node_fs8.readlinkSync)(e);
         } catch {
           return;
         }
@@ -28892,7 +29306,7 @@ Rt();
 It();
 Oi();
 $e();
-var e9t = (0, import_node_util.promisify)(import_node_fs7.realpath.native);
+var e9t = (0, import_node_util.promisify)(import_node_fs9.realpath.native);
 var Mb = "connector-downloads";
 var Uet = new RegExp("^".concat(Mb, "[. ]*(?::.*)?$"));
 var Ib = ce(/* @__PURE__ */ new Map(), (e) => e.clear());
@@ -33280,6 +33694,7 @@ function buildClaudeSdkOptions(cfg, turn, extras = {}) {
     ...options,
     ...resume && { resume },
     ...turn.forkSessionId && { forkSession: true },
+    systemPrompt: { type: "preset", preset: "claude_code", append: rolePrompt(cfg, turn) },
     skills: "all",
     mcpServersDelivery: "argv",
     mcpServers: {
@@ -33291,7 +33706,7 @@ function buildClaudeSdkOptions(cfg, turn, extras = {}) {
     // Bare allowedTools entries would shadow this callback.
     canUseTool: async (toolName, input) => toolName === "AskUserQuestion" ? {
       behavior: "deny",
-      message: "Non-interactive swarm worker: use board_post to ask @coordinator or peers instead."
+      message: "Non-interactive swarm worker: use post_message to ask @coordinator or peers instead."
     } : { behavior: "allow", updatedInput: input }
   };
 }
@@ -33300,8 +33715,8 @@ var str2 = (v8) => typeof v8 === "string" ? v8 : "";
 function describe2(v8) {
   return truncate(str2(v8) || JSON.stringify(v8 ?? ""), 2e3);
 }
-function event(kind, text, title) {
-  return { ts: nowIso(), kind, text, title };
+function event(kind, text2, title) {
+  return { ts: nowIso(), kind, text: text2, title };
 }
 function reduceClaudeEvent(raw) {
   const ev = obj2(raw);
@@ -33317,6 +33732,15 @@ function reduceClaudeEvent(raw) {
       }
     }
     if (ev.error) out.error = [describe2(ev.error), out.text].filter(Boolean).join(" ");
+  } else if (ev.type === "user" && Array.isArray(obj2(ev.message).content)) {
+    for (const value of obj2(ev.message).content) {
+      const block = obj2(value);
+      if (block.type === "tool_result")
+        out.events.push({
+          ...event("tool_use", block.is_error ? "Tool failed" : "Tool completed", "Tool result"),
+          status: block.is_error ? "ERROR" : "DONE"
+        });
+    }
   } else if (ev.type === "result") {
     if (ev.is_error || ev.subtype !== "success") {
       const errors = Array.isArray(ev.errors) ? ev.errors.map(describe2).join("\n") : str2(ev.errors);
@@ -33368,10 +33792,10 @@ async function runClaudeSdkTurn(cfg, turn) {
     proc.once("exit", (code) => {
       if (code !== 0) kill();
     });
-    closed = new Promise((resolve5) => {
+    closed = new Promise((resolve6) => {
       proc.once("close", () => {
         opts.signal.removeEventListener("abort", onAbort);
-        resolve5();
+        resolve6();
       });
     });
     try {
@@ -33405,7 +33829,7 @@ async function runClaudeSdkTurn(cfg, turn) {
   }, turn.timeoutMs ?? cfg.timeouts.worker_turn_ms);
   turn.signal?.addEventListener("abort", cancel, { once: true });
   let stream;
-  let text = "";
+  let text2 = "";
   let session_id;
   let failure;
   let sdkError;
@@ -33415,7 +33839,7 @@ async function runClaudeSdkTurn(cfg, turn) {
     for await (const msg of stream) {
       const result = reduceClaudeEvent(msg);
       session_id = result.session_id ?? session_id;
-      if (result.text !== void 0) text = result.text;
+      if (result.text !== void 0) text2 = result.text;
       if (result.error) failure = result.error;
       if (msg.type === "result" && !result.error) {
         completed = true;
@@ -33439,6 +33863,7 @@ async function runClaudeSdkTurn(cfg, turn) {
     if (child?.exitCode === null && !child.signalCode) kill();
     await closed;
   }
+  if (turn.isParked?.()) return { ok: true, text: "", session_id, error: void 0, timedOut: false };
   if (callbackError) throw callbackError.cause;
   if (timedOut) failure = "Worker turn timed out";
   else {
@@ -33446,7 +33871,7 @@ async function runClaudeSdkTurn(cfg, turn) {
     if (sdkError || !completed || child?.exitCode !== 0)
       failure ||= stderr.trim() || sdkError || "Claude exited without a successful result";
   }
-  return { ok: !failure, text: text.trim(), session_id, error: failure, timedOut };
+  return { ok: !failure, text: text2.trim(), session_id, error: failure, timedOut };
 }
 
 // src/worker_proc.ts
@@ -33460,8 +33885,8 @@ async function subscriptionReady(cfg, rt2, cwd, signal) {
       timeout: cfg.timeouts.doctor_probe_ms
     });
     if (rt2 === "codex") return /^logged in using chatgpt\b/im.test(stdout + "\n" + stderr);
-    const status = JSON.parse(stdout);
-    return status.loggedIn === true && ["claude.ai", "oauth_token", "oauth"].includes(status.authMethod);
+    const status2 = JSON.parse(stdout);
+    return status2.loggedIn === true && ["claude.ai", "oauth_token", "oauth"].includes(status2.authMethod);
   } catch {
     return false;
   }
@@ -33489,7 +33914,7 @@ async function ensureDaemon(cfg, swarmDir) {
   const doc = readMembersDoc(swarmDir);
   if (doc.status === "closed") throw new Error("Swarm is closed");
   if (isPidAlive(doc.daemon_pid)) return { ok: true, pid: doc.daemon_pid, started: false };
-  const fd2 = (0, import_node_fs8.openSync)((0, import_node_path7.join)(swarmDir, "logs/daemon.log"), "a");
+  const fd2 = (0, import_node_fs10.openSync)((0, import_node_path8.join)(swarmDir, "logs/daemon.log"), "a");
   let child;
   try {
     child = (0, import_node_child_process5.spawn)(process.execPath, [cfg.cliBundle, "daemon", "--swarm-dir", swarmDir], {
@@ -33498,7 +33923,7 @@ async function ensureDaemon(cfg, swarmDir) {
       stdio: ["ignore", fd2, fd2]
     });
   } finally {
-    (0, import_node_fs8.closeSync)(fd2);
+    (0, import_node_fs10.closeSync)(fd2);
   }
   child.unref();
   let error;
@@ -33516,18 +33941,19 @@ async function ensureDaemon(cfg, swarmDir) {
 }
 function promptFor(name, m, cwd, messages, history, resume) {
   const delta = messages.map((msg) => "[#".concat(msg.seq, " #").concat(msg.channel, " @").concat(msg.agent, "] ").concat(msg.text)).join("\n");
-  if (resume) return delta;
+  const notice = m.pending_run && m.pending_run !== "assignment" ? m.pending_run : "";
+  if (resume) return [notice, delta].filter(Boolean).join("\n");
   return [
     "You are @".concat(name, " in a native swarm. Workspace (").concat(m.workspace_mode, "): ").concat(cwd),
-    "Assignment: ".concat(m.brief),
+    "Assignment: ".concat(m.brief, " (board #").concat(m.brief_seq, ")"),
+    notice,
     history && "Recent transcript:\n" + history,
-    "Use board_post to share results, board_read for context, board_wait to park, and swarm to manage helpers. Address peers or @coordinator with @mentions. Finish your turn when done to wait at zero tokens.",
     "New board messages:",
     delta
   ].filter(Boolean).join("\n");
 }
 async function runDaemon(cfg, dir) {
-  const lock = (0, import_node_path7.join)(dir, "daemon.lock");
+  const lock = (0, import_node_path8.join)(dir, "daemon.lock");
   const gate = lock + ".guard";
   const owned = withFileLock(gate, () => {
     if (isPidAlive(Number(readText(lock)))) return false;
@@ -33538,16 +33964,31 @@ async function runDaemon(cfg, dir) {
       if (d.codex_server_pid && isPidAlive(d.codex_server_pid)) killProcessTree(d.codex_server_pid);
       d.codex_server_pid = null;
       for (const m of Object.values(d.members)) {
-        if (m.killed || m.provider !== "claude" && m.provider !== "codex") continue;
+        if (m.killed) {
+          if (m.active_pid) killProcessTree(m.active_pid);
+          m.active_pid = null;
+          delete m.claimed_seq;
+          continue;
+        }
+        if (m.provider !== "claude" && m.provider !== "codex") continue;
         if (m.active_pid) killProcessTree(m.active_pid);
         m.active_pid = null;
+        if (m.claimed_seq !== void 0) {
+          if (m.parked_turn) {
+            m.last_read_seq = Math.max(m.last_read_seq, m.claimed_seq);
+            m.delivered_seq = m.claimed_seq;
+          } else m.pending_run ??= "Complete the interrupted assignment through #" + m.claimed_seq;
+          delete m.claimed_seq;
+          delete m.parked_turn;
+        }
         if (m.status === "working") m.status = "stopped";
       }
+      cleanupRetired(d, dir);
       return true;
     });
   });
   if (!owned) return;
-  const log = (msg) => (0, import_node_fs8.appendFileSync)((0, import_node_path7.join)(dir, "logs/daemon.log"), nowIso() + " " + msg + "\n");
+  const log = (msg) => (0, import_node_fs10.appendFileSync)((0, import_node_path8.join)(dir, "logs/daemon.log"), nowIso() + " " + msg + "\n");
   const board = new BoardStore(dir);
   const codexServer = new CodexAppServer(cfg, {
     cwd: readMembersDoc(dir).workspace,
@@ -33576,37 +34017,48 @@ async function runDaemon(cfg, dir) {
         return;
       const all = board.readAll();
       const { waking, unread: unread2 } = inbox(name, m, all);
-      if (!waking.length) return;
+      const ticking = monitorDue(m);
+      if (!waking.length && !m.pending_run && !ticking) return;
+      if (m.role === "monitor" && !prepareTick(d, name, all)) {
+        m.last_read_seq = all.at(-1)?.seq ?? 0;
+        m.status = "waiting";
+        delete m.pending_run;
+        return;
+      }
+      if (m.role === "monitor" && !m.pending_run)
+        m.pending_run = "[monitor] tick. Read new messages and the live status table.";
       const before2 = { ...m };
-      const head2 = all.at(-1).seq;
+      const head2 = all.at(-1)?.seq ?? 0;
       delete m.quota_paused_at;
-      delete m.read_seqs;
+      delete m.pending_run;
+      delete m.parked_turn;
       Object.assign(m, {
         status: "working",
         activity: "Reading board",
         active_pid: null,
+        turns: (m.turns ?? 0) + 1,
         steps: m.steps + 1,
         error: null,
-        last_read_seq: head2,
+        claimed_seq: head2,
         wait_since: null,
         updated_at: nowIso()
       });
       return {
         before: before2,
         head: head2,
-        turn: m.steps,
+        turn: m.turns,
         unread: unread2,
-        channel: waking.at(-1).channel,
         cwd: m.worktree_path || d.workspace
       };
     });
     if (!claim) return;
-    const { before, head, turn, unread, channel, cwd } = claim;
+    const { before, head, turn, unread, cwd } = claim;
+    let step = before.steps + 1;
     const { signal } = f.cancel;
     const onActivity = (activity) => mutateMembersDoc(dir, (d) => {
       const m = d.members[name];
-      if (!m.killed && d.status === "active")
-        Object.assign(m, { activity: truncate(activity, 160), updated_at: nowIso() });
+      if (!m.killed && d.status === "active" && !m.parked_turn)
+        Object.assign(m, { activity: truncate(redact(activity), 160), steps: step, updated_at: nowIso() });
     });
     function check2() {
       signal.throwIfAborted();
@@ -33619,20 +34071,24 @@ async function runDaemon(cfg, dir) {
     let resume = (before.session_runtime ?? before.provider) === f.runtime ? before.session_id : null;
     let fork = before.pending_fork_session?.runtime === f.runtime ? before.pending_fork_session.session_id : null;
     try {
-      const { spec } = resolveModel(cfg, before.model_alias || before.model, void 0, before.reasoning_effort);
-      clearAttention(dir, "quota-" + name);
+      const { spec } = resolveModel(
+        cfg,
+        before.model_alias || before.model,
+        void 0,
+        before.reasoning_effort
+      );
       for (; ; ) {
         check2();
         const history = resume || !before.steps && !before.forked_from ? "" : tail(
-          readTranscript(dir, name, { sinceIndex: -16 }).map(
-            (e) => e.kind + ": " + (e.kind === "prompt" ? e.text.split("New board messages:\n").at(-1) : e.text)
-          ).join("\n"),
+          readTranscript(dir, name, { sinceIndex: -16 }).filter((e) => e.kind !== "thinking" && e.kind !== "prompt").map((e) => e.kind + ": " + e.text).join("\n"),
           6e3
         );
         const prompt = promptFor(name, before, cwd, unread, history, !!resume);
-        appendTranscript(dir, name, { kind: "prompt", text: prompt, turn });
+        appendTranscript(dir, name, { kind: "prompt", text: "[private]", turn, step_index: step });
         const result = await execWorkerTurn(cfg, {
           agent: name,
+          reportTo: before.added_by,
+          isParked: () => !!f.parked,
           spec,
           swarmDir: dir,
           cwd,
@@ -33647,17 +34103,19 @@ async function runDaemon(cfg, dir) {
             d.members[name].active_pid = pid;
           }),
           onEvent: (ev) => {
-            appendTranscript(dir, name, { ...ev, turn });
+            if (f.parked) return;
+            const event2 = safeEvent({ ...ev, turn, step_index: ++step });
+            appendTranscript(dir, name, event2);
             if (ev.kind === "error") reportedError = ev.text;
-            onActivity(ev.title || ev.text);
+            onActivity(event2.title || event2.text);
           }
         });
         mutateMembersDoc(dir, (d) => {
           d.members[name].active_pid = null;
+          if (d.members[name].parked_turn) f.parked = true;
         });
-        check2();
-        clearAttention(dir, "stall-" + name);
-        if (result.ok) {
+        if (!f.parked) check2();
+        if (result.ok || f.parked) {
           mutateMembersDoc(dir, (d) => {
             const m = d.members[name];
             if (!m.killed && m.provider === spec.runtime)
@@ -33667,9 +34125,12 @@ async function runDaemon(cfg, dir) {
                 pending_fork_session: null
               });
           });
-          const posted = board.readAll().some((msg) => msg.seq > head && msg.agent === name && msg.kind === "post");
-          if (result.text && !posted) boardPost({ swarmDir: dir, agent: name, text: result.text, channel });
-          clearAttention(dir, "error-" + name);
+          appendTranscript(dir, name, {
+            kind: "system",
+            text: f.parked ? "Parked by swarm_wait" : "Turn completed",
+            turn,
+            step_index: ++step
+          });
           break;
         }
         const detail = result.error || "Worker failed";
@@ -33677,13 +34138,6 @@ async function runDaemon(cfg, dir) {
           paused = true;
           error = truncate(detail, 2e3);
           if (reportedError !== detail) appendTranscript(dir, name, { kind: "error", text: error, turn });
-          raiseAttention(dir, {
-            id: "quota-" + name,
-            kind: "429",
-            title: "Rate limited",
-            detail: error,
-            agent: name
-          });
           break;
         }
         if ((resume || fork) && /(?:session|thread|conversation|rollout).{0,80}(?:unavailable|not found|missing|does not exist|invalid)|(?:unknown|invalid|no|cannot find|could not find) (?:saved )?(?:session|thread|conversation|rollout)/i.test(
@@ -33711,37 +34165,40 @@ async function runDaemon(cfg, dir) {
         error = truncate(String(err), 2e3);
         if (!(err instanceof Error && reportedError === err.message))
           appendTranscript(dir, name, { kind: "error", text: error, turn });
-        raiseAttention(dir, {
-          id: "error-" + name,
-          kind: "error",
-          title: "@".concat(name, " failed"),
-          detail: error,
-          agent: name
-        });
-        boardPost({
-          swarmDir: dir,
-          agent: name,
-          text: "@".concat(before.added_by || "coordinator", " Worker ").concat(name, " failed: ").concat(truncate(error, 240))
-        });
       }
     } finally {
       mutateMembersDoc(dir, (d) => {
         const m = d.members[name];
-        if (d.status === "active" && !m.killed) {
-          if (signal.aborted || paused) {
-            m.last_read_seq = before.last_read_seq;
-            m.read_seqs = before.read_seqs;
-            m.quota_paused_at = paused ? head : before.quota_paused_at;
-          }
-          Object.assign(m, {
-            status: "waiting",
-            wait_since: nowIso(),
-            active_pid: null,
-            error,
-            activity: paused ? "Quota reached. Waiting for a post or model change" : "Waiting on board",
-            updated_at: nowIso()
-          });
+        m.active_pid = null;
+        delete m.claimed_seq;
+        if (m.killed) {
+          cleanupRetired(d, dir);
+          return;
         }
+        if (d.status !== "active") return;
+        const wasParked = f.parked || m.parked_turn;
+        delete m.parked_turn;
+        if (signal.aborted && !wasParked || paused) {
+          m.last_read_seq = before.last_read_seq;
+          m.read_seqs = before.read_seqs;
+          m.quota_paused_at = paused ? board.headSeq() : before.quota_paused_at;
+          if (!paused) m.pending_run ??= before.pending_run ?? "Complete the interrupted assignment.";
+        } else {
+          m.delivered_seq = head;
+          m.last_read_seq = Math.max(m.last_read_seq, head);
+          m.read_seqs = m.read_seqs?.filter((seq) => seq > m.last_read_seq);
+          const fresh = inbox(name, m, board.readAll()).waking[0];
+          if (fresh) m.last_park_blocked_seq = fresh.seq;
+        }
+        m.wait_since_seq = wasParked ? m.wait_since_seq : m.last_read_seq;
+        Object.assign(m, {
+          steps: step,
+          status: "waiting",
+          wait_since: nowIso(),
+          error: error && redact(error),
+          activity: paused ? "Quota reached. Waiting for a post or model change" : "Waiting on board",
+          updated_at: nowIso()
+        });
       });
     }
   }
@@ -33749,7 +34206,7 @@ async function runDaemon(cfg, dir) {
   function release(idleHead) {
     return withFileLock(gate, () => {
       const ready = mutateMembersDoc(dir, (d) => {
-        if (d.daemon_pid !== process.pid || idleHead !== void 0 && board.headSeq() !== idleHead)
+        if (d.daemon_pid !== process.pid || idleHead !== void 0 && (board.headSeq() !== idleHead || Object.values(d.members).some((m) => !m.killed && m.pending_run)))
           return false;
         d.daemon_pid = null;
         d.codex_server_pid = null;
@@ -33760,16 +34217,21 @@ async function runDaemon(cfg, dir) {
         return true;
       });
       if (ready) {
-        (0, import_node_fs8.rmSync)(lock, { force: true });
+        (0, import_node_fs10.rmSync)(lock, { force: true });
         released = true;
       }
       return ready;
     });
   }
-  const watcher = (0, import_node_fs8.watch)(dir, (_, file) => {
-    if (file === "members.json" || file === "board.jsonl") notify?.();
-  });
-  watcher.on("error", (e) => log(String(e)));
+  let watcher;
+  try {
+    watcher = (0, import_node_fs10.watch)(dir, (_, file) => {
+      if (file === "members.json" || file === "board.jsonl") notify?.();
+    });
+    watcher.on("error", (e) => log(String(e)));
+  } catch (e) {
+    log(String(e));
+  }
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   try {
@@ -33786,57 +34248,10 @@ async function runDaemon(cfg, dir) {
       const workers = Object.entries(d.members).filter(
         ([, m]) => m.provider === "claude" || m.provider === "codex"
       );
-      for (const [name, f] of flights) if (d.members[name].killed) f.cancel.abort();
-      let stalled = workers.find(([, m]) => {
-        if (m.killed || m.quota_paused_at !== void 0) return false;
-        if (m.status === "working") return Date.now() - Date.parse(m.updated_at) >= cfg.timeouts.idle_stall_ms;
-        const nudge = m.last_nudged_seq ?? 0;
-        return !flights.size && m.status === "waiting" && nudge > m.last_read_seq && Date.now() - Date.parse(msgs.find((msg) => msg.seq === nudge)?.ts ?? m.updated_at) >= cfg.timeouts.idle_stall_ms;
-      });
-      const quietSince = Math.max(
-        Date.parse(msgs.at(-1)?.ts ?? d.created_at),
-        ...workers.map(([, m]) => Date.parse(m.updated_at))
-      );
-      const latest = msgs.at(-1);
-      const alreadyNudged = latest && ["monitor", "system"].includes(latest.agent) && latest.text.startsWith("[stall]");
-      const quiet = !alreadyNudged && Date.now() - quietSince >= cfg.timeouts.idle_stall_ms;
-      if (quiet && !stalled && !flights.size && workers.length) {
-        const overview = readOverviewDoc(dir);
-        if (Date.now() - Date.parse(overview.updated_at) >= cfg.timeouts.idle_stall_ms) {
-          stalled = workers.find(
-            ([name, m]) => !m.killed && !m.error && overview.groups.some((g) => g.status !== "done" && g.owners.includes(name))
-          );
-        }
-      }
-      if (quiet && stalled) {
-        const [name, m] = stalled;
-        const monitor = mutateMembersDoc(dir, (doc) => {
-          if (doc.status === "closed" || doc.members[name].killed || board.headSeq() !== head) return;
-          if (doc.members.monitor && doc.members.monitor.provider !== "system") return "system";
-          doc.members.monitor ??= {
-            role: "monitor",
-            model: "swarm-monitor",
-            provider: "system",
-            status: "waiting",
-            activity: "Monitoring board",
-            steps: 0,
-            last_read_seq: head,
-            updated_at: nowIso()
-          };
-          return "monitor";
-        });
-        if (!monitor) continue;
-        const owner = m.added_by && !d.members[m.added_by]?.killed ? m.added_by : "coordinator";
-        const text = "[stall] @".concat(owner, " check ").concat(name, ": ").concat(m.activity.replaceAll("@", ""));
-        const notice = boardPost({ swarmDir: dir, agent: monitor, text });
-        raiseAttention(dir, {
-          id: "stall-" + name,
-          title: "Worker stalled",
-          kind: "stuck",
-          agent: name,
-          detail: text,
-          seq: notice.message.seq
-        });
+      for (const [name, f] of flights) {
+        const m = d.members[name];
+        if (m.parked_turn) f.parked = true;
+        if (m.killed || m.parked_turn) f.cancel.abort();
       }
       for (const [name, m] of workers) {
         if (flights.size >= cfg.concurrency.max_total) break;
@@ -33844,9 +34259,20 @@ async function runDaemon(cfg, dir) {
         if (m.killed || flights.has(name) || !["waiting", "stopped"].includes(m.status)) continue;
         if ([...flights.values()].filter((f4) => f4.runtime === runtime).length >= cfg.concurrency.per_runtime[runtime])
           continue;
-        const cursor = [head, m.last_read_seq, m.read_seqs, m.wake_mode, m.channels, m.quota_paused_at].join("|");
+        const due2 = monitorDue(m);
+        const cursor = [
+          m.pending_run,
+          due2,
+          m.provider,
+          head,
+          m.last_read_seq,
+          m.read_seqs,
+          m.wake_mode,
+          m.channels,
+          m.quota_paused_at
+        ].join("|");
         if (asleep.get(name) === cursor) continue;
-        if (!inbox(name, m, msgs).waking.length) {
+        if (!m.pending_run && !due2 && !inbox(name, m, msgs).waking.length) {
           asleep.set(name, cursor);
           continue;
         }
@@ -33859,7 +34285,9 @@ async function runDaemon(cfg, dir) {
           notify?.();
         });
       }
-      if (!flights.size && Date.now() - lastActivity >= cfg.timeouts.daemon_idle_exit_ms) {
+      if (!flights.size && !workers.some(
+        ([, m]) => !m.killed && m.monitor && !m.monitor.dormant && m.quota_paused_at === void 0
+      ) && Date.now() - lastActivity >= cfg.timeouts.daemon_idle_exit_ms) {
         await codexServer.close();
         if (release(head)) break;
       }
@@ -33874,7 +34302,7 @@ async function runDaemon(cfg, dir) {
     }
   } finally {
     stop();
-    watcher.close();
+    watcher?.close();
     await Promise.all([...flights.values()].map((f) => f.done));
     await codexServer.close();
     if (!released) release();
@@ -33886,9 +34314,9 @@ async function runDaemon(cfg, dir) {
 
 // src/doctor.ts
 var import_node_child_process6 = require("node:child_process");
-var import_node_fs9 = require("node:fs");
+var import_node_fs11 = require("node:fs");
 var import_node_os = require("node:os");
-var import_node_path8 = require("node:path");
+var import_node_path9 = require("node:path");
 var import_node_util3 = require("node:util");
 async function runDoctor(cfg, probe2 = true) {
   const env = buildCleanEnv(cfg);
@@ -33937,7 +34365,7 @@ async function runDoctor(cfg, probe2 = true) {
     }
   ];
   if (probe2) {
-    const dir = (0, import_node_fs9.mkdtempSync)((0, import_node_path8.join)((0, import_node_os.tmpdir)(), "swarm-doctor-"));
+    const dir = (0, import_node_fs11.mkdtempSync)((0, import_node_path9.join)((0, import_node_os.tmpdir)(), "swarm-doctor-"));
     let codexServer;
     try {
       const unique = /* @__PURE__ */ new Map();
@@ -33969,210 +34397,357 @@ async function runDoctor(cfg, probe2 = true) {
       checks.push(...results);
     } finally {
       await codexServer?.close();
-      (0, import_node_fs9.rmSync)(dir, { recursive: true, force: true });
+      (0, import_node_fs11.rmSync)(dir, { recursive: true, force: true });
     }
   }
   return { ok: checks.every((c4) => c4.ok), engine_version: ENGINE_VERSION, checks };
 }
 
-// src/worker_mcp.ts
-var TOOLS = [
-  {
-    name: "board_post",
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    description: "Post a message to the shared swarm board (`#main` by default or `#<channel>`). Use `@<member>` to wake a specific peer, `@#<channel>` to wake channel subscribers, or `@all` to wake everyone.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        text: { type: "string", description: "Markdown message text to post on the board." },
-        channel: {
-          type: "string",
-          description: "Target channel name without '#' (defaults to 'main')."
+// src/protocol.ts
+var text = (description) => ({ type: "string", description });
+var integer = (description, minimum = 0) => ({ type: "integer", minimum, description });
+var choice = (values, description) => ({
+  ...text(description),
+  enum: values
+});
+var array = (items, description) => ({ type: "array", items, description });
+var bool = (description) => ({ type: "boolean", description });
+var effort = choice(EFFORT_LEVELS, "Override the preset's reasoning effort.");
+function tool(name, description, properties, required = [], readOnlyHint = false) {
+  return {
+    name,
+    description,
+    annotations: { readOnlyHint, destructiveHint: name === "swarm", openWorldHint: false },
+    inputSchema: { type: "object", properties, required, additionalProperties: false }
+  };
+}
+var targeting = {
+  workspace_dir: text("Explicit project root for a local run."),
+  swarm_dir: text("Explicit local run when the host provides no conversation binding.")
+};
+function toolsFor(host = false) {
+  return [
+    tool(
+      "post_message",
+      "Post to the shared board as yourself. Use @name, numbered group @prefix, @all or @#channel to wake members. Cite #seq. Posting does not subscribe you.",
+      {
+        text: text("Message, up to 65,536 UTF-8 bytes."),
+        channel: text("Active channel without #. Defaults to the first active home channel, then main.")
+      },
+      ["text"]
+    ),
+    tool(
+      "read_board",
+      "Read the newest page in chronological order or page forward after since. Read through the last received seq before waiting. status returns a live Markdown table.",
+      {
+        limit: { ...integer("Page size.", 1), default: 20 },
+        since: integer("Exclusive sequence number. Use 0 to start at the beginning."),
+        seqs: array(
+          integer("Post sequence.", 1),
+          "Only these posts, skipping missing seqs. Ignores channel, since and limit."
+        ),
+        status: bool("Show live worker state, parked cursor, last read and last post."),
+        channel: text("One channel including unsubscribed history, or * for all. Defaults to your view.")
+      },
+      [],
+      true
+    ),
+    tool(
+      "swarm_wait",
+      "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll.",
+      {
+        since: integer("Highest sequence actually read."),
+        mentions_only: {
+          ...bool("Wake on mentions only. Use false to wake on any visible post."),
+          default: true
         }
       },
-      required: ["text"],
-      additionalProperties: false
-    }
-  },
-  {
-    name: "board_read",
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    description: "Read messages visible to you on the shared swarm board and advance your unread cursor (`last_read_seq`).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        since_seq: { type: "number", description: "Only return messages with seq > since_seq." },
-        channel: { type: "string", description: "Filter to a single channel (e.g. 'main' or 'api')." },
-        unread_only: { type: "boolean", description: "Only return messages you have not read yet." },
-        limit: { type: "number", description: "Maximum messages to return (default 100, max 500)." }
-      },
-      additionalProperties: false
-    }
-  },
-  {
-    name: "board_wait",
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    description: "Wait on the shared swarm board until a peer wakes you (`wake_mode: 'mentions'` wakes on `@you` / `@all` / `@#subscribed-channel`; `'anything'` wakes on any new visible post). Set `park: true` when your current turn is finished and you want to sleep at 0 tokens until mentioned.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        wake_mode: {
-          type: "string",
-          enum: ["mentions", "anything"],
-          description: "What wakes you from waiting (default: 'mentions')."
-        },
-        since_seq: {
-          type: "number",
-          description: "Baseline sequence number to wait after (defaults to your current last_read_seq)."
-        },
-        timeout_ms: {
-          type: "number",
-          description: "Maximum milliseconds to block waiting in-turn before returning (default 30000, max 180000; 0 parks immediately)."
-        },
-        park: {
-          type: "boolean",
-          description: "If true, marks you waiting and returns immediately so your process can exit at 0 tokens."
-        }
-      },
-      additionalProperties: false
-    }
-  },
-  {
-    name: "swarm",
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    description: "Inspect or manage the swarm roster and channels: `status` lists every member and channel; `models` lists configured models; `add` spawns helper worker(s) with a public brief; `model` switches a waiting worker's model; `kill` permanently ends a helper you added; `channel` creates, archives, subscribes, or unsubscribes channels.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        all: { type: "boolean", description: "Include all configured models." },
-        action: {
-          type: "string",
-          enum: ["status", "models", "add", "model", "kill", "channel"],
-          description: "Swarm roster or channel management action."
-        },
-        name: { type: "string", description: "Worker roster name for add, model, or kill." },
-        brief: { type: "string", description: "Public assignment brief for add." },
-        model: { type: "string", description: "Model alias or name from `models` for add or model." },
-        effort: {
-          type: "string",
-          enum: ["low", "medium", "high", "xhigh", "max"],
-          description: "Optional thinking/reasoning effort override for add or model."
-        },
-        reasoning_effort: {
-          type: "string",
-          enum: ["low", "medium", "high", "xhigh", "max"],
-          description: "Alias for effort."
-        },
-        n: { type: "number", description: "Number of homogeneous copies (<name>-1..<name>-n) for add." },
-        tasks: {
-          type: "array",
-          items: { type: "string" },
-          description: "Per-worker shard targets (<name>-1..<name>-k) for add."
-        },
+      ["since"],
+      true
+    ),
+    tool(
+      "swarm",
+      "Manage this swarm only for an explicit request or an active swarm. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill permanently retires names and deletes isolated copies. Land changes first. Workers manage only their own helpers.",
+      {
+        action: choice(
+          [
+            "status",
+            "models",
+            "add",
+            "model",
+            "kill",
+            "channel",
+            ...host ? ["title", "doctor", "new", "close"] : []
+          ],
+          "Manage the roster, models, title or channels."
+        ),
+        name: text("Worker or numbered group. Defaults to self for model and subscriptions."),
+        model: text("Configured model or preset. Inherit the caller's preset unless specified."),
+        effort,
+        reasoning_effort: effort,
+        brief: text("Public scope, exclusions, verification and person to notify."),
+        n: integer("Copies named name-1 \u2026 name-n. If tasks supplied, counts must agree.", 1),
+        tasks: array(text("Assignment."), "One assignment per numbered worker."),
+        fork: text(
+          "Existing or retired member whose available history to fork. Coordinator history is public board only."
+        ),
         workspace: {
-          type: "string",
-          enum: ["inherit", "share", "branch"],
-          description: "Workspace isolation mode for add (default 'inherit')."
+          ...choice(["inherit", "share", "branch"], "Caller directory, Git worktree, or independent clone."),
+          default: "inherit"
         },
-        fork: {
-          type: "string",
-          description: "Existing member name (or 'coordinator') whose conversation history to fork for add."
-        },
-        channel_op: {
-          type: "string",
-          enum: ["create", "archive", "subscribe", "unsubscribe"],
-          description: "Channel operation when action is 'channel'."
-        },
-        channel: { type: "string", description: "Channel name (without '#') when action is 'channel'." },
-        topic: { type: "string", description: "Optional channel topic when creating a channel." },
-        members: {
-          type: "array",
-          items: { type: "string" },
-          description: "Members to subscribe or unsubscribe when action is 'channel'."
-        }
+        all: bool("Include every configured model, including non-suggested ones."),
+        channels: array(
+          text("Active channel."),
+          "Subscriptions for new workers. First active channel is home."
+        ),
+        op: choice(["create", "archive", "subscribe", "unsubscribe", "list"], "Channel operation."),
+        channel: text("Channel without #."),
+        topic: text("Channel topic, one line up to 1024 bytes without mentions."),
+        ...host ? {
+          title: text("Short swarm title."),
+          probe: bool("Doctor only. False checks subscriptions without inference."),
+          ...targeting
+        } : {}
       },
-      required: ["action"],
-      additionalProperties: false
+      ["action"]
+    )
+  ];
+}
+function fieldValid(f, v8) {
+  if (f.enum) return typeof v8 === "string" && f.enum.includes(v8);
+  if (f.type === "integer") return Number.isSafeInteger(v8) && Number(v8) >= (f.minimum ?? 0);
+  if (f.type === "array") return Array.isArray(v8) && v8.every((item) => fieldValid(f.items, item));
+  return typeof v8 === f.type;
+}
+function validateTool(name, args, host = false) {
+  const tool2 = toolsFor(host).find((x4) => x4.name === name);
+  if (!tool2) throw Error("Unknown tool " + name);
+  const { properties, required } = tool2.inputSchema;
+  for (const key of required) if (!Object.hasOwn(args, key)) throw Error("Missing " + key);
+  for (const [key, value] of Object.entries(args)) {
+    if (!Object.hasOwn(properties, key) || !fieldValid(properties[key], value)) throw Error("Invalid " + key);
+  }
+}
+function models(cfg, all = false) {
+  const entries = Object.entries(cfg.models);
+  const note = "Preset names select a subscription model and effort. Default: " + cfg.default_model + ". Quota is provider-reported when available.";
+  return all ? {
+    models: entries.map(([k7]) => k7),
+    display_names: Object.fromEntries(entries.map(([n, s]) => [n, s.display_name]))
+  } : {
+    suggested: entries.filter(([, m]) => m.suggested).map(([name, m]) => ({
+      name,
+      display_name: m.display_name,
+      notes: [m.runtime, m.slug, m.reasoning_effort].join(" ")
+    })),
+    note
+  };
+}
+function channelList(d) {
+  return d.channels.map((c4) => ({
+    name: c4.name,
+    topic: c4.topic || void 0,
+    created_by: c4.created_by,
+    archived: c4.archived || void 0,
+    members: Object.values(d.members).filter((m) => !m.killed && m.channels?.includes(c4.name)).length
+  }));
+}
+function status(dir, cfg) {
+  const d = readMembersDoc(dir);
+  const rows = new BoardStore(dir).readAll();
+  const tail2 = rows.slice(-200);
+  const members = Object.entries(d.members).map(([name, m]) => {
+    const last = tail2.filter((p) => p.agent === name && !p.control).at(-1);
+    return {
+      name,
+      role: m.role,
+      model: m.model,
+      model_display_name: m.model_alias && Object.hasOwn(cfg.models, m.model_alias) ? resolveModel(cfg, m.model_alias, void 0, m.reasoning_effort).spec.display_name : void 0,
+      state: m.status,
+      killed: !!m.killed,
+      wake_mode: m.wake_mode,
+      wait_since: m.wait_since_seq,
+      park_blocked_seq: m.last_park_blocked_seq,
+      last_read_seq: m.last_read_seq,
+      last_post_seq: last?.seq,
+      last_post_time: last?.time,
+      workspace: m.worktree_path ?? void 0,
+      channels: effectiveChannels(m.role, m.channels, name),
+      unread: computeMemberBoardView(name, m, rows).unreadCount
+    };
+  });
+  return {
+    title: d.title,
+    board: dir,
+    swarm: d.swarm_id,
+    head: rows.at(-1)?.seq ?? 0,
+    tail_from_seq: tail2[0]?.seq ?? 0,
+    members,
+    channels: channelList(d)
+  };
+}
+function statusTable(dir, cfg) {
+  const s = status(dir, cfg);
+  const live = s.members.filter((m) => !m.killed);
+  return [
+    "head #" + s.head + " \xB7 tail_from_seq #" + s.tail_from_seq + " \xB7 " + (s.members.length - live.length) + " killed omitted",
+    "| member | state | parked on | read | last post | park blocked | channels | unread |",
+    "|---|---|---|---|---|---|---|---|",
+    ...live.map(
+      (m) => "| " + [
+        m.name,
+        m.state,
+        m.state === "working" ? "\u2014" : (m.wake_mode ?? "mentions") + " after #" + (m.wait_since ?? 0),
+        "#" + m.last_read_seq,
+        m.last_post_seq ? "#" + m.last_post_seq + " " + m.last_post_time : "\u2014",
+        m.park_blocked_seq ? "#" + m.park_blocked_seq : "\u2014",
+        m.channels.join(", "),
+        m.unread
+      ].join(" | ") + " |"
+    )
+  ].join("\n");
+}
+async function nativeCall(opts, name, args) {
+  const { swarmDir, agent, cfg } = opts;
+  validateTool(name, args, opts.host);
+  const roster = readMembersDoc(swarmDir);
+  if (!Object.hasOwn(roster.members, agent) || roster.members[agent].killed)
+    throw Error("Unknown or killed caller");
+  if (!opts.host && roster.members[agent].parked_turn) throw Error("Turn ended by swarm_wait");
+  if (name === "post_message") {
+    const r2 = boardPost({
+      swarmDir,
+      agent,
+      text: args.text,
+      channel: args.channel
+    });
+    if (r2.woke_members.length) await opts.onWakeNeeded?.();
+    return {
+      status: "posted",
+      seq: r2.message.seq,
+      channel: r2.message.channel,
+      warnings: r2.warnings.length ? r2.warnings : void 0
+    };
+  }
+  if (name === "read_board") {
+    if (args.status) return statusTable(swarmDir, cfg);
+    const r2 = boardRead({
+      swarmDir,
+      agent,
+      limit: args.limit,
+      sinceSeq: args.since,
+      seqs: args.seqs,
+      channel: args.channel
+    });
+    return { messages: r2.messages.map(wireMessage), head: r2.head_seq, note: r2.note };
+  }
+  if (name === "swarm_wait") {
+    const mode = args.mentions_only === false ? "anything" : "mentions";
+    const w = await boardWait({
+      swarmDir,
+      agent,
+      sinceSeq: args.since,
+      wakeMode: mode,
+      park: true
+    });
+    if (!w.ok) throw Error("Cannot park in closed swarm");
+    if (w.woke) return "New board messages. Read through #" + w.head_seq + " before waiting.";
+    return "Waiting for " + (mode === "mentions" ? "mentions" : "any post") + " posted after #" + args.since + ".";
+  }
+  if (args.action === "models") return models(cfg, !!args.all);
+  if (args.action === "status") return status(swarmDir, cfg);
+  const r = swarmManage({ ...args, swarmDir, cfg, caller: agent });
+  if (r.action === "add" || r.action === "model") await opts.onWakeNeeded?.();
+  switch (r.action) {
+    case "title":
+      return { status: "titled", title: r.title };
+    case "model":
+      return { status: "switched", name: r.member, model: r.model, model_display_name: r.display_name };
+    case "kill":
+      await waitForRetirement(swarmDir, r.names);
+      return r.names.length === 1 ? { status: "killed", name: r.names[0] } : { status: "killed", names: r.names };
+    case "add": {
+      const d = readMembersDoc(swarmDir);
+      const ids = r.added.map((n) => d.members[n].conversation_id);
+      const paths = r.added.map((n) => d.members[n].worktree_path);
+      const note = "Brief #" + r.posts[0] + " in #" + r.channel + ". " + (r.workspace_mode !== "inherit" ? "Land isolated edits before kill. " : "") + (args.fork ? "History may be limited to public board or transcript excerpts. " : "") + "Follow up by name.";
+      return {
+        status: "added",
+        model: r.model,
+        model_display_name: r.display_name,
+        note,
+        ...r.added.length === 1 ? { name: r.added[0], conversation_id: ids[0], workspace: paths[0] } : { names: r.added, conversation_ids: ids, workspaces: paths }
+      };
+    }
+    case "channel": {
+      if (r.op === "list")
+        return {
+          channels: channelList(readMembersDoc(swarmDir)),
+          note: "main is implicit. Counts include explicit subscribers."
+        };
+      if (!r.seq) return { status: "unchanged", channel: r.channel };
+      return {
+        status: r.op + "d",
+        channel: r.channel,
+        seq: r.seq,
+        note: "Posting does not change subscriptions."
+      };
+    }
+    default:
+      throw Error("Unsupported action");
+  }
+}
+
+// src/plan.ts
+var import_node_path10 = require("node:path");
+var nonempty = (s) => typeof s === "string" && !!s.trim();
+function exact(v8, keys) {
+  return !!v8 && typeof v8 === "object" && !Array.isArray(v8) && Object.keys(v8).length === keys.length && keys.every((k7) => Object.hasOwn(v8, k7));
+}
+function validatePlan(v8) {
+  const p = v8;
+  if (Buffer.byteLength(JSON.stringify(v8, null, 2) + "\n") > 65536) throw Error("Plan exceeds 64 KiB");
+  if (!exact(p, ["goal", "tasks", "threads"]) || !exact(p.goal, ["title", "line"]) || !nonempty(p.goal.title) || !nonempty(p.goal.line) || !p.tasks || typeof p.tasks !== "object" || Array.isArray(p.tasks) || !Object.entries(p.tasks).every(([name, s]) => /^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) && nonempty(s)) || !Array.isArray(p.threads) || p.threads.length < 1 || p.threads.length > 6)
+    throw Error("Invalid plan");
+  const ids = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Set();
+  for (const t of p.threads) {
+    if (!exact(t, ["id", "title", "goal", "tasks"]) || !nonempty(t.id) || ids.has(t.id) || !nonempty(t.title) || !nonempty(t.goal) || !Array.isArray(t.tasks) || !t.tasks.length)
+      throw Error("Invalid plan thread");
+    ids.add(t.id);
+    for (const n of t.tasks) {
+      if (!nonempty(n) || !Object.hasOwn(p.tasks, n) || names.has(n))
+        throw Error("Invalid or duplicate plan task");
+      names.add(n);
     }
   }
-];
+  if (names.size !== Object.keys(p.tasks).length) throw Error("Unassigned plan task");
+  return p;
+}
+function writePlan(dir, v8, agent) {
+  const d = readMembersDoc(dir);
+  if (agent !== "coordinator" || d.format_version !== 2 || d.status !== "active")
+    throw Error("Requires coordinator of an active run");
+  const plan = validatePlan(v8);
+  for (const n of Object.keys(plan.tasks))
+    if (!Object.hasOwn(d.members, n) || d.members[n].role !== "worker")
+      throw Error("Unknown task worker: " + n);
+  for (const [name, m] of Object.entries(d.members))
+    if (!m.killed && m.role === "worker" && !Object.hasOwn(plan.tasks, name))
+      throw Error("Missing plan worker: " + name);
+  atomicWriteJson((0, import_node_path10.join)(dir, "plan.json"), plan);
+  return { status: "planned" };
+}
+
+// src/worker_mcp.ts
+var TOOLS = toolsFor();
 async function runSwarmMcpStdio(opts) {
   const cfg = loadConfig();
-  const handleCallTool = async (name, args) => {
-    if (name === "board_post") {
-      const res = boardPost({
-        swarmDir: opts.swarmDir,
-        agent: opts.agent,
-        text: typeof args.text === "string" ? args.text : "",
-        channel: typeof args.channel === "string" ? args.channel : void 0
-      });
-      if (res.woke_members.length > 0 && opts.onWakeNeeded) {
-        await opts.onWakeNeeded();
-      }
-      return res;
-    }
-    if (name === "board_read") {
-      return boardRead({
-        swarmDir: opts.swarmDir,
-        agent: opts.agent,
-        sinceSeq: typeof args.since_seq === "number" ? args.since_seq : void 0,
-        channel: typeof args.channel === "string" ? args.channel : void 0,
-        unreadOnly: typeof args.unread_only === "boolean" ? args.unread_only : void 0,
-        limit: typeof args.limit === "number" ? args.limit : void 0
-      });
-    }
-    if (name === "board_wait") {
-      const wakeMode = args.wake_mode;
-      if (wakeMode !== void 0 && wakeMode !== "mentions" && wakeMode !== "anything")
-        throw new Error("Invalid wake_mode");
-      return boardWait({
-        swarmDir: opts.swarmDir,
-        agent: opts.agent,
-        wakeMode,
-        sinceSeq: typeof args.since_seq === "number" ? args.since_seq : void 0,
-        timeoutMs: typeof args.timeout_ms === "number" ? args.timeout_ms : void 0,
-        park: typeof args.park === "boolean" ? args.park : void 0
-      });
-    }
-    if (name === "swarm") {
-      if (args.n !== void 0 && typeof args.n !== "number") throw new Error("Invalid shard count");
-      if (args.tasks !== void 0 && (!Array.isArray(args.tasks) || args.tasks.some((t) => typeof t !== "string")))
-        throw new Error("Invalid tasks");
-      for (const key of ["effort", "reasoning_effort"])
-        if (args[key] !== void 0 && typeof args[key] !== "string") throw new Error("Invalid effort");
-      const action = String(args.action ?? "");
-      if (action === "title") throw new Error("Unknown worker action");
-      const res = swarmManage({
-        cfg,
-        swarmDir: opts.swarmDir,
-        caller: opts.agent,
-        action,
-        all: args.all === true,
-        name: typeof args.name === "string" ? args.name : void 0,
-        brief: typeof args.brief === "string" ? args.brief : void 0,
-        model: typeof args.model === "string" ? args.model : void 0,
-        effort: typeof args.effort === "string" ? args.effort : void 0,
-        reasoning_effort: typeof args.reasoning_effort === "string" ? args.reasoning_effort : void 0,
-        n: typeof args.n === "number" ? args.n : void 0,
-        tasks: args.tasks,
-        workspaceMode: typeof args.workspace === "string" ? args.workspace : void 0,
-        fork: typeof args.fork === "string" ? args.fork : void 0,
-        channelOp: typeof args.channel_op === "string" ? args.channel_op : void 0,
-        channel: typeof args.channel === "string" ? args.channel : void 0,
-        topic: typeof args.topic === "string" ? args.topic : void 0,
-        members: Array.isArray(args.members) ? args.members.map((m) => String(m)) : void 0
-      });
-      if ((action === "add" || action === "model") && opts.onWakeNeeded) {
-        await opts.onWakeNeeded();
-      }
-      return res;
-    }
-    throw new Error('Unknown tool "'.concat(name, '"'));
-  };
   async function handleFrame(body, framed) {
     function send(payload) {
       const json = JSON.stringify(payload);
-      process.stdout.write(framed ? "Content-Length: ".concat(Buffer.byteLength(json), "\r\n\r\n").concat(json) : json + "\n");
+      process.stdout.write(
+        framed ? "Content-Length: ".concat(Buffer.byteLength(json), "\r\n\r\n").concat(json) : json + "\n"
+      );
     }
     let msg;
     try {
@@ -34214,13 +34789,13 @@ async function runSwarmMcpStdio(opts) {
         const toolName = String(params?.name ?? "");
         const rawArgs = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
         try {
-          const out = await handleCallTool(toolName, rawArgs);
+          const out = await nativeCall({ ...opts, cfg }, toolName, rawArgs);
           send({
             jsonrpc: "2.0",
             id: id2,
             result: {
-              content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
-              structuredContent: out,
+              content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out, null, 2) }],
+              structuredContent: typeof out === "string" ? void 0 : out,
               isError: false
             }
           });
@@ -34289,6 +34864,8 @@ async function main() {
       agent: { type: "string" },
       text: { type: "string" },
       channel: { type: "string" },
+      "wake-mode": { type: "string" },
+      "timeout-sec": { type: "string" },
       wake: { type: "boolean" },
       "since-seq": { type: "string" },
       "unread-only": { type: "boolean" },
@@ -34310,11 +34887,11 @@ async function main() {
     return n;
   }
   function payload() {
-    const p = JSON.parse((0, import_node_fs10.readFileSync)(required("payload-file"), "utf8"));
+    const p = JSON.parse((0, import_node_fs12.readFileSync)(required("payload-file"), "utf8"));
     if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("Expected a JSON object");
     return p;
   }
-  const cfg = loadConfig();
+  const cfg = loadConfig((0, import_node_path11.resolve)(__dirname, ".."));
   if (command === "doctor") {
     const report = await runDoctor(cfg, !v8["no-probe"]);
     if (!report.ok) process.exitCode = 1;
@@ -34324,9 +34901,15 @@ async function main() {
   }
   if (command === "init")
     return initSwarm({ workspace: required("workspace"), title: v8.title, swarmId: v8["swarm-id"] });
-  const swarmDir = (0, import_node_path9.resolve)(required("swarm-dir"));
+  const swarmDir = (0, import_node_path11.resolve)(required("swarm-dir"));
   const ensure = () => ensureDaemon(cfg, swarmDir);
   switch (command) {
+    case "watch": {
+      const mode = v8["wake-mode"] ?? "mentions", seconds = Number(v8["timeout-sec"] ?? 540);
+      if (mode !== "mentions" && mode !== "anything" || !Number.isFinite(seconds) || seconds < 0)
+        throw Error("Invalid watch parameters");
+      return watchBoard(swarmDir, number("since-seq"), mode, seconds);
+    }
     case "daemon":
       return runDaemon(cfg, swarmDir);
     case "ensure-daemon":
@@ -34343,7 +34926,12 @@ async function main() {
     case "close":
       return closeSwarm({ swarmDir });
     case "post": {
-      const res = boardPost({ swarmDir, agent: required("agent"), text: required("text"), channel: v8.channel });
+      const res = boardPost({
+        swarmDir,
+        agent: required("agent"),
+        text: required("text"),
+        channel: v8.channel
+      });
       if (v8.wake && res.woke_members.length) await ensure();
       return res;
     }
@@ -34360,10 +34948,20 @@ async function main() {
       const p = payload();
       const result = swarmManage({ ...p, cfg, swarmDir, caller: required("agent") });
       if (p.action === "model" || p.action === "add") await ensure();
+      if (result.action === "kill") await waitForRetirement(swarmDir, result.names);
       return result;
     }
-    case "overview":
-      return updateOverview({ ...payload(), swarmDir });
+    case "plan":
+      return writePlan(swarmDir, payload(), required("agent"));
+    case "call": {
+      const { name, args: args2 } = payload();
+      const data = await nativeCall(
+        { swarmDir, cfg, agent: "coordinator", host: true, onWakeNeeded: ensure },
+        name,
+        args2
+      );
+      return { data };
+    }
     default:
       throw new Error("Unknown swarm-engine command: " + command);
   }

@@ -19,6 +19,9 @@ export interface ChannelInfo {
 export interface BoardMessage {
   seq: number;
   ts: string;
+  time?: string;
+  via_channel?: string[];
+  request_id?: string;
   agent: string;
   role?: string;
   model?: string;
@@ -28,7 +31,7 @@ export interface BoardMessage {
   all?: boolean;
   refs: number[];
   channel: string;
-  kind?: "post" | "system" | "control";
+  kind?: "post" | "brief" | "system" | "control";
   control?: ChannelControl | null;
 }
 
@@ -45,6 +48,25 @@ export interface MemberRecord {
   steps: number;
   last_read_seq: number;
   last_nudged_seq?: number;
+  conversation_id?: string;
+  last_park_blocked_seq?: number;
+  wait_since_seq?: number;
+  claimed_seq?: number;
+  delivered_seq?: number;
+  pending_run?: string;
+  parked_turn?: boolean;
+  monitor?: {
+    next: number;
+    idle: number;
+    signature: string;
+    dormant: boolean;
+    alerts: number;
+    lastAlert: number;
+    tick: number;
+  };
+  cleanup_pending?: boolean;
+  turns?: number;
+  brief_seq?: number;
   read_seqs?: number[];
   quota_paused_at?: number;
   wake_mode?: WakeMode;
@@ -72,6 +94,7 @@ export interface MembersDoc {
   workspace: string;
   title: string;
   status: "active" | "closed";
+  format_version?: number;
   daemon_pid?: number | null;
   codex_server_pid?: number | null;
   created_at: string;
@@ -127,4 +150,8 @@ export interface TranscriptEvent {
   title?: string;
   text: string;
   turn?: number;
+  type?: "USER_INPUT" | "PLANNER_RESPONSE" | "GENERIC" | "ERROR_MESSAGE";
+  status?: "DONE" | "RUNNING" | "ERROR";
+  step_index?: number;
+  background?: boolean;
 }
