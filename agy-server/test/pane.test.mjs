@@ -1,10 +1,11 @@
+import { createRequire } from "node:module";
+import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const chrome =
   process.env.CHROME_BIN ||
@@ -13,194 +14,1153 @@ const chrome =
     "/usr/bin/google-chrome",
     "/usr/bin/chromium",
   ].find(existsSync);
+const resource = readFileSync(new URL("../../ui/dist/board.html", import.meta.url), "utf8");
+const models = JSON.parse(readFileSync(new URL("../../models.json", import.meta.url))).models;
 
-// Run the shipped single-file resource in an iframe with a local MCP Apps host.
-async function host(models) {
-  const frame = document.createElement("iframe");
-  frame.width = "380";
-  frame.height = "720";
-  const calls = [];
+test("single-file native shell, typography, local rendering and app contract", () => {
+  for (const id of ["loading", "empty", "board", "gif-modal", "toast"])
+    assert.ok(resource.includes('id="' + id + '"'), id);
+  for (const token of [
+    "Google+Sans+Flex:ROND,opsz,slnt,wdth,wght",
+    "Google+Sans+Code:ital,wght",
+    "--sw-font:",
+    "--sw-mono:",
+    "--text-2xs: 11px",
+    "--text-xs: 12px",
+    "--text-sm: 13px",
+    "--text-base: 14px",
+    "font-variant-ligatures: no-contextual",
+    '"ROND" 0, "slnt" 0, "wdth" 92',
+    '"ROND" 20, "slnt" 0, "wdth" 100',
+    "font-variation-settings: normal",
+    "7.75em",
+    "prefers-reduced-motion: reduce",
+    "app_manage_swarm",
+    "app_get_transcript",
+    "app_poll_swarm",
+    "app_load_media",
+  ]) {
+    assert.ok(resource.includes(token), token);
+  }
+  assert.doesNotMatch(
+    resource,
+    /app_board_post|postBoardMessage|composer-box|steer-bar|graph-export-svg|\/api\/swarm|<script[^>]* src=/,
+  );
+});
+
+function fixture(models) {
   const worker = {
     name: "dev",
     role: "worker",
+    model: "claude-opus-5.5-high",
+    model_alias: "opus-high",
     status: "waiting",
     provider: "claude",
-    steps: 1,
+    runtime: "claude",
+    reasoning_effort: "high",
+    can_switch_model: true,
     last_read_seq: 1,
-    model_alias: "opus-high",
-    model: "claude-opus-5.5-max",
-    reasoning_effort: "max",
+    unread_count: 2,
+    posts: 2,
+    steps: 4,
+    activity: "",
   };
-  const messages = [0, 600000, 1200001].map((ms, i) => ({
-    agent: "dev",
-    seq: i + 1,
-    ts: new Date(ms).toISOString(),
-    model: worker.model,
+  const stamp = Date.UTC(2026, 2, 3, 12);
+  const post = (seq, text, agent = "dev") => ({
+    seq,
+    text,
+    agent,
+    ts: stamp + seq * 1000,
     channel: "main",
-    text: i === 2 ? "@coordinator done #1" : "on it",
-    mentions: i === 2 ? ["coordinator"] : [],
-  }));
+    mentions: [],
+    refs: [],
+  });
+  const posts = [
+    post(2, "**Hello**"),
+    post(4, "A long line for the clamp. ".repeat(120)),
+    { ...post(7, "@dev see #2", "coordinator"), mentions: ["dev"], channel: "team" },
+  ];
   const snapshot = {
     has_swarm: true,
-    swarm_dir: "/swarm",
+    swarm_dir: "/run",
+    swarm_id: "run",
+    member: "dev",
+    etag: "v1",
+    roster_key: "key",
+    view_key: "view",
     status: "active",
-    daemon_alive: true,
-    channels: [],
+    not_modified: false,
+    is_delta: false,
+    head_seq: 7,
+    total_messages: 3,
+    messages_offset: 0,
+    messages: posts,
+    builtin_overview: true,
+    graph_tab: true,
+    raw_tab: true,
+    first_unread_seq: 7,
+    channels: [{ name: "team", topic: "Testing" }],
     members_state: {
-      title: "Test",
+      title: "Fixture",
       members: [
+        { ...worker, name: "coordinator", role: "coordinator", status: "working", model: "AGY" },
+        worker,
         {
           ...worker,
-          name: "coordinator",
-          role: "coordinator",
-          provider: "antigravity",
-          model: "antigravity",
-          model_alias: null,
+          name: "qa",
+          status: "working",
+          can_switch_model: false,
+          runtime: "codex",
+          model_alias: "astra-high",
+          activity: "Verifying",
         },
-        worker,
+        { ...worker, name: "old", status: "killed", killed: true, can_switch_model: false },
       ],
     },
-    overview: { goal: "Test", groups: [], attention: [], screenshots: [{ path: "screen.png", caption: "Test" }] },
-    messages,
-    head_seq: 3,
-    total_messages: 3,
-    available_swarms: [],
     configured_models: Object.entries(models).map(([alias, spec]) => ({ alias, ...spec })),
-    default_model: "astra-medium",
+    default_model: "opus-high",
+    plan: {
+      goal: { title: "Ship", line: "Verify a release" },
+      tasks: { dev: "Build", qa: "Test" },
+      threads: [
+        { id: "dev", title: "Build", goal: "Package", tasks: ["dev"] },
+        { id: "qa", title: "Test", goal: "Verify", tasks: ["qa"] },
+      ],
+    },
+    system_attention: [],
+    frames: [
+      { seq: 2, path: "/before.png", caption: "Before" },
+      { seq: 7, path: "/after.png", caption: "After" },
+    ],
   };
-  window.addEventListener("message", ({ data: { id, method, params } }) => {
+  return { snapshot, post, stamp };
+}
+
+// Run the actual single-file app in a browser. The host speaks only JSON-RPC.
+async function host(models) {
+  const calls = [],
+    errors = [];
+  const frame = document.createElement("iframe");
+  frame.width = "380";
+  frame.height = "720";
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (predicate, label) => {
+    for (let i = 0; i < 180; i++) {
+      if (predicate()) return;
+      await wait(20);
+    }
+    throw Error("Timeout " + label);
+  };
+  const check = (ok, label) => {
+    if (!ok) throw Error(label);
+  };
+  const doc = () => frame.contentDocument;
+  const get = (s) => doc().querySelector(s);
+  const all = (s) => Array.from(doc().querySelectorAll(s));
+  const visible = (s) => !!get(s)?.getClientRects().length;
+  const click = (s) => {
+    const el = get(s);
+    check(el, "Missing " + s);
+    el.click();
+  };
+  const style = (s) => frame.contentWindow.getComputedStyle(get(s));
+  const box = (s) => get(s).getBoundingClientRect();
+  const key = (s, k) =>
+    get(s).dispatchEvent(
+      new frame.contentWindow.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }),
+    );
+  const input = (s, v) => {
+    get(s).value = v;
+    get(s).dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
+  };
+  const notify = (method, params) =>
+    frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/" + method, params }, "*");
+  const { snapshot, post, stamp } = fixture(models);
+  let state = snapshot;
+  let failure = false;
+  const media = document.createElement("canvas").toDataURL("image/png");
+  const events = [{ kind: "tool_use", ts: new Date(stamp).toISOString(), title: "Test", text: "first" }];
+  const reply = (id, result) => frame.contentWindow.postMessage({ jsonrpc: "2.0", id, result }, "*");
+  window.addEventListener("message", (e) => {
+    if (e.source !== frame.contentWindow) return;
+    const { id, method, params } = e.data;
     if (id === undefined) return;
-    let result = {};
     if (method === "ui/initialize")
-      result = {
+      return reply(id, {
         protocolVersion: params.protocolVersion,
         hostInfo: { name: "Test", version: "1" },
         hostCapabilities: { serverTools: {} },
-        hostContext: { theme: "dark" },
-      };
-    if (method === "tools/call") {
-      calls.push(params);
-      const data = {
-        app_poll_swarm: snapshot,
-        app_get_transcript: { events: params.arguments.since_index ? [] : [{ kind: "text", text: "completed" }] },
-        app_load_media: { data_url: document.createElement("canvas").toDataURL() },
-      };
-      result = { content: [], structuredContent: data[params.name] || { ok: true } };
-      if (params.arguments.action === "model") result.isError = true;
+        hostContext: { theme: "light" },
+      });
+    if (method !== "tools/call") return reply(id, {});
+    calls.push(params);
+    const a = params.arguments;
+    const send = (data) => reply(id, { structuredContent: data, content: [{ type: "text", text: "ok" }] });
+    const reject = (message) => reply(id, { isError: true, content: [{ type: "text", text: message }] });
+    switch (params.name) {
+      case "app_poll_swarm":
+        if (failure) return reject("Offline");
+        if (a.mode === "history")
+          return send({
+            swarm_id: "run",
+            roster_key: "key",
+            before: 1,
+            offset: 0,
+            total_messages: 4,
+            messages: [post(1, "Historical")],
+          });
+        if (a.mode === "raw")
+          return send({ swarm_id: "run", raw: { members: "{}", board: "one\ntwo\n", view: "{}" } });
+        if (a.etag === state.etag)
+          return send({
+            not_modified: true,
+            member: state.member,
+            swarm_id: state.swarm_id,
+            etag: state.etag,
+          });
+        return send(state);
+      case "app_load_media":
+        return send({ ok: true, mime_type: "image/png", data_url: media });
+      case "app_manage_swarm":
+        if (a.action === "model") return reject("Only waiting workers");
+        if (a.action === "doctor")
+          return send({
+            ok: true,
+            engine_version: "test",
+            checks: [{ id: "OAuth", ok: true, detail: "ready" }],
+          });
+        return send({ ok: true });
+      case "app_get_transcript":
+        return send({
+          ok: true,
+          member: a.member,
+          total: events.length,
+          offset: a.since_index,
+          events: events.slice(a.since_index),
+        });
+      default:
+        return reject("Unknown tool");
     }
-    frame.contentWindow.postMessage({ jsonrpc: "2.0", id, result }, "*");
   });
-  frame.srcdoc = document.querySelector("textarea").value;
-  document.body.append(frame);
-  const doc = () => frame.contentDocument;
-  const get = (selector) => doc().querySelector(selector);
-  const click = (selector) => get(selector).click();
-  const check = (ok, what) => {
-    if (!ok) throw Error(what);
-  };
-  const until = async (read, label) => {
-    for (let i = 0; i < 150; i++) {
-      if (read()) return;
-      await new Promise((done) => setTimeout(done, 20));
-    }
-    throw Error(label);
-  };
+  const source = document.querySelector("textarea").value;
+  frame.srcdoc = source.replace(/<link[^>]*>/g, "").replace(
+    "<head>",
+    `<head><script>
+    window.onerror=(m,f,l,c)=>parent.report([m,l,c]);
+    console.warn=(...a)=>parent.report(a.map(String));
+    addEventListener("unhandledrejection", e=>parent.report([String(e.reason)]));
+    <\/script>`,
+  );
+  window.report = (e) => errors.push(e);
+  document.body.replaceChildren(frame);
   try {
-    await until(() => get("[data-lightbox-idx]"), "initial snapshot and media");
+    await until(() => visible(".o2-rstage"), "overview");
+
+    check(visible("#board") && !visible("#loading") && !visible("#empty"), "shell");
     check(
-      [...doc().querySelectorAll('[role="tab"] > span:first-child')].map((e) => e.textContent).join() ===
-        "Overview,Board,Members,Graph",
-      "tabs",
+      all(".tabs .tab")
+        .map((t) => t.dataset.tab)
+        .join() === "overview,feed,members,graph,raw",
+      "dynamic tabs",
     );
-    check(doc().documentElement.dataset.theme === "dark", "host theme");
-    click("[data-lightbox-idx]");
-    check(get(".lightbox img").src.startsWith("data:"), "lightbox");
-    click("#lightbox-close");
-    click("[data-tab=board]");
-    check(doc().querySelectorAll(".continuation").length === 1, "ten-minute grouping");
-    check(get(".msg-who").textContent.includes("Claude Opus 5.5 (Max)"), "board model");
-    click("[data-tab=members]");
-    click("#members-toggle-add");
+    check(doc().documentElement.dataset.theme === "light", "light host");
+    check(frame.contentWindow.matchMedia("(prefers-reduced-motion: reduce)").matches, "reduced motion");
+    check(style("body").fontSize === "14px" && style("body").fontFamily.includes("Google Sans Flex"), "font");
+    check(style("body").fontVariationSettings.includes('"wdth" 92'), "body axes");
+    check(get("#ov-plain").innerText.includes("Ship"), "goal");
+    check(box(".o2-lead .o2-tile").width === 72 && box(".o2-crew .o2-tile").width === 44, "team");
+    await until(() => get(".o2-rimg").naturalWidth > 0, "registered media");
+    check(!calls.some((c) => c.name === "app_manage_swarm"), "doctor must be on demand");
+    // Main column and flat-top hexagon across both sides of the mobile breakpoint.
+    for (const [width, inner] of [
+      [380, 352],
+      [420, 392],
+      [421, 389],
+      [760, 728],
+      [1000, 760],
+    ]) {
+      frame.width = String(width);
+      await until(() => frame.contentWindow.innerWidth === width, "iframe size");
+      const calculated = box(".main").width - 2 * parseFloat(style(".main").paddingLeft);
+      check(calculated === inner, "gutter " + width + " got " + calculated);
+      const stage = box(".o2-rstage");
+      check(
+        Math.abs(stage.width - stage.height * 1.6) < 0.1 && style(".o2-rimg").objectFit === "cover",
+        "reel",
+      );
+      click("#tabbtn-graph");
+      const path = get(".hv-cell[data-c='-1']");
+      const W = get(".hv").clientWidth;
+      const fit = (W - 8) / 5;
+      const radius = Math.max(12, Math.min(108, fit - (fit < 44 ? 3 : 7) / 2));
+      check(Math.abs(path.getBBox().width / 2 - radius) < 0.11, "hex radius " + width);
+      click("#tabbtn-overview");
+    }
+    frame.width = "380";
+    await until(() => frame.contentWindow.innerWidth === 380, "narrow");
+    click(".o2-progh");
+    check(get(".o2-progh").getAttribute("aria-expanded") === "true", "expand progress");
+    input(".o2-rscrub", "0");
+    check(get(".o2-rcap").textContent === "Before", "caption");
+    click(".o2-rcmp");
+    check(get(".o2-rswipe").value === "50", "initial compare");
+    input(".o2-rswipe", "30");
+    check(get(".o2-rimg").style.clipPath.includes("70%"), "clip");
+    get(".o2-rexp").focus();
+    click(".o2-rexp");
+    check(visible(".o2-tv") && all(".o2-tvth").length === 2, "timeline");
+    check(box(".o2-tvth").width === 96 && box(".o2-tvth").height === 60, "thumbnail geometry");
+    click(".o2-tvimg");
+    check(get(".o2-tvscroll.zoom"), "timeline zoom");
+    key(".o2-tv", "ArrowRight");
+    check(get(".o2-tvcap").textContent === "After", "timeline navigation");
+    key(".o2-tv", "Escape");
+    check(!get(".o2-tv") && doc().activeElement === get(".o2-rexp"), "timeline focus return");
+    key("#tabbtn-overview", "ArrowRight");
+    check(visible("#tab-feed") && get("#tabbtn-feed").tabIndex === 0, "roving focus");
+    check(all("article.msg").length === 3 && all(".msg-head .msg-author").length === 3, "separate rows");
+    check(box(".msg-av.bee").width === 32 && box(".msg-av.bee").height === 28, "landed bee");
     check(
-      get("#add-worker-model").value === "astra-medium" && get("#add-worker-ws").value === "inherit",
-      "defaults",
+      get(".msg-body strong").textContent === "Hello" && get("time.ts").textContent.startsWith("#2 · "),
+      "markup and time",
     );
-    check(get("#add-worker-fork").textContent.includes("Claude Opus 5.5 (Max)"), "fork labels");
-    get("#add-worker-effort").value = "low";
-    get("#add-worker-name").value = "test-worker";
-    get("#add-worker-brief").value = "inspect";
-    get("#members-add-form").requestSubmit();
-    await until(() => !get("#members-add-form"), "worker submission");
+    check(
+      visible("#channel-tabs") && box(".search").height === 32 && box("#f-toggle").height === 28,
+      "filters",
+    );
+    check(visible('[data-seq="4"] .msg-more') && get('[data-seq="4"] .clamped'), "measured clamp");
+    click('[data-seq="4"] .msg-more');
+    check(get('[data-seq="4"] .open'), "expanded");
+    click('[data-seq-ref="2"]');
+    check(get('[data-seq="2"]'), "citation jump");
+    check(!get(".composer-box,.steer-bar,[data-wake]"), "read-only");
+    click("#tabbtn-members");
+    check(visible(".o2-msin") && !get("#worker-drawer").open, "native resting state");
+    check(box(".o2-mav.bee").width === 50 && box(".o2-mav.bee").height === 44, "member tile");
+    check(all(".o2-mav.bee .beewrap canvas").length >= 2, "dual canvas");
+    check(style(".o2-mav.bee canvas:nth-child(2)").animationName === "none", "reduced flap");
+    click("#manage-workers");
+    check(get("#worker-drawer").open && get("#add-model").options.length === 12, "model presets");
+    click("#worker-doctor");
+    await until(() => get("#doctor-results").innerText.includes("OAuth"), "OAuth readiness");
+    check(calls.find((c) => c.arguments.action === "doctor")?.arguments.probe === false, "no probes");
+    click("#worker-close");
+    click('#members [data-open-member="dev"]');
+    await until(() => get("#worker-log details"), "transcript");
+    const entry = get("#worker-log details");
+    entry.open = true;
+    events.push({ ...events[0], text: "second" });
+    await until(() => all("#worker-log details").length === 2, "live append");
+    check(get("#worker-log details") === entry && entry.open, "open state preserved");
+    get("#switch-model").value = "astra-medium";
+    get("#switch-effort").value = "max";
+    click("#worker-switch");
+    await until(() => get("#worker-status").textContent.includes("waiting"), "model rejection");
+    check(get("#switch-model").value === "opus-high" && get("#switch-effort").value === "high", "rollback");
+    click("#worker-fork");
+    get("#add-name").value = "copy";
+    get("#add-brief").value = "Test";
+    get("#add-workspace").value = "branch";
+    get("#add-n").value = "2";
+    get("#add-tasks").value = "one\ntwo";
+    click("#worker-form button");
+    await until(() => calls.some((c) => c.arguments.action === "add"), "add");
     const add = calls.find((c) => c.arguments.action === "add").arguments;
     check(
-      add.effort === "low" && add.model === "astra-medium" && add.workspace_mode === "inherit",
-      "add parameters",
+      add.n === 2 && add.fork === "dev" && add.workspace_mode === "branch" && add.tasks.length === 2,
+      "fork contract",
     );
-    const effort = get("[data-switch-effort=dev]");
+    await until(() => !get("#worker-kill").matches(":disabled"), "add completed");
+    click("#worker-kill");
+    check(visible("#kill-yes") && !calls.some((c) => c.arguments.action === "kill"), "kill confirmation");
+    click("#kill-cancel");
+    click("#worker-filter");
+    check(get("#f-agent").value === "dev" && visible("#tab-feed"), "Filter on Board");
+    click("#tabbtn-members");
+    click('#members [data-open-member="qa"]');
+    check(!visible("#worker-switch") && get("#worker-meta").innerText.includes("Codex CLI"), "busy worker");
+    click("#worker-close");
+    click("#tabbtn-graph");
+    click("[data-hvz=in]");
+    check(visible(".hv-view") && get(".hv-view").scrollWidth > get(".hv-view").clientWidth, "zoom");
+    click("[data-hvz=fit]");
+    get(".hv-cell[data-c='0']").dispatchEvent(new frame.contentWindow.MouseEvent("click", { bubbles: true }));
+    check(visible(".hv-card"), "thread detail");
+    click("#replay-start");
+    check(get("#replay-slider").value === "0", "zero index");
+    click("#replay-fwd");
+    check(get("#replay-label").textContent.includes("#2"), "index differs from seq");
+    click("#gview-mentions");
+    check(!get("#graph path.edge"), "replay snapshot");
+    get("#replay-speed").value = "8";
+    click("#replay-play");
+    await until(() => get("#replay-slider").value === "3", "replay reaches N");
     check(
-      effort.value === "max" && get("[data-switch-model=dev]").selectedOptions[0].textContent.includes("Max"),
-      "override",
+      get("#replay-label").textContent.includes("#7") &&
+        get("#replay-live").getAttribute("aria-pressed") === "false",
+      "stopped",
     );
-    effort.value = "high";
-    effort.dispatchEvent(new Event("change"));
-    await until(() => get("[data-switch-effort=dev]").value === "max", "rollback rejected effort");
+    click("#replay-live");
     check(
-      calls.some(
-        (c) => c.arguments.action === "model" && c.arguments.effort === "high" && c.arguments.name === "dev",
-      ),
-      "effort switch",
+      get("#replay-live").getAttribute("aria-pressed") === "true" && get("#graph path.edge"),
+      "live mentions",
     );
-    click("[data-transcript=dev]");
-    await until(() => get("#transcript-log")?.textContent.includes("completed"), "transcript");
-    click("[data-tab=graph]");
-    check(get(".hv-bee img").src.startsWith("data:image/png"), "pixel sprites");
-    let exportBlob;
-    frame.contentWindow.URL.createObjectURL = (blob) => {
-      exportBlob = blob;
-      return "blob:test";
+    let gif;
+    const create = frame.contentWindow.URL.createObjectURL.bind(frame.contentWindow.URL);
+    frame.contentWindow.URL.createObjectURL = (b) => {
+      gif = b;
+      return create(b);
     };
-    frame.contentWindow.HTMLAnchorElement.prototype.click = () => {};
-    click("#graph-export-svg");
-    check((await exportBlob.text()).includes("data:image/png"), "embedded SVG bees");
-    click("[data-graph-mode=mentions]");
-    check(get("path[id^=edge-]"), "mentions");
-    click("#graph-start");
-    check(get("#graph-slider").value === "1" && !get("path[id^=edge-]"), "historical replay");
-    click("#graph-live");
-    check(get("#graph-slider").value === "3", "live replay");
+    click("#graph-export-gif");
+    await until(() => visible("#gif-modal") && get("#gif-modal-img").naturalWidth > 0, "decoded GIF");
+    check((await gif.slice(0, 6).text()) === "GIF89a", "GIF89a");
+    click("#gif-modal-close");
+    key("#tabbtn-graph", "End");
+    await until(() => get("#raw").textContent === "{}", "Raw");
+    click('[data-raw="board"]');
+    check(get("#raw-meta").textContent.includes("2 lines") && !visible("#raw-btn-view"), "raw metadata");
+    notify("host-context-changed", { theme: "dark" });
+    await until(() => doc().documentElement.dataset.theme === "dark", "dark host");
+    state = {
+      ...snapshot,
+      etag: "v2",
+      is_delta: true,
+      head_seq: 9,
+      total_messages: 4,
+      messages: [post(9, "Delta")],
+    };
+    click("#tabbtn-feed");
+    input("#f-agent", "");
+    await until(() => get('[data-seq="9"]'), "delta append");
+    check(
+      !!get('[data-seq="2"]') &&
+        calls.some((c) => c.arguments.known === 3 && c.arguments.roster_key === "key"),
+      "prefix",
+    );
+    function open(data) {
+      state = data;
+      notify("tool-result", { structuredContent: data, content: [] });
+    }
+    open({ ...snapshot, etag: "tail", messages_offset: 1, total_messages: 4, initial_tab: "feed" });
+    await until(() => visible("[data-load-earlier]"), "paging");
+    click("[data-load-earlier]");
+    await until(() => get('[data-seq="1"]'), "history prepend");
+    open({ ...snapshot, etag: "graph", initial_tab: "graph", initial_replay: 0 });
+    await until(() => visible("#tab-graph") && get("#replay-slider").value === "0", "initial replay");
+    open({
+      ...snapshot,
+      etag: "starting",
+      messages: [],
+      head_seq: 0,
+      total_messages: 0,
+      frames: [],
+      graph_tab: false,
+      raw_tab: false,
+    });
+    await until(() => visible(".o2-onb-h"), "onboarding");
+    check(!visible("#tabbtn-raw") && !visible("#tabbtn-graph"), "conditional tabs");
+    open({
+      ...snapshot,
+      etag: "empty",
+      has_swarm: false,
+      swarm_id: null,
+      swarm_dir: null,
+      member: null,
+      members_state: null,
+    });
+    await until(() => visible("#empty"), "empty state");
+    click("#empty-doctor");
+    await until(() => get("#doctor-results").innerText.includes("OAuth"), "empty readiness");
+    click("#worker-close");
+    failure = true;
+    notify("tool-input", { arguments: { workspace_dir: "/other" } });
+    await until(
+      () => visible("#loading") && get(".loading-caption").textContent.includes("Reconnecting"),
+      "disconnect",
+    );
+    check(!visible("#empty") && !visible("#board"), "disconnected state");
+
     document.body.textContent = "PANE_PASS";
-  } catch (error) {
-    document.body.textContent = "PANE_FAIL " + error.stack + " " + calls.map((c) => c.name);
+  } catch (e) {
+    document.body.textContent =
+      "PANE_FAIL " +
+      e.stack +
+      " " +
+      JSON.stringify(errors.slice(0, 3)) +
+      " " +
+      JSON.stringify(calls.slice(-3)) +
+      " " +
+      doc()?.body.innerText.slice(0, 400);
   }
 }
 
 test(
-  "built pane handles MCP host messages and interactive controls in Chrome",
+  "MCP host and native interactions in headless Chromium",
   { skip: !chrome && "Set CHROME_BIN to run" },
   (t) => {
-    const dir = mkdtempSync(join(tmpdir(), "swarm-pane-"));
+    const dir = mkdtempSync(join(fileURLToPath(new URL("../../ui/node_modules/", import.meta.url)), "pane-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const html = readFileSync(new URL("../../ui/dist/board.html", import.meta.url), "utf8");
-    const models = JSON.parse(readFileSync(new URL("../../models.json", import.meta.url))).models;
     const page = join(dir, "host.html");
     writeFileSync(
       page,
-      `<!doctype html><textarea hidden>${html.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</textarea>
-    <script>(${host})(${JSON.stringify(models)})</script>`,
+      `<!doctype html><body><textarea hidden>${resource.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</textarea>
+  <script>${fixture}\n(${host})(${JSON.stringify(models)})</script></body>`,
     );
-    const output = execFileSync(
-      chrome,
-      [
-        "--headless",
-        "--disable-background-networking",
-        "--no-first-run",
-        "--user-data-dir=" + join(dir, "profile"),
-        "--virtual-time-budget=6000",
-        "--dump-dom",
-        pathToFileURL(page).href,
-      ],
-      { timeout: 20000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4 * 1024 * 1024 },
-    );
-    assert.ok(output.includes("<body>PANE_PASS</body>"), output.slice(-700));
+    const chromium = (url, profile) =>
+      execFileSync(
+        chrome,
+        [
+          "--headless",
+          "--disable-gpu",
+          "--disable-background-networking",
+          "--no-default-browser-check",
+          "--no-first-run",
+          "--disable-crash-reporter",
+          "--hide-scrollbars",
+          "--user-data-dir=" + join(dir, profile),
+          "--disk-cache-dir=" + join(dir, "cache"),
+          "--force-prefers-reduced-motion",
+          "--virtual-time-budget=36000",
+          "--dump-dom",
+          url,
+        ],
+        {
+          env: { ...process.env, HOME: dir, TMPDIR: dir + "/", XDG_CACHE_HOME: dir, XDG_CONFIG_HOME: dir },
+          timeout: 30000,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+          maxBuffer: 4 * 1024 * 1024,
+        },
+      );
+    // A desktop installation is sometimes visible inside a build sandbox that cannot start it.
+    // Explicit CHROME_BIN and all fixture failures are strict.
+    if (!process.env.CHROME_BIN) {
+      try {
+        chromium("about:blank", "preflight");
+      } catch (e) {
+        if (e.signal !== "SIGABRT" && e.signal !== "SIGTRAP") throw e;
+        return t.skip(
+          "Chromium could not open about:blank (" +
+            e.signal +
+            "). Set CHROME_BIN in a browser-enabled environment.",
+        );
+      }
+    }
+    const output = chromium(pathToFileURL(page).href, "profile");
+    assert.ok(output.includes("<body>PANE_PASS</body>"), output.slice(-1400));
   },
 );
+// Exercise the renderer even on builders that do not provide a browser.
+// Use the UI build's esbuild without writing a second copy of the pane to disk.
+function renderModules() {
+  const pkg = new URL("../../ui/package.json", import.meta.url);
+  const { buildSync } = createRequire(pkg)("esbuild");
+  const result = buildSync({
+    bundle: true,
+    write: false,
+    platform: "browser",
+    format: "iife",
+    globalName: "api",
+    stdin: {
+      resolveDir: fileURLToPath(new URL("./src/", pkg)),
+      contents: [
+        "pane",
+        "swarm_model",
+        "render_board",
+        "render_graph",
+        "render_hive",
+        "replay",
+        "gif",
+        "overview",
+        "reel",
+        "render_members",
+        "narrator",
+      ]
+        .map((m) => 'export * from "./' + m + '";')
+        .join("\n"),
+    },
+  });
+  const elements = new Map();
+  const el = (id) => {
+    if (!elements.has(id))
+      elements.set(id, {
+        id,
+        innerHTML: "",
+        textContent: "",
+        value: "",
+        hidden: false,
+        open: false,
+        disabled: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 0,
+        addEventListener() {},
+        focus() {},
+        setAttribute() {},
+        querySelectorAll() {
+          return [];
+        },
+        reset() {},
+        replaceChildren() {
+          this.children = [];
+          this.innerHTML = "";
+        },
+        append(...items) {
+          (this.children ??= []).push(...items);
+        },
+        getContext() {
+          return { fillRect() {}, clearRect() {}, drawImage() {} };
+        },
+        toDataURL() {
+          return "data:image/png;base64,";
+        },
+        showModal() {
+          this.open = true;
+        },
+        close() {
+          this.open = false;
+        },
+      });
+    return elements.get(id);
+  };
+  const document = { getElementById: el, querySelector: () => null, createElement: (tag) => el(Symbol(tag)) };
+  const warnings = [];
+  const timers = new Map();
+  let next = 1;
+  const win = { addEventListener() {}, scrollTo() {}, scrollY: 0, innerWidth: 380, innerHeight: 720 };
+  const observe = class {
+    disconnect() {}
+    observe() {}
+  };
+  const context = {
+    window: win,
+    document,
+    ResizeObserver: observe,
+    MutationObserver: observe,
+    history: {},
+    getComputedStyle: () => ({ color: "rgb(250, 250, 250)" }),
+    setTimeout(fn, ms) {
+      timers.set(next, { fn, ms });
+      return next++;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    requestAnimationFrame() {},
+    setInterval() {},
+    console: {
+      warn(...a) {
+        warnings.push(a.join(" "));
+      },
+    },
+  };
+  const attributes = new Map();
+  const dom = (id) => {
+    const node = el(id);
+    if (node.classList) return node;
+    const names = new Set();
+    Object.assign(node, {
+      dataset: {},
+      style: { setProperty() {} },
+      children: [],
+      isConnected: true,
+      classList: {
+        add: (n) => names.add(n),
+        remove: (n) => names.delete(n),
+        contains: (n) => names.has(n),
+        toggle(n, force) {
+          if (force) names.add(n);
+          else names.delete(n);
+        },
+      },
+      getAttribute: (n) => attributes.get(id + n),
+      setAttribute: (n, v) => attributes.set(id + n, String(v)),
+      querySelector: (s) => (s.startsWith(".msg") ? null : dom(s)),
+      closest() {
+        return null;
+      },
+      appendChild(n) {
+        this.children.push(n);
+        return n;
+      },
+      remove() {},
+      removeAttribute() {},
+      insertAdjacentHTML(where, html) {
+        this.innerHTML += html;
+      },
+    });
+    return node;
+  };
+  Object.assign(document, {
+    body: dom("body"),
+    documentElement: dom("html"),
+    querySelector: dom,
+    getElementById: dom,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    createElement: (t) => dom(t + "-" + next++),
+  });
+  runInNewContext(result.outputFiles[0].text, context);
+  return { ...context.api, el, dom, warnings, timers, win, context };
+}
+
+test("projection, native templates, attention, member groups, timeline allowlist and historical states", () => {
+  const api = renderModules(),
+    { snapshot, post } = fixture(models);
+  const s = api.projectSnapshot({
+    ...snapshot,
+    system_attention: [{ member: "qa", kind: "quota", text: "Quota" }],
+  });
+  const sc = api.toModel(s);
+  assert.equal(sc.goal.title, "Ship");
+  assert.equal(sc.attention[0].from, "qa");
+  assert.equal(sc.attention[0].kind, "quota");
+  assert.equal(sc.threads.length, 2);
+  assert.equal(api.hiveStates(sc, 0).st.dev.st, "unborn");
+  assert.equal(api.hiveStates(sc, null).st.qa.st, "wait");
+  const overview = api.overviewView(sc);
+  assert.match(overview, /o2-prog[\s\S]*o2-rstage[\s\S]*o2-threads[\s\S]*o2-team/);
+  assert.match(overview, /o2-rswipe[^>]+value="50"/);
+  assert.match(overview, /o2-rimg" alt="After"/);
+  assert.doesNotMatch(overview, /src="\/after/);
+  const members = api.membersView(sc);
+  assert.match(members, /Search members/);
+  assert.match(members, /Retired/);
+  assert.match(members, /data-open-member="dev"/);
+  assert.match(members, /manage-workers/);
+  const started = api.toModel({ ...s, systemAttention: [], head: 0, messages: [] });
+  assert.match(api.overviewView(started), /Your swarm is starting/);
+  const legacy = api.projectSnapshot({
+    ...snapshot,
+    plan: null,
+    overview: { goal: "Legacy", groups: [{ id: "g", title: "Queued", owners: ["dev"], status: "running" }] },
+  });
+  assert.equal(api.toModel(legacy).goal.title, "Legacy");
+  assert.equal(api.framesOf(s, { reel: { frames: [...s.frames, { path: "/unknown" }] } }).length, 2);
+  assert.equal(api.framesOf(s, { reel: { frames: [{ path: "/unknown" }, s.frames[0]] } }), null);
+  const gap = api.projectHistory({ swarm_id: "other", messages: [post(1, "old")] }, "run");
+  assert.equal(gap.stale, true);
+  assert.equal(api.projectSnapshot({ ...snapshot, not_modified: true }).unchanged, true);
+  assert.equal(api.projectSnapshot({ ...snapshot, is_delta: true }).pinnedMessages, undefined);
+  assert.equal(
+    api.markdown(
+      "**Title** <em>",
+      (s) => s,
+      (s) => s,
+    ),
+    "<p><strong>Title</strong> &lt;em&gt;</p>",
+  );
+});
+
+test("width thresholds, flat-top radii, graph wrapping and even/real replay", () => {
+  const api = renderModules();
+  for (const [width, inner] of [
+    [380, 352],
+    [420, 392],
+    [421, 389],
+    [760, 728],
+    [1000, 760],
+  ]) {
+    assert.equal(width - 2 * Math.max(width <= 420 ? 14 : 16, (width - 760) / 2), inner);
+    const fit = api.fitHive(inner, api.hiveSlots(2), Math.sqrt(3) / 2, 1);
+    assert.equal(fit.R, Math.min(108, (inner - 8) / 5 - 3.5));
+    assert.equal(fit.mode, fit.R >= 76 ? "full" : "mid");
+    const zoom = api.fitHive(inner, api.hiveSlots(2), Math.sqrt(3) / 2, 1.6);
+    assert.equal(zoom.R, Math.min(108, fit.R * 1.6));
+    const tiny = api.fitHive(inner, api.hiveSlots(200), Math.sqrt(3) / 2, 1);
+    assert.equal(tiny.mode, "tiny");
+  }
+  for (const n of [2, 16, 17, 60]) {
+    const graph = api.layout(
+      Array.from({ length: n }, (_, i) => ({ id: String(i), row: i === 0 ? 0 : 1 })),
+      352,
+    );
+    assert.equal(graph.pos.size, n);
+    assert.equal(graph.pos.get("0").h, 28);
+    assert.match(api.edgeGeom(graph.pos.get("0"), graph.pos.get("1")).d, / Q/);
+  }
+  const timed = [{ ts: 1000 }, { ts: 61000 }];
+  api.el("replay-speed").value = "2";
+  api.el("replay-timing").value = "even";
+  assert.equal(api.replayDelay(timed, 1), 700);
+  api.el("replay-timing").value = "real";
+  assert.equal(api.replayDelay(timed, 1), 500);
+  assert.equal(api.createReplay().idx, null);
+});
+
+test("external workers preserve transcript nodes, roll model changes back, and gate doctor and kill", async () => {
+  const { el, WorkerPanel } = renderModules();
+  const { snapshot } = fixture(models);
+  const calls = [],
+    cursors = [];
+  const tick = () => new Promise((r) => setImmediate(r));
+  const panel = new WorkerPanel(
+    async (args) => {
+      calls.push(args);
+      if (args.action === "model") throw Error("Worker moved");
+      if (args.action === "doctor")
+        return { ok: true, engine_version: "test", checks: [{ id: "login", ok: true, detail: "OAuth" }] };
+      return { ok: true };
+    },
+    async (args) => {
+      cursors.push(args.since_index);
+      return {
+        ok: true,
+        member: args.member,
+        total: args.since_index + 1,
+        offset: args.since_index,
+        events: [{ kind: "thinking", text: "step", ts: new Date().toISOString() }],
+      };
+    },
+  );
+  panel.update(snapshot);
+  assert.equal(calls.length, 0);
+  panel.open("dev");
+  await tick();
+  const first = el("worker-log").children[0];
+  first.open = true;
+  await panel.tick();
+  assert.deepEqual(cursors, [0, 1]);
+  assert.equal(el("worker-log").children[0], first);
+  assert.ok(first.open);
+  el("switch-model").value = "astra-high";
+  el("switch-effort").value = "max";
+  el("worker-switch").onclick();
+  await tick();
+  assert.equal(calls[0].effort, "max");
+  assert.match(el("switch-model").innerHTML, /value="opus-high" selected/);
+  assert.match(el("switch-effort").innerHTML, /value="high" selected/);
+  el("worker-doctor").onclick();
+  await tick();
+  assert.equal(calls[1].probe, false);
+  assert.match(el("doctor-results").innerHTML, /OAuth/);
+  el("worker-kill").onclick();
+  assert.equal(calls.length, 2);
+  el("kill-yes").onclick();
+  await tick();
+  assert.equal(calls[2].action, "kill");
+  panel.open("qa");
+  assert.equal(el("worker-change").hidden, true);
+  el("worker-switch").onclick();
+  assert.equal(calls.length, 3);
+  el("worker-fork").onclick();
+  for (const [id, v] of Object.entries({
+    name: "copy",
+    brief: "Inspect",
+    model: "astra-high",
+    n: "2",
+    tasks: "A\nB",
+    workspace: "branch",
+  }))
+    el("add-" + id).value = v;
+  el("worker-form").onsubmit({ preventDefault() {} });
+  await tick();
+  assert.equal(calls[3].fork, "qa");
+  assert.equal(calls[3].tasks.join(), "A,B");
+  assert.equal(calls[3].workspace_mode, "branch");
+});
+
+test("pure GIF89a encoder emits a looping two-frame animation with a delta rectangle", () => {
+  const { createEncoder } = renderModules();
+  const a = new Uint8ClampedArray(4 * 8 * 8).fill(255),
+    b = a.slice();
+  b[0] = 0;
+  const enc = createEncoder({ width: 8, height: 8, sampleFrames: [a, b], repeat: 0, useDelta: true });
+  enc.addFrame(a, 250);
+  enc.addFrame(b, 500);
+  const bytes = Buffer.from(enc.finish());
+  assert.equal(bytes.toString("ascii", 0, 6), "GIF89a");
+  assert.equal(bytes.readUInt16LE(6), 8);
+  assert.equal(bytes.readUInt16LE(8), 8);
+  assert.ok(bytes.includes("NETSCAPE2.0"));
+  assert.equal(bytes.at(-1), 0x3b);
+  // Decode both LZW streams independently and composite the changed pixel.
+  const screen = Buffer.alloc(8 * 8 * 3);
+  const palette = bytes.subarray(13, 13 + 3 * (2 << (bytes[10] & 7)));
+  let pos = 13 + palette.length;
+  const readSubBlocks = () => {
+    const blocks = [];
+    while (bytes[pos]) {
+      const len = bytes[pos++];
+      blocks.push(bytes.subarray(pos, pos + len));
+      pos += len;
+    }
+    pos++;
+    return Buffer.concat(blocks);
+  };
+  let index = 0;
+  while (pos < bytes.length && bytes[pos] !== 0x3b) {
+    if (bytes[pos] === 0x21) {
+      pos += 2;
+      readSubBlocks();
+      continue;
+    }
+    assert.equal(bytes[pos++], 0x2c);
+    const left = bytes.readUInt16LE(pos),
+      top = bytes.readUInt16LE(pos + 2);
+    const width = bytes.readUInt16LE(pos + 4),
+      height = bytes.readUInt16LE(pos + 6);
+    pos += 9;
+    const min = bytes[pos++],
+      clear = 1 << min,
+      stop = clear + 1;
+    const packed = readSubBlocks();
+    let bit = 0,
+      size = min + 1,
+      dict = [],
+      prev = null;
+    const pixels = [];
+    while (bit + size <= packed.length * 8) {
+      let code = 0;
+      for (let n = 0; n < size; n++, bit++) code |= ((packed[bit >> 3] >> (bit & 7)) & 1) << n;
+      if (code === stop) break;
+      if (code === clear) {
+        size = min + 1;
+        prev = null;
+        dict = Array.from({ length: clear + 2 }, (_, i) => [i]);
+        continue;
+      }
+      const entry = dict[code] || [...prev, prev[0]];
+      pixels.push(...entry);
+      if (prev) {
+        dict.push([...prev, entry[0]]);
+        if (dict.length === 1 << size && size < 12) size++;
+      }
+      prev = entry;
+    }
+    assert.equal(pixels.length, width * height);
+    for (const [i, color] of pixels.entries())
+      palette.copy(
+        screen,
+        3 * ((top + Math.floor(i / width)) * 8 + left + (i % width)),
+        3 * color,
+        3 * color + 3,
+      );
+    const expected = index++ === 0 ? a : b;
+    assert.deepEqual(screen, Buffer.from(expected.filter((_, i) => i % 4 !== 3)));
+  }
+  assert.equal(index, 2);
+  const blocks = bytes.toString("hex").split("21f904");
+  assert.equal(blocks.length, 3);
+  assert.equal(Buffer.from(blocks[2], "hex").readUInt16LE(1), 50);
+  assert.equal(Buffer.from(blocks[2], "hex").readUInt16LE(10), 1);
+});
+
+test("mock pane bridge isolates generations and merges delta rows before the next unchanged poll", async () => {
+  const { createPane, projectSnapshot, dom, warnings, timers, win } = renderModules();
+  const { snapshot, post } = fixture(models);
+  const calls = [],
+    resolvers = [];
+  const bridge = {
+    snapshot: (q) =>
+      new Promise((resolve) => {
+        calls.push(q);
+        resolvers.push(resolve);
+      }),
+  };
+  const panel = { reset() {}, update() {}, tick() {} };
+  const flush = () => new Promise((r) => setImmediate(r));
+  const fire = (ms) => {
+    const timer = [...timers].find(([, t]) => t.ms === ms);
+    assert.ok(timer, "no timer for " + ms + " " + warnings.join());
+    timers.delete(timer[0]);
+    void timer[1].fn();
+  };
+  const pane = createPane(bridge, panel);
+  pane.start({ tab: "feed" });
+  assert.equal(calls[0].tail, 200);
+  pane.start({ tab: "feed" });
+  assert.equal(calls.length, 1);
+  resolvers.shift()(projectSnapshot({ ...snapshot, swarm_id: "old" }));
+  await flush();
+  assert.equal(dom("feed").innerHTML, "");
+  fire(0);
+  resolvers.shift()(projectSnapshot(snapshot));
+  await flush();
+  assert.deepEqual(warnings, []);
+  assert.equal(dom("swarm-title").textContent, "Fixture");
+  assert.equal(dom("feed").innerHTML.match(/<article /g).length, 3);
+  assert.match(dom("feed").innerHTML, /strong>Hello/);
+  fire(1500);
+  assert.equal(calls.at(-1).known, 3);
+  assert.equal(calls.at(-1).since_seq, 7);
+  assert.equal(calls.at(-1).roster_key, "key");
+  resolvers.shift()(
+    projectSnapshot({
+      ...snapshot,
+      etag: "v2",
+      is_delta: true,
+      messages_offset: 3,
+      head_seq: 11,
+      messages: [post(11, "A delta")],
+      total_messages: 4,
+    }),
+  );
+  await flush();
+  assert.deepEqual(warnings, []);
+  assert.match(dom("feed").innerHTML, /A delta/);
+  fire(1500);
+  assert.equal(calls.at(-1).known, 4);
+  resolvers.shift()(projectSnapshot({ ...snapshot, etag: "v2", not_modified: true }));
+  await flush();
+  assert.deepEqual(warnings, []);
+  win.innerWidth = 0;
+  const before = calls.length;
+  fire(1500);
+  assert.equal(calls.length, before);
+  win.innerWidth = 380;
+  fire(60000);
+  assert.equal(calls.length, before + 1);
+  resolvers.shift()(projectSnapshot({ ...snapshot, has_swarm: false, member: null, swarm_id: null }));
+  await flush();
+  assert.equal(dom("empty").classList.contains("hidden"), false);
+  fire(3000);
+});
+
+test("built App initializes over postMessage and accepts a scoped tool result", async () => {
+  const { context, win, dom, warnings } = renderModules();
+  const { snapshot } = fixture(models);
+  const sent = [],
+    listeners = [];
+  const host = { postMessage: (msg) => sent.push(msg) };
+  const dispatch = (data) => {
+    for (const fn of listeners)
+      fn({ source: host, origin: "https://host.invalid", data: { jsonrpc: "2.0", ...data } });
+  };
+  Object.assign(win, {
+    parent: host,
+    top: host,
+    addEventListener: (event, fn) => {
+      if (event === "message") listeners.push(fn);
+    },
+  });
+  Object.assign(context, {
+    parent: host,
+    EventTarget,
+    Event,
+    CustomEvent,
+    MessageEvent,
+    TextEncoder,
+    TextDecoder,
+    AbortController,
+    AbortSignal,
+    DOMException,
+    URL,
+    URLSearchParams,
+    Blob,
+    crypto: globalThis.crypto,
+    performance,
+    queueMicrotask,
+    structuredClone,
+    navigator: {},
+    location: { origin: "null", href: "about:srcdoc" },
+    console: {
+      warn: (msg) => warnings.push(String(msg)),
+      error: (msg) => warnings.push(String(msg)),
+      log() {},
+      debug() {},
+    },
+  });
+  dom("link-0").relList = { supports: () => true };
+  const js = resource.split('<script type="module" crossorigin>')[1].split("</script>")[0];
+  // vm.Script has no import.meta. Supply the module URL for Vite's preload helper.
+  runInNewContext(js.replaceAll("import.meta.url", JSON.stringify(context.location.href)), context);
+  const flush = () => new Promise((r) => setImmediate(r));
+  await flush();
+  const init = sent.find((m) => m.method === "ui/initialize");
+  assert.ok(init, JSON.stringify(warnings));
+  dispatch({
+    id: init.id,
+    result: {
+      protocolVersion: init.params.protocolVersion,
+      hostInfo: { name: "Test", version: "1" },
+      hostCapabilities: { serverTools: {} },
+      hostContext: { theme: "light" },
+    },
+  });
+  await flush();
+  const req = sent.find((m) => m.method === "tools/call");
+  assert.equal(req?.params.name, "app_poll_swarm", JSON.stringify(warnings));
+  assert.equal(req.params.arguments.tail, 200);
+  dispatch({ id: req.id, result: { content: [], structuredContent: { ...snapshot, initial_tab: "feed" } } });
+  await flush();
+  assert.match(dom("feed").innerHTML, /<article /, JSON.stringify(warnings));
+  dispatch({
+    method: "ui/notifications/tool-input",
+    params: { arguments: { swarm_dir: "/next", tab: "feed" } },
+  });
+  await flush();
+  const next = sent.filter((m) => m.method === "tools/call").at(-1);
+  assert.equal(next.params.arguments.swarm_dir, "/next");
+  dispatch({
+    id: next.id,
+    result: {
+      content: [],
+      structuredContent: {
+        ...snapshot,
+        swarm_dir: "/next",
+        swarm_id: "next",
+        members_state: { ...snapshot.members_state, title: "Next" },
+      },
+    },
+  });
+  await flush();
+  assert.equal(dom("swarm-title").textContent, "Next");
+  dispatch({
+    method: "ui/notifications/tool-result",
+    params: {
+      content: [],
+      structuredContent: {
+        ...snapshot,
+        swarm_dir: "/next",
+        swarm_id: "next",
+        members_state: { ...snapshot.members_state, title: "Tool result" },
+      },
+    },
+  });
+  await flush();
+  assert.equal(dom("swarm-title").textContent, "Tool result");
+  assert.deepEqual(warnings, []);
+});
+
+test("media deduplication, scrub races, frame registration and narrator data escaping", async () => {
+  const { loadFrame, framesOf, setFrameSource, narratorDocument } = renderModules();
+  const { snapshot } = fixture(models);
+  const frames = framesOf(snapshot, {});
+  const waiters = new Map(),
+    calls = [];
+  setFrameSource(
+    snapshot.frames,
+    (path) =>
+      new Promise((resolve) => {
+        calls.push(path);
+        waiters.set(path, resolve);
+      }),
+  );
+  const image = { removeAttribute() {} },
+    now = { removeAttribute() {} };
+  loadFrame(image, "/other.png");
+  loadFrame(image, frames[0].src);
+  loadFrame(image, frames[1].src);
+  loadFrame(now, frames[1].src);
+  assert.deepEqual(calls, ["/before.png", "/after.png"]);
+  waiters.get("/after.png")("second");
+  await new Promise((r) => setImmediate(r));
+  waiters.get("/before.png")("first");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(image.src, "second");
+  assert.equal(now.src, "second");
+  setFrameSource([], null);
+  const html = narratorDocument(
+    "<p>View</p>",
+    { unsafe: "</script><img src=x>" },
+    {},
+    "light",
+    "default-src 'none'",
+  );
+  assert.ok(html.indexOf("default-src") < html.indexOf("narrator-data"));
+  assert.ok(!html.includes("</script><img"));
+  assert.ok(html.includes("narrator.onData"));
+  assert.match(resource, /allow-scripts/);
+  assert.doesNotMatch(resource, /allow-scripts allow-same-origin/);
+});

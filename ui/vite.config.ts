@@ -9,6 +9,7 @@ export default defineConfig({
     emptyOutDir: true,
     target: "es2022",
     assetsInlineLimit: 10000000,
+    cssMinify: false,
     cssCodeSplit: false,
     rollupOptions: {
       input: resolve(__dirname, "board.html"),

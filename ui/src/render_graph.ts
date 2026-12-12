@@ -1,355 +1,90 @@
-import { buildChannelRegistry, channelsAtEachMessage, effectiveChannels } from "../../engine/src/channels";
-import { detectModelFamily, ICONS } from "./icons.js";
-import { beeDataUrl, memberStatusToBeeState } from "./pixel_bee.js";
-import { type HiveUiState, renderHiveMapHtml } from "./render_hive.js";
-import type { BoardMessage, SwarmPollSnapshot, MemberInfo } from "./types.js";
-import { esc, fmtTime, renderSafeMarkdown } from "./utils.js";
+type NodeEntry = { id: string; row: number };
+type Point = { x: number; y: number };
+type Box = Point & { w: number; h: number };
+// Pill width that fits status dot + label (12px medium is ~6.8px a character).
+// A node holds the member's bee (28px with its gap) and its name.
+// The coordinator's name is never shortened, however narrow the pane.
+const pillWidth = (id: string, maxW: number) => {
+  const full = Math.max(72, 54 + Math.ceil(String(id).length * 6.8));
+  return id === "coordinator" ? full : Math.min(maxW, full);
+};
 
-export interface GraphUiState {
-  mode: "hive" | "mentions";
-  live: boolean;
-  cursor: number;
-  playing: boolean;
-  speed: number;
-  hideInactive: boolean;
-  expandAll: boolean;
-  hive: HiveUiState;
-}
-
-interface NodePos {
-  name: string;
-  role: string;
-  model: string;
-  provider: string;
-  status: string;
-  killed?: boolean;
-  x: number;
-  y: number;
-}
-
-function familyStrokeColor(fam: string): string {
-  if (fam === "gemini") return "var(--sw-gemini)";
-  if (fam === "codex") return "var(--sw-codex)";
-  if (fam === "claude") return "var(--sw-claude)";
-  return "var(--sw-fg-muted)";
-}
-
-function renderMentionsSvgHtml(
-  snap: SwarmPollSnapshot,
-  gs: GraphUiState,
-  slice: BoardMessage[],
-  currentMsg: BoardMessage | undefined
-): string {
-  const msgs = slice;
-  const rosterMap = new Map<string, MemberInfo>();
-  for (const m of snap.members_state?.members ?? []) {
-    rosterMap.set(m.name, m);
-  }
-  for (const msg of msgs) {
-    if (!rosterMap.has(msg.agent)) {
-      rosterMap.set(msg.agent, {
-        name: msg.agent,
-        role: msg.role || "worker",
-        model: msg.model || msg.agent,
-        provider: "",
-        unread_count: 0, status: "waiting",
-        activity: "",
-        steps: 0,
-        last_read_seq: msg.seq,
-        updated_at: msg.ts,
-      });
-    }
-    for (const target of msg.mentions) {
-      if (target !== "all" && !rosterMap.has(target)) {
-        rosterMap.set(target, {
-          name: target,
-          role: "worker",
-          model: target,
-          provider: "",
-          unread_count: 0, status: "waiting",
-          activity: "",
-          steps: 0,
-          last_read_seq: 0,
-          updated_at: msg.ts,
-        });
-      }
-    }
-  }
-
-  let nodesList = Array.from(rosterMap.values());
-  if (gs.hideInactive) {
-    const activeNames = new Set<string>();
-    for (const m of slice) {
-      activeNames.add(m.agent);
-      for (const t of m.mentions) activeNames.add(t);
-    }
-    nodesList = nodesList.filter((n) => n.status === "working" || activeNames.has(n.name));
-  }
-
-  const width = 680;
-  const height = Math.max(270, 180 + Math.ceil(Math.max(0, nodesList.length - 2) / 3) * 84);
-
-  const leaders = nodesList.filter(n => n.role === "coordinator" || n.name === "coordinator");
-  const peers = nodesList.filter((n) => !leaders.includes(n));
-
-  const positioned = new Map<string, NodePos>();
-  if (leaders.length > 0) {
-    leaders.forEach((n, i) => {
-      const x = ((i + 1) / (leaders.length + 1)) * width;
-      positioned.set(n.name, {
-        name: n.name,
-        role: n.role,
-        model: n.model,
-        provider: n.provider,
-        status: n.status,
-        killed: n.killed,
-        x,
-        y: 54,
+export function layout(nodes: NodeEntry[], width: number) {
+  // Up to ~16 nodes: an ellipse with the coordinator at the top, so worker-to-worker
+  // edges are chords rather than running through neighbours. Bigger swarms wrap in rows.
+  const nodeH = 28;
+  if (nodes.length <= 16) {
+    const pos = new Map<string, Box>();
+    const n = nodes.length;
+    const w = Math.min(162, Math.max(116, width / Math.max(4, Math.ceil(n / 2) + 1) - 10));
+    const rx = Math.max(60, width / 2 - w / 2 - 14);
+    const ry = n <= 2 ? 60 : Math.min(220, Math.max(110, n * 20));
+    const cx = width / 2,
+      cy = ry + nodeH / 2 + 20;
+    nodes.forEach((node, i) => {
+      const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+      pos.set(node.id, {
+        x: cx + rx * Math.cos(a),
+        y: cy + ry * Math.sin(a),
+        w: pillWidth(node.id, w),
+        h: nodeH,
       });
     });
+    return { pos, height: cy + ry + nodeH / 2 + 20 };
   }
-
-  const cols = Math.min(4, Math.max(1, peers.length));
-  peers.forEach((n, i) => {
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    const itemsInRow = Math.min(cols, peers.length - row * cols);
-    const x = ((col + 1) / (itemsInRow + 1)) * width;
-    const y = (leaders.length > 0 ? 154 : 78) + row * 84;
-    positioned.set(n.name, {
-      name: n.name,
-      role: n.role,
-      model: n.model,
-      provider: n.provider,
-      status: n.status,
-      killed: n.killed,
-      x,
-      y,
-    });
-  });
-
-  const edgeCounts = new Map<
-    string,
-    { from: string; to: string; count: number; viaAll: boolean; isCurrent: boolean }
-  >();
-  for (const m of slice) {
-    if (m.control || m.kind === "system") continue;
-    const isCur = currentMsg?.seq === m.seq;
-    const targets = [...m.mentions];
-    if (gs.expandAll && m.all) {
-      for (const peer of positioned.keys()) {
-        if (peer !== m.agent && !targets.includes(peer)) {
-          const key = `${m.agent}->${peer}:all`;
-          const prev = edgeCounts.get(key);
-          edgeCounts.set(key, {
-            from: m.agent,
-            to: peer,
-            count: (prev?.count ?? 0) + 1,
-            viaAll: true,
-            isCurrent: Boolean(prev?.isCurrent || isCur),
-          });
-        }
-      }
-    }
-    for (const t of targets) {
-      if (t === "all" || t === m.agent) continue;
-      if (!positioned.has(m.agent) || !positioned.has(t)) continue;
-      const key = `${m.agent}->${t}`;
-      const prev = edgeCounts.get(key);
-      edgeCounts.set(key, {
-        from: m.agent,
-        to: t,
-        count: (prev?.count ?? 0) + 1,
-        viaAll: false,
-        isCurrent: Boolean(prev?.isCurrent || isCur),
-      });
-    }
+  // Coordinator row on top, workers below (wrapping), outsiders last.
+  const rows = new Map<number, NodeEntry[]>();
+  for (const n of nodes) {
+    if (!rows.has(n.row)) rows.set(n.row, []);
+    rows.get(n.row)!.push(n);
   }
-
-  const edgesSvg: string[] = [];
-  const pulsesSvg: string[] = [];
-
-  for (const [key, e] of edgeCounts.entries()) {
-    const a = positioned.get(e.from);
-    const b = positioned.get(e.to);
-    if (!a || !b) continue;
-
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const mx = (a.x + b.x) / 2 - dy * 0.14;
-    const my = (a.y + b.y) / 2 + dx * 0.08;
-    const pathD = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-    const strokeW = Math.min(4.5, 1.3 + Math.log2(e.count + 1) * 0.9);
-    const opacity = e.isCurrent ? 0.88 : e.viaAll ? 0.22 : 0.34;
-    const dash = e.viaAll ? `stroke-dasharray="4 4"` : "";
-    const pathId = `edge-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-
-    edgesSvg.push(
-      `<path id="${pathId}" d="${pathD}" fill="none" stroke="var(--sw-fg)" stroke-opacity="${opacity}" stroke-width="${strokeW.toFixed(2)}" ${dash} marker-end="url(#ts-arrow)" />`
-    );
-
-    if (e.count > 1) {
-      const lx = 0.25 * a.x + 0.5 * mx + 0.25 * b.x;
-      const ly = 0.25 * a.y + 0.5 * my + 0.25 * b.y;
-      edgesSvg.push(
-        `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--sw-fg-muted)" style="paint-order:stroke;stroke:var(--sw-card);stroke-width:4px">${e.count}</text>`
+  const pos = new Map<string, Box>();
+  const minNodeW = 114,
+    lineH = 64,
+    rowGap = 40;
+  const perLine = Math.max(1, Math.floor(width / (minNodeW + 12)));
+  let y = 32;
+  for (const [, list] of [...rows.entries()].sort((a, b) => a[0] - b[0])) {
+    for (let i = 0; i < list.length; i += perLine) {
+      const line = list.slice(i, i + perLine);
+      const gap = width / (line.length + 1);
+      const w = Math.min(158, Math.max(minNodeW, gap - 12));
+      // Stagger alternate nodes on wide lines so edges between neighbours stay visible.
+      line.forEach((n, j) =>
+        pos.set(n.id, {
+          x: gap * (j + 1),
+          y: y + (line.length > 3 && j % 2 ? 14 : 0),
+          w: pillWidth(n.id, Math.min(w, gap - 8)),
+          h: nodeH,
+        }),
       );
+      y += lineH;
     }
-
-    if (e.isCurrent) {
-      const fam = detectModelFamily(a.model || e.from, a.provider);
-      pulsesSvg.push(
-        `<circle r="4.2" fill="${familyStrokeColor(fam)}">
-          <animateMotion dur="1.1s" repeatCount="indefinite" path="${pathD}" />
-        </circle>`
-      );
-    }
+    y += rowGap;
   }
-
-  const nodesSvg = Array.from(positioned.values())
-    .map((n) => {
-      const fam = detectModelFamily(n.model || n.name, n.provider);
-      const isHot = Boolean(
-        currentMsg && (currentMsg.agent === n.name || currentMsg.mentions.includes(n.name))
-      );
-      const label = n.name.length > 15 ? `${n.name.slice(0, 14)}…` : n.name;
-      const boxW = Math.max(122, label.length * 7.2 + 44);
-      const halfW = boxW / 2;
-      const beeUrl = beeDataUrl(
-        n.name,
-        n.role,
-        isHot ? "working" : memberStatusToBeeState(n.status, n.killed),
-        0
-      );
-
-      return `<g class="g-node" data-member-filter="${esc(n.name)}" transform="translate(${n.x.toFixed(1)}, ${n.y.toFixed(1)})" style="cursor:pointer">
-        <rect x="${(-halfW).toFixed(1)}" y="-18" width="${boxW.toFixed(1)}" height="36" rx="18"
-          fill="${isHot ? "var(--sw-fill)" : "var(--sw-bg)"}"
-          stroke="${isHot ? familyStrokeColor(fam) : "var(--sw-card-border)"}"
-          stroke-width="${isHot ? "1.8" : "1.1"}" />
-        <image href="${beeUrl}" x="${(-halfW + 10).toFixed(1)}" y="-9" width="22" height="18" style="image-rendering:pixelated" />
-        <text x="11" y="4" text-anchor="middle" font-size="11.5" font-weight="500" fill="var(--sw-fg)">@${esc(label)}</text>
-      </g>`;
-    })
-    .join("");
-
-  return `<div class="graph-stage">
-    <svg id="triad-graph-svg" class="graph-svg" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <marker id="ts-arrow" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--sw-fg-muted)" />
-        </marker>
-      </defs>
-      ${edgesSvg.join("\n")}
-      ${pulsesSvg.join("\n")}
-      ${nodesSvg}
-    </svg>
-  </div>`;
+  return { pos, height: y - rowGap + 14 };
 }
-
-export function renderGraphHtml(snap: SwarmPollSnapshot, gs: GraphUiState): string {
-  const msgs = snap.messages;
-  const maxIdx = msgs.length;
-  const activeLimit = gs.live || maxIdx === 0 ? maxIdx : Math.max(1, Math.min(gs.cursor, maxIdx));
-  const slice = msgs.slice(0, activeLimit);
-  const currentMsg: BoardMessage | undefined = slice[slice.length - 1];
-
-  // Replay the roster and channel subscriptions as of this post, before later additions or kills.
-  if (!gs.live && snap.members_state) {
-    const appeared = new Set(["coordinator"]);
-    const retired = new Set<string>();
-    for (const msg of slice) {
-      appeared.add(msg.agent);
-      for (const name of msg.mentions) appeared.add(name);
-      const ended = msg.kind === "system" && / ended @([a-z0-9_-]+)\.$/.exec(msg.text);
-      if (ended) retired.add(ended[1]);
-    }
-    const members = snap.members_state.members.filter(m => appeared.has(m.name)).map(m => {
-      const channels = channelsAtEachMessage(m.name, m.channels, msgs)[activeLimit - 1];
-      const killed = retired.has(m.name);
-      const previous = slice.slice().reverse().find(msg => msg.agent === m.name);
-      return { ...m, killed, status: killed ? "killed" as const : "waiting" as const,
-        activity: "", model: previous?.model ?? m.model,
-        channels: effectiveChannels(m.role, channels, m.name) };
-    });
-    snap = { ...snap, messages: slice, channels: buildChannelRegistry(slice),
-      members_state: { ...snap.members_state, members } };
-  }
-  const stageHtml =
-    gs.mode === "hive"
-      ? renderHiveMapHtml(snap, gs.hive, slice, gs.live)
-      : renderMentionsSvgHtml(snap, gs, slice, currentMsg);
-
-  return `<div>
-    <div class="player-card">
-      <div class="player-row">
-        <div class="seg-toggle" role="tablist" aria-label="Graph visualization mode">
-          <button type="button" class="seg-btn ${gs.mode === "hive" ? "active" : ""}" data-graph-mode="hive">Hive</button>
-          <button type="button" class="seg-btn ${gs.mode === "mentions" ? "active" : ""}" data-graph-mode="mentions">Mentions</button>
-        </div>
-        <button type="button" class="icon-btn" id="graph-start" title="Jump to first post">${ICONS.start}</button>
-        <button type="button" class="icon-btn" id="graph-prev" title="Previous post">${ICONS.prev}</button>
-        <button type="button" class="icon-btn" id="graph-play" title="${gs.playing ? "Pause replay" : "Play replay"}">
-          ${gs.playing ? ICONS.pause : ICONS.play}
-        </button>
-        <button type="button" class="icon-btn" id="graph-next" title="Next post">${ICONS.next}</button>
-        <input id="graph-slider" class="player-slider" type="range" min="${maxIdx ? 1 : 0}" max="${maxIdx}" value="${activeLimit}" />
-        <button type="button" id="graph-live" class="pill-btn ${gs.live ? "on" : ""}">
-          <span class="live-dot" style="width:5px;height:5px"></span>
-          <span>Live</span>
-        </button>
-      </div>
-
-      <div class="player-row" style="font-size:var(--text-xs);color:var(--sw-fg-muted)">
-        <span>Post <b>#${currentMsg?.seq ?? 0}</b> (${activeLimit} / ${maxIdx})</span>
-        <span class="spacer"></span>
-        ${
-          gs.mode === "hive"
-            ? `<div style="display:inline-flex;align-items:center;gap:2px">
-                <button type="button" class="icon-btn" data-hive-zoom="out" title="Zoom out" ${gs.hive.zoom <= 1.01 ? "disabled" : ""}>${ICONS.minus}</button>
-                <button type="button" class="icon-btn" data-hive-zoom="in" title="Zoom in" ${gs.hive.zoom >= 2.75 ? "disabled" : ""}>${ICONS.plus}</button>
-                <button type="button" class="icon-btn" data-hive-zoom="fit" title="Fit hive" ${gs.hive.zoom <= 1.01 ? "disabled" : ""}>${ICONS.fit}</button>
-              </div>`
-            : `<label class="switch">
-                <input type="checkbox" id="graph-hide-inactive" ${gs.hideInactive ? "checked" : ""} />
-                <span class="switch-track"></span>
-                <span>Hide inactive</span>
-              </label>
-              <label class="switch">
-                <input type="checkbox" id="graph-expand-all" ${gs.expandAll ? "checked" : ""} />
-                <span class="switch-track"></span>
-                <span>Expand @all</span>
-              </label>`
-        }
-        <select id="graph-speed" class="select-pill" aria-label="Replay speed">
-          ${[0.5, 1, 2, 4, 8]
-            .map((sp) => `<option value="${sp}" ${gs.speed === sp ? "selected" : ""}>${sp}×</option>`)
-            .join("")}
-        </select>
-        <button type="button" class="ghost-btn" id="graph-export-svg" title="Download current SVG snapshot">
-          ${ICONS.download}<span>SVG</span>
-        </button>
-      </div>
-    </div>
-
-    ${stageHtml}
-
-    ${
-      currentMsg
-        ? `<div class="replay-caption">
-            <div style="display:flex;justify-content:space-between;margin-bottom:4px">
-              <strong>@${esc(currentMsg.agent)} ${
-                currentMsg.all
-                  ? "→ @all"
-                  : currentMsg.mentions.length
-                    ? `→ ${currentMsg.mentions.map((m) => `@${esc(m)}`).join(" ")}`
-                    : ""
-              }</strong>
-              <span class="ts">#${currentMsg.seq} · #${esc(currentMsg.channel || "main")} · ${esc(fmtTime(currentMsg.ts))}</span>
-            </div>
-            <div>${renderSafeMarkdown(currentMsg.text)}</div>
-          </div>`
-        : ""
-    }
-  </div>`;
+export function edgeGeom(a: Box, b: Box) {
+  const dx = b.x - a.x,
+    dy = b.y - a.y,
+    len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len,
+    ny = dx / len,
+    bend = 24;
+  const mx = (a.x + b.x) / 2 + nx * bend,
+    my = (a.y + b.y) / 2 + ny * bend;
+  // Trim ends at the box border (plus a small gap) so arrowheads stay visible.
+  const trim = (p: Box, q: Point) => {
+    const tx = q.x - p.x,
+      ty = q.y - p.y,
+      l = Math.hypot(tx, ty) || 1;
+    const ux = tx / l,
+      uy = ty / l;
+    const toBorder = Math.min(ux ? p.w / 2 / Math.abs(ux) : Infinity, uy ? p.h / 2 / Math.abs(uy) : Infinity);
+    const t = Math.min(0.45 * l, toBorder + 4);
+    return { x: p.x + ux * t, y: p.y + uy * t };
+  };
+  const s1 = trim(a, { x: mx, y: my }),
+    e1 = trim(b, { x: mx, y: my });
+  return { d: `M${s1.x},${s1.y} Q${mx},${my} ${e1.x},${e1.y}`, start: s1, mx, my, end: e1 };
 }

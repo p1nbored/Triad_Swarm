@@ -1,0 +1,144 @@
+/* Defaults for MCP hosts that only supply a scheme. Inline host variables win. */
+:root[data-theme="dark"] {
+  --background: #1d1f21;
+  --card: #26282b;
+  --secondary: #35373a;
+  --muted: #2d3033;
+  --foreground: #eff0f1;
+  --secondary-foreground: #d8dbde;
+  --muted-foreground: #a8b0b8;
+  --placeholder: #929ba3;
+  --border: rgba(255, 255, 255, 0.1);
+  --card-border: rgba(255, 255, 255, 0.13);
+  --primary: #89b4ff;
+  --error: #ff8f85;
+}
+
+/* Keep the resting search field, section offsets and empty illustration intact. */
+.pane .o2-mtop,
+.empty-card {
+  position: relative;
+}
+.pane .o2-msin {
+  padding-right: 26px;
+}
+#manage-workers {
+  position: absolute;
+  inset: 2px 3px auto auto;
+  width: 28px;
+  height: 28px;
+  color: var(--sw-fg-muted);
+}
+#empty-doctor {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--sw-fg-muted);
+  white-space: nowrap;
+  font-size: var(--text-xs);
+}
+
+#worker-drawer {
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: none;
+  width: min(440px, 96vw);
+  max-width: none;
+  border: 0;
+  border-left: 1px solid var(--sw-border);
+  padding: 0 16px 24px;
+  background: var(--sw-bg);
+  color: var(--sw-fg);
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+#worker-drawer::backdrop {
+  background: rgba(0, 0, 0, 0.22);
+}
+#worker-drawer [hidden] {
+  display: none !important;
+}
+#worker-drawer header {
+  display: flex;
+  position: sticky;
+  top: 0;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--sw-bg);
+  padding: 14px 0;
+}
+#worker-title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 550;
+}
+#worker-drawer :is(select, textarea, input) {
+  color: var(--sw-fg);
+  background: var(--sw-card);
+  font: inherit;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--sw-card-border);
+  border-radius: var(--r-md);
+}
+#worker-drawer textarea {
+  resize: vertical;
+}
+#worker-drawer fieldset {
+  margin: 10px 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#worker-drawer fieldset:disabled {
+  opacity: 0.65;
+}
+#worker-drawer label {
+  width: 100%;
+  display: grid;
+  gap: 4px;
+  color: var(--sw-fg-2);
+}
+#worker-drawer :is(p, ul) {
+  margin: 6px 0;
+  color: var(--sw-fg-muted);
+  font-size: var(--text-xs);
+}
+#worker-drawer ul {
+  padding: 0;
+  list-style: none;
+}
+#worker-drawer summary {
+  padding: 8px 0;
+  cursor: pointer;
+}
+#worker-add {
+  margin: 12px 0;
+  border-block: 1px solid var(--sw-border);
+}
+#worker-log {
+  max-height: 42vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--sw-card);
+  font-size: var(--text-xs);
+  border-radius: var(--r-lg);
+  padding-inline: 10px;
+}
+#worker-log details + details {
+  border-top: 1px solid var(--sw-line);
+}
+#worker-log pre {
+  white-space: pre-wrap;
+  margin: 0 0 10px;
+  font-family: var(--sw-mono);
+  font-variation-settings: normal;
+}
+#kill-yes {
+  color: var(--sw-error);
+}
