@@ -1,16 +1,8 @@
 import { detectModelFamily, ICONS } from "./icons.js";
 import { beeDataUrl, memberStatusToBeeState } from "./pixel_bee.js";
 import { type HiveUiState, renderHiveMapHtml } from "./render_hive.js";
-import type { BoardMessage, BoardPollSnapshot, MemberInfo } from "./types.js";
+import type { BoardMessage, SwarmPollSnapshot, MemberInfo } from "./types.js";
 import { esc, fmtTime, renderSafeMarkdown } from "./utils.js";
-
-export interface GifPreviewState {
-  blobUrl: string;
-  fileName: string;
-  frameCount: number;
-  byteSize: number;
-  pacing: "even" | "realtime";
-}
 
 export interface GraphUiState {
   mode: "hive" | "mentions";
@@ -18,11 +10,9 @@ export interface GraphUiState {
   cursor: number;
   playing: boolean;
   speed: number;
-  pacing: "even" | "realtime";
   hideInactive: boolean;
   expandAll: boolean;
   hive: HiveUiState;
-  gifPreview: GifPreviewState | null;
 }
 
 interface NodePos {
@@ -44,7 +34,7 @@ function familyStrokeColor(fam: string): string {
 }
 
 function renderMentionsSvgHtml(
-  snap: BoardPollSnapshot,
+  snap: SwarmPollSnapshot,
   gs: GraphUiState,
   slice: BoardMessage[],
   currentMsg: BoardMessage | undefined
@@ -61,7 +51,7 @@ function renderMentionsSvgHtml(
         role: msg.role || "worker",
         model: msg.model || msg.agent,
         provider: "",
-        status: "waiting",
+        unread_count: 0, status: "waiting",
         activity: "",
         steps: 0,
         last_read_seq: msg.seq,
@@ -75,7 +65,7 @@ function renderMentionsSvgHtml(
           role: "worker",
           model: target,
           provider: "",
-          status: "waiting",
+          unread_count: 0, status: "waiting",
           activity: "",
           steps: 0,
           last_read_seq: 0,
@@ -98,19 +88,13 @@ function renderMentionsSvgHtml(
   const width = 680;
   const height = Math.max(270, 180 + Math.ceil(Math.max(0, nodesList.length - 2) / 3) * 84);
 
-  const topTier = nodesList.filter(
-    (n) =>
-      n.role === "liaison" ||
-      n.role === "coordinator" ||
-      n.name.includes("liaison") ||
-      n.name.includes("master")
-  );
-  const bottomTier = nodesList.filter((n) => !topTier.includes(n));
+  const leaders = nodesList.filter(n => n.role === "coordinator" || n.name === "coordinator");
+  const peers = nodesList.filter((n) => !leaders.includes(n));
 
   const positioned = new Map<string, NodePos>();
-  if (topTier.length > 0) {
-    topTier.forEach((n, i) => {
-      const x = ((i + 1) / (topTier.length + 1)) * width;
+  if (leaders.length > 0) {
+    leaders.forEach((n, i) => {
+      const x = ((i + 1) / (leaders.length + 1)) * width;
       positioned.set(n.name, {
         name: n.name,
         role: n.role,
@@ -124,13 +108,13 @@ function renderMentionsSvgHtml(
     });
   }
 
-  const cols = Math.min(4, Math.max(1, bottomTier.length));
-  bottomTier.forEach((n, i) => {
+  const cols = Math.min(4, Math.max(1, peers.length));
+  peers.forEach((n, i) => {
     const row = Math.floor(i / cols);
     const col = i % cols;
-    const itemsInRow = Math.min(cols, bottomTier.length - row * cols);
+    const itemsInRow = Math.min(cols, peers.length - row * cols);
     const x = ((col + 1) / (itemsInRow + 1)) * width;
-    const y = (topTier.length > 0 ? 154 : 78) + row * 84;
+    const y = (leaders.length > 0 ? 154 : 78) + row * 84;
     positioned.set(n.name, {
       name: n.name,
       role: n.role,
@@ -261,7 +245,7 @@ function renderMentionsSvgHtml(
   </div>`;
 }
 
-export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): string {
+export function renderGraphHtml(snap: SwarmPollSnapshot, gs: GraphUiState): string {
   const msgs = snap.messages;
   const maxIdx = msgs.length;
   const activeLimit = gs.live || maxIdx === 0 ? maxIdx : Math.max(1, Math.min(gs.cursor, maxIdx));
@@ -272,32 +256,6 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
     gs.mode === "hive"
       ? renderHiveMapHtml(snap, gs.hive, slice, gs.live)
       : renderMentionsSvgHtml(snap, gs, slice, currentMsg);
-
-  const gifModalHtml = gs.gifPreview
-    ? `<div class="gif-modal" id="gif-preview-modal">
-        <div class="gif-modal-card">
-          <div class="sec-head" style="margin-bottom:8px">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <strong>Animated GIF89a Replay</strong>
-              <span class="phase-step-badge">${gs.gifPreview.frameCount} frames · ${Math.max(1, Math.round(gs.gifPreview.byteSize / 1024))} KB</span>
-            </div>
-            <button type="button" class="icon-btn" id="gif-modal-close" title="Close GIF preview">${ICONS.close}</button>
-          </div>
-          <div class="gif-preview-stage">
-            <img src="${esc(gs.gifPreview.blobUrl)}" alt="Animated swarm communication replay" />
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;flex-wrap:wrap">
-            <div class="seg-toggle" role="group" aria-label="GIF frame pacing">
-              <button type="button" class="seg-btn ${gs.gifPreview.pacing === "even" ? "active" : ""}" data-gif-pacing="even">Even pacing</button>
-              <button type="button" class="seg-btn ${gs.gifPreview.pacing === "realtime" ? "active" : ""}" data-gif-pacing="realtime">Real-time gaps</button>
-            </div>
-            <a class="pri-btn" href="${esc(gs.gifPreview.blobUrl)}" download="${esc(gs.gifPreview.fileName)}" style="text-decoration:none">
-              ${ICONS.download}<span>Download .gif</span>
-            </a>
-          </div>
-        </div>
-      </div>`
-    : "";
 
   return `<div>
     <div class="player-card">
@@ -345,9 +303,6 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
             .map((sp) => `<option value="${sp}" ${gs.speed === sp ? "selected" : ""}>${sp}×</option>`)
             .join("")}
         </select>
-        <button type="button" class="ghost-btn" id="graph-export-gif" title="Encode animated GIF89a replay">
-          ${ICONS.film}<span>Export GIF</span>
-        </button>
         <button type="button" class="ghost-btn" id="graph-export-svg" title="Download current SVG snapshot">
           ${ICONS.download}<span>SVG</span>
         </button>
@@ -373,7 +328,5 @@ export function renderGraphHtml(snap: BoardPollSnapshot, gs: GraphUiState): stri
           </div>`
         : ""
     }
-
-    ${gifModalHtml}
   </div>`;
 }

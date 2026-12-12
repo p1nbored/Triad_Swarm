@@ -65,23 +65,11 @@ export function renderSafeMarkdown(text: string): string {
 
   html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
 
-  // @#channel broadcast mentions
-  html = html.replace(
-    /(^|[^\w-])@#([a-zA-Z0-9_-]{1,32})/g,
-    '$1<span class="mention chan">@#$2</span>'
-  );
-
-  // @member and @all mentions
-  html = html.replace(/(^|[^\w-])@([a-zA-Z0-9_-]{2,32})/g, (_m, pre, target) => {
-    const cls = target === "all" ? "mention all" : "mention";
-    return `${pre}<span class="${cls}">@${target}</span>`;
+  html = html.replace(/(^|[^\w&#@-])(@#[a-z\d_-]+|@[a-z\d_-]+|#\d+)(?![\w-])/gi, (_match, pre, token: string) => {
+    if (token.startsWith("@#")) return `${pre}<button class="mention chan" data-select-channel="${token.slice(2)}">${token}</button>`;
+    if (token.startsWith("@")) return `${pre}<button class="mention" data-insert-mention="${token}">${token}</button>`;
+    return `${pre}<button class="seq-pill" data-jump-seq="${token.slice(1)}">${token}</button>`;
   });
-
-  // #seq references (#1, #24)
-  html = html.replace(
-    /(^|[^\w&#@])#(\d{1,5})\b/g,
-    '$1<button type="button" class="seq-pill" data-jump-seq="$2">#$2</button>'
-  );
 
   const lines = html.split("\n");
   const out: string[] = [];

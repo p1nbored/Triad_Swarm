@@ -1,9 +1,10 @@
-import { build } from "esbuild";
 import { chmodSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const { build } = createRequire(import.meta.url)("esbuild");
 const withTests = process.argv.includes("--tests");
 
 const common = {
@@ -17,10 +18,10 @@ const common = {
 
 // The CLI bundle is committed so the plugin runs without an install step.
 mkdirSync(resolve(root, "dist"), { recursive: true });
-const cliOut = resolve(root, "dist", "triad-engine.cjs");
+const cliOut = resolve(root, "dist", "swarm-engine.cjs");
 await build({ ...common, entryPoints: [resolve(root, "src", "main.ts")], outfile: cliOut });
 chmodSync(cliOut, 0o755);
-chmodSync(resolve(root, "bin", "triad-engine"), 0o755);
+chmodSync(resolve(root, "bin", "swarm-engine"), 0o755);
 
 if (withTests) {
   // Test bundles sit beside dist/ so `__dirname/..` is the engine root in both.

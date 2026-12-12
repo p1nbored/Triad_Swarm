@@ -6,7 +6,7 @@ import { esc } from "./utils.js";
  *  - 2-frame flapping wings ("working" fast flap, "waiting_on" slow hover flap)
  *  - Folded wings ("landed" for still board avatars)
  *  - Folded wings + sleeping eyes + floating "Z" badge ("parked" for waiting members)
- *  - Golden royal crown with ruby center for coordinator / liaison bees
+ *  - Golden royal crown with ruby center for coordinator bees
  */
 
 export type BeeArtState = "working" | "waiting_on" | "parked" | "landed";
@@ -22,20 +22,12 @@ function hashName(s: string): number {
 }
 
 export function isQueenMember(name: string, role?: string): boolean {
-  const r = (role || "").toLowerCase();
-  const n = (name || "").toLowerCase();
-  return (
-    r === "coordinator" ||
-    r === "liaison" ||
-    n === "coordinator" ||
-    n.includes("master") ||
-    n.includes("liaison")
-  );
+  return role === "coordinator" || name === "coordinator";
 }
 
 function hueOf(name: string, queen: boolean): number {
   if (queen) {
-    return name.toLowerCase().includes("liaison") ? 214 : 46;
+    return 46;
   }
   if (name === "user") return 196;
   if (name === "monitor") return 38;
@@ -97,7 +89,7 @@ const HEX_BG_SVG = encodeURIComponent(
 
 export function beeTileStyle(name: string, role?: string): string {
   const queen = isQueenMember(name, role);
-  if (queen && !name.toLowerCase().includes("liaison")) {
+  if (queen) {
     return `background:#1C1B22 url('data:image/svg+xml,${HEX_BG_SVG}')`;
   }
   const col = beeAccentColor(name, role);
@@ -265,7 +257,7 @@ function drawBeeToCanvas(
   P(5, 11, "rgba(255,128,150,0.55)");
   P(4, 11, "rgba(255,128,150,0.35)");
 
-  // Royal crown (coordinator / liaison) or antennae (workers)
+  // Royal crown (coordinator) or antennae (workers)
   if (queen) {
     const g1 = "#F7CE5B";
     const g2 = "#FFE9A6";

@@ -5,7 +5,7 @@ import {
   isQueenMember,
   renderBeeSpriteHtml,
 } from "./pixel_bee.js";
-import type { BoardMessage, BoardPollSnapshot, MemberInfo, WorkstreamCard } from "./types.js";
+import type { BoardMessage, SwarmPollSnapshot, MemberInfo, OverviewGroup } from "./types.js";
 import { esc } from "./utils.js";
 
 export interface HiveUiState {
@@ -16,7 +16,6 @@ export interface HiveUiState {
 type HiveMemberStatus =
   | "working"
   | "wait"
-  | "needs"
   | "issue"
   | "done"
   | "idle"
@@ -36,7 +35,7 @@ interface HiveCell {
   bees: string[];
   done: number;
   total: number;
-  workstreams: WorkstreamCard[];
+
 }
 
 const HV_RING: Array<[number, number]> = [
@@ -117,7 +116,7 @@ function wrapCellTitle(title: string, maxChars: number): string[] {
   return lines.length > 0 ? lines : ["Cell"];
 }
 
-function collectRoster(snap: BoardPollSnapshot): Map<string, MemberInfo> {
+function collectRoster(snap: SwarmPollSnapshot): Map<string, MemberInfo> {
   const map = new Map<string, MemberInfo>();
   for (const m of snap.members_state?.members ?? []) {
     if (m.name === "monitor" || m.name === "user") continue;
@@ -131,7 +130,7 @@ function collectRoster(snap: BoardPollSnapshot): Map<string, MemberInfo> {
         role: msg.role || "worker",
         model: msg.model || msg.agent,
         provider: "",
-        status: "waiting",
+        unread_count: 0, status: "waiting",
         activity: "",
         steps: 0,
         last_read_seq: msg.seq,
@@ -146,7 +145,7 @@ function collectRoster(snap: BoardPollSnapshot): Map<string, MemberInfo> {
           role: "worker",
           model: target,
           provider: "",
-          status: "waiting",
+          unread_count: 0, status: "waiting",
           activity: "",
           steps: 0,
           last_read_seq: 0,
@@ -159,7 +158,7 @@ function collectRoster(snap: BoardPollSnapshot): Map<string, MemberInfo> {
 }
 
 function computeHiveRuntime(
-  snap: BoardPollSnapshot,
+  snap: SwarmPollSnapshot,
   slice: BoardMessage[],
   isLive: boolean
 ): {
@@ -178,12 +177,12 @@ function computeHiveRuntime(
   }
   if (leaders.length === 0) {
     const fallbackLeader: MemberInfo = {
-      name: "fable-master",
+      name: "coordinator",
       role: "coordinator",
       model: "coordinator",
       provider: "",
-      status: snap.mission_status === "running" ? "working" : "waiting",
-      activity: snap.view?.headline || "Coordinating swarm",
+      unread_count: 0, status: snap.status === "active" ? "working" : "waiting",
+      activity: snap.overview?.goal || "Coordinating swarm",
       steps: 0,
       last_read_seq: 0,
       updated_at: snap.server_time,
@@ -207,13 +206,8 @@ function computeHiveRuntime(
     }
   });
 
-  const finished = snap.mission_status === "completed" || snap.mission_status === "aborted";
-  const needsUser =
-    !finished &&
-    (snap.mission_status === "escalated" ||
-      snap.pending_events.some((e) => e.type === "USER_ESCALATION"));
-
-  const wsList = snap.view?.workstreams ?? [];
+  const finished = snap.status === "closed";
+  const wsList = snap.overview?.groups ?? [];
   const runtime = new Map<string, MemberHiveRuntime>();
 
   for (const [name, info] of roster.entries()) {
@@ -229,18 +223,16 @@ function computeHiveRuntime(
     } else if (isLive) {
       const raw = (info.status || "waiting").toLowerCase();
       const owned = wsList.filter(
-        (w) => w.owner === name || (w.owners && w.owners.includes(name))
+        (w) => w.owners.includes(name)
       );
-      if (isQueenMember(name, info.role) && needsUser) {
-        st = "needs";
-      } else if (finished) {
+      if (finished) {
         st = isQueenMember(name, info.role) ? "idle" : "done";
       } else if (raw === "working" || raw === "running" || raw === "active") {
         st = "working";
         if (li >= 0 && slice[li]?.agent && slice[li].agent !== name) {
           who = slice[li].agent;
         }
-      } else if (raw === "blocked" || raw === "failed" || raw === "error") {
+      } else if (info.error || owned.some(g => g.status === "blocked")) {
         st = "issue";
       } else if (
         lp >= 0 &&
@@ -256,7 +248,7 @@ function computeHiveRuntime(
       } else if (
         !isQueenMember(name, info.role) &&
         owned.length > 0 &&
-        owned.every((w) => w.status === "done" || w.status === "completed")
+        owned.every((w) => w.status === "done")
       ) {
         st = "done";
       } else {
@@ -291,21 +283,16 @@ function computeHiveRuntime(
 }
 
 function buildHiveCells(
-  snap: BoardPollSnapshot,
+  snap: SwarmPollSnapshot,
   rt: { members: Map<string, MemberHiveRuntime>; workers: string[] }
 ): HiveCell[] {
-  const wsList = snap.view?.workstreams ?? [];
+  const wsList = snap.overview?.groups ?? [];
   const cells: HiveCell[] = [];
 
   if (wsList.length > 0) {
     const homed = new Set<string>();
-    for (const w of wsList.slice(0, 24)) {
-      const owners = Array.from(
-        new Set([
-          ...(w.owner ? [w.owner] : []),
-          ...(Array.isArray(w.owners) ? w.owners : []),
-        ])
-      ).filter((n) => rt.workers.includes(n));
+    for (const w of wsList) {
+      const owners = w.owners.filter(n => rt.workers.includes(n));
       const bees: string[] = [];
       for (const o of owners) {
         if (!homed.has(o)) {
@@ -313,15 +300,15 @@ function buildHiveCells(
           homed.add(o);
         }
       }
-      const isDone = w.status === "done" || w.status === "completed";
+      const isDone = w.status === "done";
       cells.push({
         id: `ws:${w.id}`,
         title: w.title || w.id,
-        subtitle: w.summary || (w.squad ? `Squad: ${w.squad}` : ""),
+        subtitle: w.summary || "",
         bees,
         done: isDone ? 1 : 0,
         total: 1,
-        workstreams: [w],
+
       });
     }
     const rest = rt.workers.filter((n) => !homed.has(n));
@@ -332,12 +319,12 @@ function buildHiveCells(
       }).length;
       cells.push({
         id: "_other",
-        title: "Peer & Review",
+        title: "Other workers",
         subtitle: "Swarm helpers, reviewers, and on-board peers",
         bees: rest,
         done: settled,
         total: rest.length,
-        workstreams: [],
+
       });
     }
     return cells;
@@ -350,7 +337,7 @@ function buildHiveCells(
     for (const ch of customChannels) {
       const subbed = rt.workers.filter((n) => {
         const chans = rt.members.get(n)?.info.channels;
-        return Array.isArray(chans) && chans.includes(ch.name);
+        return Array.isArray(chans) && (chans.includes(ch.name) || chans.includes("*"));
       });
       for (const s of subbed) homed.add(s);
       cells.push({
@@ -360,7 +347,7 @@ function buildHiveCells(
         bees: subbed,
         done: subbed.filter((n) => rt.members.get(n)?.st === "done").length,
         total: Math.max(1, subbed.length),
-        workstreams: [],
+
       });
     }
     const mainBees = rt.workers.filter((n) => !homed.has(n));
@@ -372,7 +359,7 @@ function buildHiveCells(
         bees: mainBees,
         done: mainBees.filter((n) => rt.members.get(n)?.st === "done").length,
         total: mainBees.length,
-        workstreams: [],
+
       });
     }
     return cells;
@@ -416,7 +403,7 @@ function buildHiveCells(
         bees,
         done: b.id === "_Done" ? bees.length : 0,
         total: bees.length,
-        workstreams: [],
+
       });
     }
   }
@@ -424,12 +411,12 @@ function buildHiveCells(
   if (cells.length === 0) {
     cells.push({
       id: "_Standby",
-      title: "Squad Bay",
-      subtitle: "Spawn workers from Members tab or dispatch /triad slices",
+      title: "Workers",
+      subtitle: "Add a worker from Members",
       bees: [],
       done: 0,
       total: 1,
-      workstreams: [],
+
     });
   }
 
@@ -442,8 +429,6 @@ function statusLabel(st: HiveMemberStatus, who: string | null): string {
       return who ? `Working for @${who}` : "Working";
     case "wait":
       return who ? `Waiting on @${who}` : "Waiting";
-    case "needs":
-      return "Needs your input";
     case "issue":
       return "Blocked / Issue";
     case "done":
@@ -458,7 +443,7 @@ function statusLabel(st: HiveMemberStatus, who: string | null): string {
 }
 
 export function renderHiveMapHtml(
-  snap: BoardPollSnapshot,
+  snap: SwarmPollSnapshot,
   hiveState: HiveUiState,
   slice: BoardMessage[],
   isLive: boolean
@@ -476,12 +461,14 @@ export function renderHiveMapHtml(
   const spanX = Math.max(...xs) - Math.min(...xs) + 2;
   const spanY = Math.max(...ys) - Math.min(...ys) + 2 * K;
 
-  const baseWidth = 640;
-  const fit = (baseWidth - 16) / Math.max(2, spanX);
+  const main = document.querySelector<HTMLElement>("main");
+  const inset = main ? parseFloat(getComputedStyle(main).paddingInlineStart) * 2 : 32;
+  const baseWidth = Math.max(160, document.documentElement.clientWidth - inset - 2);
+  const fit = (baseWidth - 24) / Math.max(2, spanX);
   const gap = fit < 48 ? 4 : 8;
   const rFit = Math.max(26, Math.min(102, fit - gap / 2));
   const zoom = Math.max(1, Math.min(2.8, hiveState.zoom || 1));
-  const R = Math.min(112, rFit * zoom);
+  const R = rFit * zoom;
   const G = R + gap / 2;
   const mode: "full" | "mid" | "tiny" = R >= 74 ? "full" : R >= 42 ? "mid" : "tiny";
 
@@ -494,7 +481,6 @@ export function renderHiveMapHtml(
 
   const allDone = cells.reduce((acc, c) => acc + c.done, 0);
   const allTotal = Math.max(1, cells.reduce((acc, c) => acc + c.total, 0));
-  const hubNeeds = rt.leaders.some((l) => rt.members.get(l)?.st === "needs");
 
   const cellPaths: string[] = [];
   const textEls: string[] = [];
@@ -532,7 +518,7 @@ export function renderHiveMapHtml(
     allDone / allTotal,
     "hub",
     "__hub__",
-    `Command Hub · ${allDone}/${allTotal} done`
+    `Coordinator · ${allDone}/${allTotal} done`
   );
 
   rt.leaders.forEach((leader, idx) => {
@@ -546,16 +532,12 @@ export function renderHiveMapHtml(
 
   if (mode === "full") {
     textEls.push(
-      `<text class="hv-t" x="${ox.toFixed(1)}" y="${(oy + R * 0.44).toFixed(1)}">Command</text>`,
-      `<text class="hv-n${hubNeeds ? " warn" : ""}" x="${ox.toFixed(1)}" y="${(oy + R * 0.44 + 14).toFixed(1)}">${
-        hubNeeds ? "Needs you" : `${allDone} of ${allTotal} done`
-      }</text>`
+      `<text class="hv-t" x="${ox.toFixed(1)}" y="${(oy + R * 0.44).toFixed(1)}">Coordinator</text>`,
+      `<text class="hv-n" x="${ox.toFixed(1)}" y="${(oy + R * 0.44 + 14).toFixed(1)}">${allDone} of ${allTotal} done</text>`
     );
   } else {
     textEls.push(
-      `<text class="hv-n sm${hubNeeds ? " warn" : ""}" x="${ox.toFixed(1)}" y="${(oy + R * 0.6).toFixed(1)}">${
-        hubNeeds ? "Needs you" : `${allDone}/${allTotal}`
-      }</text>`
+      `<text class="hv-n sm" x="${ox.toFixed(1)}" y="${(oy + R * 0.6).toFixed(1)}">${allDone}/${allTotal}</text>`
     );
   }
 
@@ -733,7 +715,7 @@ export function renderHiveMapHtml(
 
       return `<button type="button"
         class="hv-bee ${m.st} ${pos.size}"
-        data-member-filter="${esc(name)}"
+        data-transcript="${esc(name)}"
         style="transform:translate(${left}px, ${top}px)"
         title="${esc(tip)}">
         ${renderBeeSpriteHtml(name, m.info.role, art, pos.size)}
@@ -751,7 +733,7 @@ export function renderHiveMapHtml(
             <strong class="hv-card-title">${esc(selCell.title)}</strong>
             ${selCell.subtitle ? `<div class="hv-card-sub">${esc(selCell.subtitle)}</div>` : ""}
           </div>
-          <span class="phase-step-badge">${selCell.bees.length} bee${selCell.bees.length === 1 ? "" : "s"} · ${selCell.done}/${selCell.total} done</span>
+          <span class="count-badge">${selCell.bees.length} bee${selCell.bees.length === 1 ? "" : "s"} · ${selCell.done}/${selCell.total} done</span>
           <button type="button" class="icon-btn" id="hive-close-cell" title="Close cell details">${ICONS.close}</button>
         </div>
         ${
@@ -774,6 +756,7 @@ export function renderHiveMapHtml(
                           ${esc(m.info.activity || lbl)}
                         </div>
                       </div>
+                      <button type="button" class="ghost-btn" data-transcript="${esc(n)}">Transcript</button>
                       <span class="hv-status-tag ${m.st}">${esc(lbl)}</span>
                       <button type="button" class="ghost-btn" data-msg-member="${esc(n)}" title="Message @${esc(n)} on Board">
                         ${ICONS.chat}<span>@Ping</span>

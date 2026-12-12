@@ -1,6 +1,6 @@
 import { ICONS } from "./icons.js";
 import { renderBeeBoardAvatarHtml } from "./pixel_bee.js";
-import type { BoardMessage, BoardPollSnapshot, ChannelInfo } from "./types.js";
+import type { BoardMessage, SwarmPollSnapshot, ChannelInfo } from "./types.js";
 import { esc, fmtTime, renderSafeMarkdown } from "./utils.js";
 
 export interface BoardFilterState {
@@ -15,10 +15,10 @@ export interface BoardFilterState {
   expandedSeqs: Set<number>;
   showJumpLatest: boolean;
   channelReadSeq: Map<string, number>;
-  unreadFloorSeq: number;
+  unreadFloorSeq: number | null;
 }
 
-function collectChannels(snap: BoardPollSnapshot): ChannelInfo[] {
+function collectChannels(snap: SwarmPollSnapshot): ChannelInfo[] {
   const byName = new Map<string, ChannelInfo>();
   byName.set("main", {
     name: "main",
@@ -72,7 +72,7 @@ function renderControlRow(m: BoardMessage): string {
   </div>`;
 }
 
-export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterState): string {
+export function renderBoardHtml(snap: SwarmPollSnapshot, filter: BoardFilterState): string {
   const allMsgs = snap.messages;
   const rosterMembers = (snap.members_state?.members ?? []).filter(
     (m) => !m.killed && m.status !== "killed"
@@ -123,11 +123,11 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
   const rowsHtml =
     filtered.length > 0
       ? filtered
-          .map((m) => {
+          .map((m, index) => {
             let prefix = "";
             if (
               !unreadDividerInserted &&
-              floorSeq > 0 &&
+              floorSeq !== null &&
               m.seq > floorSeq &&
               m.agent !== "user"
             ) {
@@ -139,19 +139,23 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
               return prefix + renderControlRow(m);
             }
 
+            const prev = filtered[index - 1];
+            const elapsed = prev ? Date.parse(m.ts) - Date.parse(prev.ts) : NaN;
+            const compact = !prefix && prev && !prev.control && prev.kind !== "control" &&
+              prev.agent === m.agent && prev.channel === m.channel && elapsed >= 0 && elapsed <= 600_000;
             const isLong = m.text.length > 360 || m.text.split("\n").length > 6;
             const isExpanded = filter.expandedSeqs.has(m.seq);
             const clampCls = isLong && !isExpanded ? "msg-body clamped" : "msg-body";
 
             const targetBadges: string[] = [];
             if (m.all) {
-              targetBadges.push(`<span class="mention all">@all</span>`);
+              targetBadges.push(`<button class="mention all" data-insert-mention="@all">@all</button>`);
             }
             for (const chMention of m.channel_mentions ?? []) {
-              targetBadges.push(`<span class="mention chan">@#${esc(chMention)}</span>`);
+              targetBadges.push(`<button class="mention chan" data-select-channel="${esc(chMention)}">@#${esc(chMention)}</button>`);
             }
             for (const t of m.mentions) {
-              targetBadges.push(`<span>@${esc(t)}</span>`);
+              targetBadges.push(`<button class="mention" data-insert-mention="@${esc(t)}">@${esc(t)}</button>`);
             }
 
             const toHtml =
@@ -163,8 +167,8 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
                 ? `<button type="button" class="prov-badge" data-select-channel="${esc(m.channel || "main")}" style="cursor:pointer">#${esc(m.channel || "main")}</button>`
                 : "";
 
-            return `${prefix}<article class="msg" id="msg-seq-${m.seq}" data-seq="${m.seq}">
-              ${renderBeeBoardAvatarHtml(m.agent, m.role, m.model || m.role || m.agent)}
+            return `${prefix}<article class="msg${compact ? " continuation" : ""}" id="msg-seq-${m.seq}" data-seq="${m.seq}">
+              ${compact ? "" : renderBeeBoardAvatarHtml(m.agent, m.role, m.model || m.role || m.agent)}
               <div class="msg-head">
                 <div class="msg-who">
                   <span class="msg-author">${esc(m.agent)}</span>
@@ -200,7 +204,7 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
           const isOn = activeCh === ch.name;
           const cnt = countByChan.get(ch.name) ?? 0;
           const maxS = maxSeqByChan.get(ch.name) ?? 0;
-          const seenS = filter.channelReadSeq.get(ch.name) ?? maxS;
+          const seenS = filter.channelReadSeq.get(ch.name) ?? 0;
           const hasUnread = !isOn && maxS > seenS;
           return `<button type="button"
             class="chan-tab ${isOn ? "active" : ""} ${ch.archived ? "archived" : ""}"
@@ -212,21 +216,17 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
           </button>`;
         })
         .join("")}
-      ${
-        channelList.length > 1
-          ? `<button type="button" class="chan-tab ${activeCh === "*" ? "active" : ""}" data-select-channel="*">
+      <button type="button" class="chan-tab ${activeCh === "*" ? "active" : ""}" data-select-channel="*">
               <span>All</span>
               <span class="chan-cnt">${allMsgs.length}</span>
-            </button>`
-          : ""
-      }
-      <button type="button" class="ghost-btn subtle" id="board-toggle-new-chan" title="Create a new #channel">
+            </button>
+      <button type="button" class="ghost-btn subtle" id="board-toggle-new-chan" ${snap.status === "closed" ? "disabled" : ""} title="Create a new #channel">
         ${ICONS.plus}<span>Channel</span>
       </button>
     </div>
 
     ${
-      activeChanInfo && activeChanInfo.name !== "main" && !activeChanInfo.archived
+      snap.status !== "closed" && activeChanInfo && activeChanInfo.name !== "main" && !activeChanInfo.archived
         ? `<div class="chan-topic-row">
             <span class="ts">#${esc(activeChanInfo.name)}${activeChanInfo.topic ? ` — ${esc(activeChanInfo.topic)}` : ""}</span>
             <button type="button" class="ghost-btn danger" data-archive-channel="${esc(activeChanInfo.name)}" style="height:22px;font-size:11px">
@@ -239,7 +239,7 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
     ${
       filter.newChannelOpen
         ? `<form class="new-chan-form" id="board-new-chan-form">
-            <input id="new-chan-name" type="text" placeholder="channel-name (e.g. api-sync)" pattern="[a-z0-9][a-z0-9_-]{0,23}" required autocomplete="off" />
+            <input id="new-chan-name" type="text" placeholder="channel-name (e.g. api-sync)" pattern="[a-z][a-z0-9\\-]{0,23}" required autocomplete="off" />
             <input id="new-chan-topic" type="text" placeholder="Optional topic…" autocomplete="off" />
             <button type="submit" class="pri-btn">Create</button>
             <button type="button" class="ghost-btn" id="new-chan-cancel">Cancel</button>
@@ -249,17 +249,16 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
   </div>`;
 
   const composeChannel = activeCh === "*" ? "main" : activeCh;
-  const isComposeArchived = Boolean(
+  const isComposeArchived = snap.status === "closed" || Boolean(
     channelList.find((c) => c.name === composeChannel)?.archived
   );
 
   // Quick @mention chips above composer
   const mentionTargets = [
     "@all",
-    ...(composeChannel !== "main" ? [`@#${composeChannel}`] : []),
+    `@#${composeChannel}`,
     ...rosterMembers
       .filter((m) => m.name !== "user" && m.name !== "monitor")
-      .slice(0, 10)
       .map((m) => `@${m.name}`),
   ];
 
@@ -331,7 +330,7 @@ export function renderBoardHtml(snap: BoardPollSnapshot, filter: BoardFilterStat
         <span class="prov-badge">#${esc(composeChannel)}</span>
         <input id="board-compose-input" type="text" ${
           isComposeArchived
-            ? `placeholder="#${esc(composeChannel)} is archived" disabled`
+            ? `placeholder="${snap.status === "closed" ? "Swarm closed" : "#" + esc(composeChannel) + " is archived"}" disabled`
             : `placeholder="Post to #${esc(composeChannel)} — @mention any worker, @#${esc(composeChannel)}, or @all to wake them…"`
         } autocomplete="off" />
         <button type="submit" class="pri-btn" ${isComposeArchived ? "disabled" : ""}>Send</button>

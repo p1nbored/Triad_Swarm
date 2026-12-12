@@ -1,0 +1,69 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  isNamedInText,
+  mentionsOfRoster,
+  mentionsMember,
+  extractChannelMentions,
+  effectiveChannels,
+  validateChannelName,
+  messageWakesMember,
+  computeMemberBoardView,
+} from "../src/channels";
+import { BoardStore } from "../src/board_store";
+import { boardPost, inbox } from "../src/swarm_ops";
+import { sandbox } from "./fixture";
+
+test("mentions match whole names and numbered shards, respecting Unicode token boundaries", () => {
+  const names = ["worker-1", "worker-2", "worker-3", "workers", "work"];
+  assert.deepEqual(mentionsOfRoster("Try @WORKER, @all.", names), { mentions: names.slice(0, 3), all: true });
+  assert.deepEqual(mentionsOfRoster("@worker-2 check", names).mentions, ["worker-2"]);
+  for (const text of ["me@worker", "猫@worker", "@worker-extra", "@workers", "@worker猫"])
+    assert.equal(isNamedInText(text, "worker-1"), false);
+  assert(mentionsMember("@ALL", "jack"));
+});
+test("channel tokens are unique and reserved names are rejected", () => {
+  assert.deepEqual(extractChannelMentions("@#Api @#api @#main @#all x@#dev @#here @#bad_name"), ["api", "main"]);
+  for (const name of ["all", "here", "main", "a_b", "1a"]) assert.throws(() => validateChannelName(name));
+  assert.equal(validateChannelName("#API"), "api");
+  for (const role of ["coordinator", "narrator", "monitor"])
+    assert.deepEqual(effectiveChannels(role, null, "x"), ["*"]);
+  assert.deepEqual(effectiveChannels("liaison", null, "x"), []);
+});
+test("control records replay historical visibility, channel addressing and both wake modes", (t) => {
+  const { dir, manage, roster } = sandbox(t);
+  manage({ action: "add", name: "dev", brief: "Build" });
+  const p = (text: string, channel = "main") => boardPost({ swarmDir: dir, agent: "coordinator", text, channel });
+  const early = p("@#api before creation", "other").message;
+  manage({ action: "channel", channel: "api", channelOp: "create" });
+  const hidden = p("before subscription", "api").message;
+  manage({ action: "channel", channel: "api", channelOp: "subscribe", members: ["dev"] });
+  const plain = p("visible", "api").message;
+  const addressed = p("@#api during subscription", "other").message;
+  manage({ action: "channel", channel: "api", channelOp: "unsubscribe", members: ["dev"] });
+  const late = p("hidden again", "api").message;
+  const direct = p("@dev direct", "other").message;
+  manage({ action: "channel", channel: "api", channelOp: "archive" });
+  const after = p("@#api after archive", "other").message;
+  assert.throws(() => p("blocked", "api"), /archived/);
+  const msgs = new BoardStore(dir).readAll();
+  const member = roster().dev;
+  const view = computeMemberBoardView("dev", member, msgs);
+  for (const m of [plain, addressed, direct]) assert(view.visible.some((v) => v.seq === m.seq));
+  for (const m of [early, hidden, late, after]) assert(!view.visible.some((v) => v.seq === m.seq));
+  assert(view.unread.every((m) => !m.control));
+  assert.deepEqual(
+    inbox("dev", member, msgs)
+      .waking.slice(-2)
+      .map((m) => m.seq),
+    [addressed.seq, direct.seq],
+  );
+  assert(inbox("dev", { ...member, wake_mode: "anything" }, msgs).waking.some((m) => m.seq === plain.seq));
+  assert(!messageWakesMember("dev", member, { ...direct, kind: "system" }, view.registry));
+  assert(!messageWakesMember("dev", member, { ...direct, agent: "dev" }, view.registry));
+  assert(!messageWakesMember("dev", { ...member, status: "killed" }, direct, view.registry));
+  assert.deepEqual(
+    msgs.filter((m) => m.control).map((m) => m.control!.op),
+    ["create", "subscribe", "subscribe", "unsubscribe", "archive"],
+  );
+});

@@ -1,12 +1,12 @@
 {
   "name": "triad-swarm",
   "displayName": "Triad Swarm",
-  "version": "2.0.0",
-  "description": "Heterogeneous multi-model swarm harness orchestrating Antigravity, Claude Code, and Codex with Wave 0 contract freeze, 4-layer blind review convergence, and a live 5-tab Aux Pane.",
+  "version": "1.0.0",
+  "description": "Pure Antigravity native /swarm experience powered by external Claude Code and OpenAI Codex CLI workers — shared P2P message board, channels, isolated Git worktrees, live transcripts, and 4-tab Hive UI.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "/triad Map this repository into a 2KB context pack and run a readiness check across Claude and Codex subscriptions",
-    "/triad Design and implement a full-stack feature with tri-model RFC synthesis, Wave 0 contracts, and live browser QA",
-    "/triad Reproduce and fix a complex bug using Red-to-Green TDD and blind cross-model review"
+    "/triad Check Claude Code and Codex CLI OAuth readiness and list available swarm models",
+    "/triad Launch a parallel Claude + Codex swarm to implement and test a multi-file feature in isolated worktrees",
+    "/triad Spawn parallel reader workers on Claude and Codex to audit this codebase and synthesize findings"
   ]
 }

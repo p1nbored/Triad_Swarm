@@ -1,190 +1,106 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { SchemaRegistry, formatIssues } from "./schema";
-import type { EventType, ModelAlias, Runtime, SquadName, Tier } from "./types";
+import type defaults from "../../models.json";
+import type { Runtime } from "./types";
 
-export const ENGINE_VERSION = "2.0.0";
-
+export const ENGINE_VERSION = "1.0.0";
 export interface ModelSpec {
   runtime: Runtime;
+  provider: Runtime;
   slug: string;
-  provider: string;
   display_name: string;
   board_model: string;
-  context_window_tokens: number;
+  suggested: boolean;
+  reasoning_effort?: string;
 }
-
-export interface RuntimeSpec {
-  bin: string;
-  base_args: string[];
-  forbidden_args: string[];
-  readonly_args: string[];
-  worker_args: string[];
-  worker_allowed_tools?: string[];
-  config_overrides?: string[];
-}
-
-export interface TierSpec {
-  max_files?: number;
-  max_loc?: number;
-  target_seconds?: number;
-  pipeline: "fast_track" | "wave0_dag" | "rfc_arena";
-}
-
-export interface ModelsConfig {
-  version: 1;
-  models: Record<ModelAlias, ModelSpec>;
-  runtimes: Record<Runtime, RuntimeSpec>;
-  auth_isolation: { strip_env: string[] };
-  routing: {
-    master: ModelAlias;
-    rfc: { claude: ModelAlias; gpt: ModelAlias };
-    stress_test: ModelAlias;
-    synthesis: ModelAlias;
-    wave0: ModelAlias;
-    squads: {
-      frontend: { lead: ModelAlias; subagent: ModelAlias };
-      backend: { core: ModelAlias; integration: ModelAlias };
-      hardest: { primary: ModelAlias; challenger: ModelAlias };
-      medium: { worker: ModelAlias };
-      trivial: { worker: ModelAlias };
-      multimodal: { gpt_image: ModelAlias };
-    };
-    fast_track: { default: ModelAlias; logic: ModelAlias };
-    blind_review: ModelAlias[];
-    judge: ModelAlias;
-    ratchet: ModelAlias;
-  };
-  timeouts: {
-    doctor_probe_ms: number;
-    planner_ms: number;
-    worker_ms: number;
-    reviewer_ms: number;
-    judge_ms: number;
-    gate_command_ms: number;
-    idle_stall_ms: number;
-    event_reply_ms: Partial<Record<EventType, number>>;
-  };
-  concurrency: { max_total: number; per_runtime: Record<Runtime, number>; max_parallel_slices: number };
-  tiers: Record<Tier, TierSpec> & { escalate_keywords: string[]; trivial_keywords: string[] };
-  context_budget: {
-    max_utilization: number;
-    bytes_per_token: number;
-    context_pack_max_bytes: number;
-    view_max_bytes: number;
-  };
-  quota: { pattern: string; backoff_ms: number[]; max_retries: number };
-  review: {
-    max_repair_rounds: number;
-    max_gate_repair_attempts: number;
-    repro_min_chars: number;
-    sensitive_paths: string[];
-    frontend_paths: string[];
-  };
-  worktree: { symlink_if_present: string[]; commit_author: { name: string; email: string } };
-}
-
-export interface EngineConfig {
-  /** Plugin root: the directory holding models.json, schemas/ and engine/. */
-  pluginRoot: string;
-  engineRoot: string;
+export type EngineConfig = Omit<typeof defaults, "models"> & {
+  models: Record<string, ModelSpec>;
   cliBundle: string;
-  modelsFile: string;
-  schemasDir: string;
-  models: ModelsConfig;
-  schemas: SchemaRegistry;
+};
+
+function check(ok: unknown, field: string): asserts ok {
+  if (!ok) throw new Error(`Invalid models.json field: ${field}`);
 }
+const string = (v: unknown): v is string => typeof v === "string" && !!v.trim();
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(string);
+const positive = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
 
-/**
- * Both the shipped bundle (engine/dist) and test bundles (engine/.test-build)
- * sit one level below the engine root, so the layout is derived from the
- * running file rather than from the caller's cwd or environment.
- */
-function defaultEngineRoot(): string {
-  return resolve(__dirname, "..");
-}
-
-let cached: EngineConfig | null = null;
-
-export function loadConfig(force = false): EngineConfig {
-  if (cached && !force) return cached;
-  const engineRoot = process.env.TRIAD_ENGINE_ROOT ? resolve(process.env.TRIAD_ENGINE_ROOT) : defaultEngineRoot();
-  const pluginRoot = resolve(engineRoot, "..");
-  const modelsFile = process.env.TRIAD_MODELS_FILE ? resolve(process.env.TRIAD_MODELS_FILE) : resolve(pluginRoot, "models.json");
-  const schemasDir = process.env.TRIAD_SCHEMAS_DIR ? resolve(process.env.TRIAD_SCHEMAS_DIR) : resolve(pluginRoot, "schemas");
-
-  if (!existsSync(modelsFile)) throw new Error(`models.json not found at ${modelsFile}`);
-  if (!existsSync(schemasDir)) throw new Error(`schemas directory not found at ${schemasDir}`);
-
-  const schemas = new SchemaRegistry(schemasDir);
-  let models: ModelsConfig;
-  try {
-    models = JSON.parse(readFileSync(modelsFile, "utf8")) as ModelsConfig;
-  } catch (err) {
-    throw new Error(`models.json is not valid JSON: ${(err as Error).message}`);
+export function loadConfig(): EngineConfig {
+  const root = resolve(process.env.SWARM_ENGINE_ROOT || resolve(__dirname, ".."));
+  const cfg = JSON.parse(
+    readFileSync(process.env.SWARM_MODELS_FILE || resolve(root, "../models.json"), "utf8"),
+  ) as EngineConfig;
+  check(cfg?.version === 2, "version");
+  check(cfg.models && typeof cfg.models === "object" && !Array.isArray(cfg.models), "models");
+  check(string(cfg.default_model) && Object.hasOwn(cfg.models, cfg.default_model), "default_model");
+  for (const [alias, m] of Object.entries(cfg.models)) {
+    check(
+      string(alias) &&
+        m &&
+        ["claude", "codex"].includes(m.runtime) &&
+        m.provider === m.runtime &&
+        [m.slug, m.display_name, m.board_model].every(string) &&
+        typeof m.suggested === "boolean" &&
+        (m.reasoning_effort === undefined || string(m.reasoning_effort)),
+      `models.${alias}`,
+    );
   }
-  const issues = schemas.issues("models_config", models);
-  if (issues.length > 0) throw new Error(`models.json is invalid: ${formatIssues(issues)}`);
-
-  for (const alias of Object.keys(collectRoutedAliases(models))) {
-    if (!(alias in models.models)) throw new Error(`models.json routes to unknown model alias "${alias}"`);
+  for (const runtime of ["claude", "codex"] as const) {
+    const r = cfg.runtimes?.[runtime];
+    check(
+      r && string(r.bin) && [r.base_args, r.readonly_args, r.worker_args, r.forbidden_args].every(strings),
+      `runtimes.${runtime}`,
+    );
+    const key = runtime.toUpperCase() + "_BIN";
+    r.bin = process.env["SWARM_" + key] || process.env["TRIAD_" + key] || r.bin;
+    assertAllowedArgs(cfg, runtime, [...r.base_args, ...r.readonly_args, ...r.worker_args]);
+    check(positive(cfg.concurrency?.per_runtime?.[runtime]), `concurrency.per_runtime.${runtime}`);
   }
-
-  cached = {
-    pluginRoot,
-    engineRoot,
-    cliBundle: resolve(engineRoot, "dist", "triad-engine.cjs"),
-    modelsFile,
-    schemasDir,
-    models,
-    schemas,
-  };
-  return cached;
+  check(strings(cfg.runtimes.claude.worker_allowed_tools), "worker_allowed_tools");
+  check(strings(cfg.runtimes.codex.config_overrides), "config_overrides");
+  check(strings(cfg.auth_isolation?.strip_env), "auth_isolation.strip_env");
+  check(positive(cfg.concurrency.max_total), "concurrency.max_total");
+  for (const key of ["doctor_probe_ms", "worker_turn_ms", "idle_stall_ms", "daemon_idle_exit_ms"] as const)
+    check(positive(cfg.timeouts?.[key]), `timeouts.${key}`);
+  check(string(cfg.quota?.pattern), "quota.pattern");
+  new RegExp(cfg.quota.pattern, "i");
+  check(
+    Array.isArray(cfg.quota.backoff_ms) && cfg.quota.backoff_ms.length && cfg.quota.backoff_ms.every(positive),
+    "quota.backoff_ms",
+  );
+  check(Number.isSafeInteger(cfg.quota.max_retries) && cfg.quota.max_retries >= 0, "quota.max_retries");
+  check(
+    strings(cfg.worktree?.symlink_if_present) &&
+      cfg.worktree.symlink_if_present.every((n) => /^[\w.-]+$/.test(n) && ![".", "..", ".git", ".swarm"].includes(n)),
+    "worktree.symlink_if_present",
+  );
+  check(
+    string(cfg.worktree.commit_author?.name) && string(cfg.worktree.commit_author?.email),
+    "worktree.commit_author",
+  );
+  return { ...cfg, cliBundle: resolve(root, "dist/swarm-engine.cjs") };
 }
 
-function collectRoutedAliases(models: ModelsConfig): Record<string, true> {
-  const seen: Record<string, true> = {};
-  const walk = (node: unknown): void => {
-    if (typeof node === "string") seen[node] = true;
-    else if (Array.isArray(node)) node.forEach(walk);
-    else if (node && typeof node === "object") Object.values(node).forEach(walk);
-  };
-  walk(models.routing);
-  return seen;
+export function resolveModel(cfg: EngineConfig, query?: string, fallbackAlias?: string) {
+  const needle = (query?.trim() || fallbackAlias || cfg.default_model).toLowerCase();
+  const entries = Object.entries(cfg.models);
+  const match =
+    entries.find(([a]) => a.toLowerCase() === needle) ??
+    entries.find(([, m]) => [m.board_model, m.slug, m.display_name].some((s) => s.toLowerCase() === needle));
+  if (!match) throw new Error(`Unknown model "${needle}"`);
+  return { alias: match[0], spec: match[1] };
 }
 
-/** TRIAD_CLAUDE_BIN / TRIAD_CODEX_BIN point the engine at a specific (or mock) CLI. */
-export function runtimeBin(cfg: EngineConfig, runtime: Runtime): string {
-  const override = runtime === "claude" ? process.env.TRIAD_CLAUDE_BIN : process.env.TRIAD_CODEX_BIN;
-  return override && override.trim() ? override.trim() : cfg.models.runtimes[runtime].bin;
-}
-
-export function modelSpec(cfg: EngineConfig, alias: ModelAlias): ModelSpec {
-  return cfg.models.models[alias];
-}
-
-export function squadModels(cfg: EngineConfig, squad: SquadName): ModelAlias[] {
-  return Object.values(cfg.models.routing.squads[squad]) as ModelAlias[];
-}
-
-/**
- * Subscription-Only Auth Isolation (PLAN.md Section 1). Every `claude` and
- * `codex` child gets this environment, so an exported API key can never
- * override the Keychain OAuth session.
- */
-export function buildCleanEnv(cfg: EngineConfig, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...base };
-  for (const name of cfg.models.auth_isolation.strip_env) delete env[name];
+export function buildCleanEnv(cfg: EngineConfig): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of cfg.auth_isolation.strip_env) delete env[key];
   return env;
 }
 
-export function leakedKeyNames(cfg: EngineConfig, env: NodeJS.ProcessEnv): string[] {
-  return cfg.models.auth_isolation.strip_env.filter((name) => env[name] !== undefined && env[name] !== "");
-}
-
-/** Refuses flags the plan forbids outright, most importantly `claude --bare`. */
 export function assertAllowedArgs(cfg: EngineConfig, runtime: Runtime, args: string[]): void {
-  const forbidden = new Set([...cfg.models.runtimes[runtime].forbidden_args, ...(runtime === "claude" ? ["--bare"] : [])]);
-  const hit = args.find((arg) => forbidden.has(arg));
-  if (hit) throw new Error(`Refusing to launch ${runtime} with forbidden flag ${hit}`);
+  const forbidden = new Set([
+    ...cfg.runtimes[runtime].forbidden_args,
+    runtime === "claude" ? "--bare" : "--dangerously-bypass-approvals-and-sandbox",
+  ]);
+  for (const arg of args) if (forbidden.has(arg.split("=")[0])) throw new Error(`Forbidden ${runtime} flag: ${arg}`);
 }

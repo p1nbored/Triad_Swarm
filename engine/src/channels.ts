@@ -15,7 +15,7 @@ export const ALL_CHANNELS = "*";
 const NAME_RUNE = /[\p{L}\p{Nd}_-]/u;
 const CHANNEL_NAME_RE = /^[a-z][a-z0-9-]{0,23}$/;
 const RESERVED_CHANNELS = new Set(["main", "all", "here"]);
-const ALL_CHANNELS_BY_ROLE = new Set(["coordinator", "liaison", "narrator", "monitor"]);
+const ALL_CHANNELS_BY_ROLE = new Set(["coordinator", "narrator", "monitor"]);
 const ROLE_WORKER_NAME = /^(?:narrator|monitor)(?:-\d+)?$/i;
 
 function prevRune(str: string, index: number): string {

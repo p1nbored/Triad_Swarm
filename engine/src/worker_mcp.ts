@@ -1,15 +1,15 @@
-import { loadConfig } from "./config";
-import { swarmManage, swarmPost, swarmRead, swarmWait, type SwarmAction } from "./swarm_ops";
+import { ENGINE_VERSION, loadConfig } from "./config";
+import { swarmManage, boardPost, boardRead, boardWait, type SwarmAction } from "./swarm_ops";
 import type { ChannelControl, WakeMode, WorkspaceMode } from "./types";
 
 /**
- * Zero-dependency MCP stdio server embedded inside `triad-engine mcp-board`.
+ * Zero-dependency MCP stdio server embedded inside `swarm-engine mcp-worker`.
  *
  * Exposes Native Swarm's four peer-to-peer coordination tools to every `claude`
  * and `codex` worker subprocess:
- *   - `swarm_post`   post to `#main` or `#<channel>`, `@mention`ing peers / `@#channel` / `@all`
- *   - `swarm_read`   read visible board messages and advance `last_read_seq`
- *   - `swarm_wait`   wait on the board (`wake_mode: "mentions" | "anything"`) without burning tokens
+ *   - `board_post`   post to `#main` or `#<channel>`, `@mention`ing peers / `@#channel` / `@all`
+ *   - `board_read`   read visible board messages and advance `last_read_seq`
+ *   - `board_wait`   wait on the board (`wake_mode: "mentions" | "anything"`) without burning tokens
  *   - `swarm`        inspect `status`/`models`, spawn `add` helpers, switch `model`, `kill` helpers, manage `channel`s
  */
 
@@ -22,7 +22,7 @@ interface JsonRpcRequest {
 
 const TOOLS = [
   {
-    name: "swarm_post",
+    name: "board_post",
     description:
       "Post a message to the shared swarm board (`#main` by default or `#<channel>`). Use `@<member>` to wake a specific peer, `@#<channel>` to wake channel subscribers, or `@all` to wake everyone.",
     inputSchema: {
@@ -39,7 +39,7 @@ const TOOLS = [
     },
   },
   {
-    name: "swarm_read",
+    name: "board_read",
     description:
       "Read messages visible to you on the shared swarm board and advance your unread cursor (`last_read_seq`).",
     inputSchema: {
@@ -54,7 +54,7 @@ const TOOLS = [
     },
   },
   {
-    name: "swarm_wait",
+    name: "board_wait",
     description:
       "Wait on the shared swarm board until a peer wakes you (`wake_mode: 'mentions'` wakes on `@you` / `@all` / `@#subscribed-channel`; `'anything'` wakes on any new visible post). Set `park: true` when your current turn is finished and you want to sleep at 0 tokens until mentioned.",
     inputSchema: {
@@ -71,7 +71,8 @@ const TOOLS = [
         },
         timeout_ms: {
           type: "number",
-          description: "Maximum milliseconds to block waiting in-turn before returning (default 30000, max 180000; 0 parks immediately).",
+          description:
+            "Maximum milliseconds to block waiting in-turn before returning (default 30000, max 180000; 0 parks immediately).",
         },
         park: {
           type: "boolean",
@@ -84,13 +85,14 @@ const TOOLS = [
   {
     name: "swarm",
     description:
-      "Inspect or manage the swarm roster and channels: `status` lists every member and channel; `models` lists configured models; `add` spawns helper worker(s) with a public brief; `model` switches a waiting worker's model; `kill` permanently ends a helper you added; `title` sets the swarm title (coordinator only); `channel` creates, archives, subscribes, or unsubscribes channels.",
+      "Inspect or manage the swarm roster and channels: `status` lists every member and channel; `models` lists configured models; `add` spawns helper worker(s) with a public brief; `model` switches a waiting worker's model; `kill` permanently ends a helper you added; `channel` creates, archives, subscribes, or unsubscribes channels.",
     inputSchema: {
       type: "object",
       properties: {
+        all: { type: "boolean", description: "Include all configured models." },
         action: {
           type: "string",
-          enum: ["status", "models", "add", "model", "kill", "title", "channel"],
+          enum: ["status", "models", "add", "model", "kill", "channel"],
           description: "Swarm roster or channel management action.",
         },
         name: { type: "string", description: "Worker roster name for add, model, or kill." },
@@ -111,7 +113,6 @@ const TOOLS = [
           type: "string",
           description: "Existing member name (or 'coordinator') whose conversation history to fork for add.",
         },
-        title: { type: "string", description: "New swarm title (coordinator only)." },
         channel_op: {
           type: "string",
           enum: ["create", "archive", "subscribe", "unsubscribe"],
@@ -132,43 +133,30 @@ const TOOLS = [
 ];
 
 export interface SwarmMcpServerOptions {
-  runDir: string;
-  workspace?: string;
+  swarmDir: string;
   agent: string;
   onWakeNeeded?: () => Promise<void>;
 }
 
 export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<number> {
   const cfg = loadConfig();
-  let useContentLength = false;
-
-  const send = (payload: Record<string, unknown>): void => {
-    const body = JSON.stringify(payload);
-    if (useContentLength) {
-      const len = Buffer.byteLength(body, "utf8");
-      process.stdout.write(`Content-Length: ${len}\r\n\r\n${body}`);
-    } else {
-      process.stdout.write(`${body}\n`);
-    }
-  };
-
   const handleCallTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
-    if (name === "swarm_post") {
-      const res = swarmPost({
-        runDir: opts.runDir,
+    if (name === "board_post") {
+      const res = boardPost({
+        swarmDir: opts.swarmDir,
         agent: opts.agent,
-        text: String(args.text ?? ""),
+        text: typeof args.text === "string" ? args.text : "",
         channel: typeof args.channel === "string" ? args.channel : undefined,
       });
       if (res.woke_members.length > 0 && opts.onWakeNeeded) {
-        await opts.onWakeNeeded().catch(() => undefined);
+        await opts.onWakeNeeded();
       }
       return res;
     }
 
-    if (name === "swarm_read") {
-      return swarmRead({
-        runDir: opts.runDir,
+    if (name === "board_read") {
+      return boardRead({
+        swarmDir: opts.swarmDir,
         agent: opts.agent,
         sinceSeq: typeof args.since_seq === "number" ? args.since_seq : undefined,
         channel: typeof args.channel === "string" ? args.channel : undefined,
@@ -177,9 +165,9 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
       });
     }
 
-    if (name === "swarm_wait") {
-      return swarmWait({
-        runDir: opts.runDir,
+    if (name === "board_wait") {
+      return boardWait({
+        swarmDir: opts.swarmDir,
         agent: opts.agent,
         wakeMode: args.wake_mode === "anything" ? ("anything" as WakeMode) : ("mentions" as WakeMode),
         sinceSeq: typeof args.since_seq === "number" ? args.since_seq : undefined,
@@ -190,12 +178,13 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
 
     if (name === "swarm") {
       const action = String(args.action ?? "") as SwarmAction;
+      if (action === "title") throw new Error("Unknown worker action");
       const res = swarmManage({
         cfg,
-        runDir: opts.runDir,
-        workspace: opts.workspace,
+        swarmDir: opts.swarmDir,
         caller: opts.agent,
         action,
+        all: args.all === true,
         name: typeof args.name === "string" ? args.name : undefined,
         brief: typeof args.brief === "string" ? args.brief : undefined,
         model: typeof args.model === "string" ? args.model : undefined,
@@ -203,14 +192,13 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
         tasks: Array.isArray(args.tasks) ? args.tasks.map((t) => String(t)) : undefined,
         workspaceMode: typeof args.workspace === "string" ? (args.workspace as WorkspaceMode) : undefined,
         fork: typeof args.fork === "string" ? args.fork : undefined,
-        title: typeof args.title === "string" ? args.title : undefined,
         channelOp: typeof args.channel_op === "string" ? (args.channel_op as ChannelControl["op"]) : undefined,
         channel: typeof args.channel === "string" ? args.channel : undefined,
         topic: typeof args.topic === "string" ? args.topic : undefined,
         members: Array.isArray(args.members) ? args.members.map((m) => String(m)) : undefined,
       });
       if ((action === "add" || action === "model") && opts.onWakeNeeded) {
-        await opts.onWakeNeeded().catch(() => undefined);
+        await opts.onWakeNeeded();
       }
       return res;
     }
@@ -218,7 +206,22 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
     throw new Error(`Unknown tool "${name}"`);
   };
 
-  const handleMessage = async (msg: JsonRpcRequest): Promise<void> => {
+  async function handleFrame(body: string, framed: boolean) {
+    function send(payload: Record<string, unknown>) {
+      const json = JSON.stringify(payload);
+      process.stdout.write(framed ? `Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}` : json + "\n");
+    }
+    let msg: JsonRpcRequest;
+    try {
+      msg = JSON.parse(body);
+    } catch {
+      send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      return;
+    }
+    if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+      send({ jsonrpc: "2.0", id: msg?.id ?? null, error: { code: -32600, message: "Invalid request" } });
+      return;
+    }
     const { id, method, params } = msg;
     if (!method) return;
 
@@ -227,15 +230,14 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
 
     try {
       if (method === "initialize") {
-        const clientVersion =
-          typeof params?.protocolVersion === "string" ? params.protocolVersion : "2024-11-05";
+        const clientVersion = typeof params?.protocolVersion === "string" ? params.protocolVersion : "2024-11-05";
         send({
           jsonrpc: "2.0",
           id,
           result: {
             protocolVersion: clientVersion,
             capabilities: { tools: {} },
-            serverInfo: { name: "triad_board", version: "2.0.0" },
+            serverInfo: { name: "swarm_board", version: ENGINE_VERSION },
           },
         });
         return;
@@ -295,67 +297,29 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
         error: { code: -32603, message },
       });
     }
-  };
+  }
 
-  return new Promise<number>((resolveExit) => {
-    let rawBuf = Buffer.alloc(0);
-    let inflight = Promise.resolve();
-
-    const drainBuffer = (): void => {
-      for (;;) {
-        if (rawBuf.length === 0) return;
-
-        // Auto-detect Content-Length framing vs newline-delimited JSON-RPC
-        const head = rawBuf.subarray(0, Math.min(rawBuf.length, 32)).toString("utf8");
-        if (/^content-length:/i.test(head)) {
-          useContentLength = true;
-          const sepIdx = rawBuf.indexOf("\r\n\r\n");
-          if (sepIdx < 0) return;
-          const headerText = rawBuf.subarray(0, sepIdx).toString("utf8");
-          const match = /content-length:\s*(\d+)/i.exec(headerText);
-          if (!match) {
-            rawBuf = rawBuf.subarray(sepIdx + 4);
-            continue;
-          }
-          const bodyLen = Number(match[1]);
-          const totalLen = sepIdx + 4 + bodyLen;
-          if (rawBuf.length < totalLen) return;
-          const jsonStr = rawBuf.subarray(sepIdx + 4, totalLen).toString("utf8");
-          rawBuf = rawBuf.subarray(totalLen);
-          try {
-            const parsed = JSON.parse(jsonStr) as JsonRpcRequest;
-            inflight = inflight.then(() => handleMessage(parsed));
-          } catch {
-            // ignore malformed frame
-          }
-          continue;
-        }
-
-        const nlIdx = rawBuf.indexOf(0x0a);
-        if (nlIdx < 0) return;
-        const line = rawBuf.subarray(0, nlIdx).toString("utf8").trim();
-        rawBuf = rawBuf.subarray(nlIdx + 1);
-        if (!line) continue;
-        try {
-          const parsed = JSON.parse(line) as JsonRpcRequest;
-          inflight = inflight.then(() => handleMessage(parsed));
-        } catch {
-          // ignore malformed line
-        }
+  let buffer = Buffer.alloc(0);
+  for await (const chunk of process.stdin) {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length) {
+      const newline = buffer.indexOf(10);
+      if (newline < 0) break;
+      const first = buffer.toString("utf8", 0, newline).trim();
+      const length = /^Content-Length:\s*(\d+)$/i.exec(first);
+      if (length) {
+        const headerEnd = buffer.indexOf("\r\n\r\n");
+        if (headerEnd < 0) break;
+        const start = headerEnd + 4;
+        const end = start + Number(length[1]);
+        if (buffer.length < end) break;
+        await handleFrame(buffer.toString("utf8", start, end), true);
+        buffer = buffer.subarray(end);
+      } else {
+        if (first) await handleFrame(first, false);
+        buffer = buffer.subarray(newline + 1);
       }
-    };
-
-    process.stdin.on("data", (chunk: Buffer) => {
-      rawBuf = Buffer.concat([rawBuf, chunk]);
-      drainBuffer();
-    });
-
-    process.stdin.on("end", () => {
-      inflight.finally(() => resolveExit(0));
-    });
-
-    process.stdin.on("error", () => {
-      inflight.finally(() => resolveExit(0));
-    });
-  });
+    }
+  }
+  return 0;
 }

@@ -1,5 +1,6 @@
 import {
-  existsSync,
+  readdirSync,
+  unlinkSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -17,11 +18,7 @@ export function ensureDir(dir: string): string {
   return dir;
 }
 
-/**
- * Write-then-rename so readers (agy-server's ETag poller, watch_outbox.mjs)
- * never observe a half-written file. The temp name keeps the target's full
- * name as a prefix and so never ends in `.req.json` / `.res.json`.
- */
+/** Replace the file atomically so readers always see a complete document. */
 export function atomicWriteFile(target: string, data: string): void {
   ensureDir(dirname(target));
   tmpCounter += 1;
@@ -83,38 +80,44 @@ export interface LockOptions {
  * operations, so a short sleep-and-retry is enough.
  */
 export function withFileLock<T>(lockDir: string, fn: () => T, opts: LockOptions = {}): T {
-  const timeoutMs = opts.timeoutMs ?? 5000;
+  const timeoutMs = opts.timeoutMs ?? 30000;
   const staleMs = opts.staleMs ?? 10000;
   const deadline = Date.now() + timeoutMs;
+  // A unique owner file prevents concurrent reapers from unlinking a new holder's lock.
+  const owner = join(lockDir, process.pid + "-" + ++tmpCounter);
   ensureDir(dirname(lockDir));
   for (;;) {
     try {
       mkdirSync(lockDir);
+      writeFileSync(owner, "");
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       try {
-        if (Date.now() - statSync(lockDir).mtimeMs > staleMs) {
+        const [holder] = readdirSync(lockDir);
+        if (holder && !isPidAlive(Number(holder.split("-")[0]))) {
+          unlinkSync(join(lockDir, holder));
           rmdirSync(lockDir);
           continue;
         }
-      } catch {
-        continue; // released between mkdir and stat
+        // An empty lock may be between mkdir and owner publication, or between
+        // unlink and rmdir. Reap it only if both transitions have timed out.
+        if (!holder && Date.now() - statSync(lockDir).mtimeMs > staleMs) {
+          rmdirSync(lockDir);
+          continue;
+        }
+      } catch (race) {
+        if (!["ENOENT", "ENOTEMPTY"].includes((race as NodeJS.ErrnoException).code ?? "")) throw race;
       }
-      if (Date.now() > deadline) {
-        throw new Error(`Timed out after ${timeoutMs}ms waiting for lock ${lockDir}`);
-      }
+      if (Date.now() >= deadline) throw new Error(`Timed out waiting for lock ${lockDir}`);
       sleepSync(5 + Math.floor(Math.random() * 10));
     }
   }
   try {
     return fn();
   } finally {
-    try {
-      rmdirSync(lockDir);
-    } catch {
-      // already taken over as stale
-    }
+    unlinkSync(owner);
+    rmdirSync(lockDir);
   }
 }
 
@@ -144,6 +147,16 @@ export function isPidAlive(pid: number | undefined | null): boolean {
   }
 }
 
-export function fileExists(file: string): boolean {
-  return existsSync(file);
+export function killProcessTree(pid: number, signal: NodeJS.Signals = "SIGKILL"): void {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return;
+  try {
+    process.kill(-pid, signal);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+    try {
+      process.kill(pid, signal);
+    } catch (single) {
+      if ((single as NodeJS.ErrnoException).code !== "ESRCH") throw single;
+    }
+  }
 }

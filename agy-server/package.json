@@ -1,8 +1,8 @@
 {
   "name": "@triad-swarm/agy-server",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Antigravity MCP Server, MCP App host, and lifecycle hooks for Triad Swarm",
+  "description": "Antigravity MCP server and live Swarm pane for external CLI workers",
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",

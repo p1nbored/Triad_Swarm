@@ -4,14 +4,12 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod";
-import { renderSwarmReplayGif } from "./gif_encoder.js";
 import { ICONS } from "./icons.js";
-import { renderArenaHtml } from "./render_arena.js";
 import { type BoardFilterState, renderBoardHtml } from "./render_board.js";
 import { type GraphUiState, renderGraphHtml } from "./render_graph.js";
 import { type MembersUiState, renderMembersHtml } from "./render_members.js";
 import { renderOverviewHtml } from "./render_overview.js";
-import type { BoardMessage, BoardPollSnapshot, TabId } from "./types.js";
+import type { BoardMessage, SwarmPollSnapshot, TabId, TranscriptEvent } from "./types.js";
 import { esc, toFileUri } from "./utils.js";
 
 const POLL_ACTIVE_MS = 1500;
@@ -20,13 +18,13 @@ const POLL_IDLE_MS = 3200;
 interface AppState {
   connected: boolean;
   loading: boolean;
-  snap: BoardPollSnapshot | null;
-  selectedRunDir: string;
+  snap: SwarmPollSnapshot | null;
+  selectedSwarmDir: string;
   tab: TabId;
   tabChosenByUser: boolean;
   composeDraft: string;
   members: MembersUiState;
-  showAdvisoryNotes: boolean;
+  scopedWorkspace: string;
   reelIndex: number;
   lightboxIdx: number | null;
   mediaCache: Map<string, string>;
@@ -41,17 +39,18 @@ const state: AppState = {
   connected: false,
   loading: true,
   snap: null,
-  selectedRunDir: "",
+  selectedSwarmDir: "",
   tab: "overview",
   tabChosenByUser: false,
   composeDraft: "",
   members: {
+    transcriptMember: null, events: [], transcriptError: "",
     search: "",
     addOpen: false,
     retiredOpen: false,
     armedKill: null,
   },
-  showAdvisoryNotes: false,
+  scopedWorkspace: "",
   reelIndex: 0,
   lightboxIdx: null,
   mediaCache: new Map(),
@@ -68,7 +67,7 @@ const state: AppState = {
     expandedSeqs: new Set(),
     showJumpLatest: false,
     channelReadSeq: new Map(),
-    unreadFloorSeq: 0,
+    unreadFloorSeq: null,
   },
   graph: {
     mode: "hive",
@@ -76,20 +75,18 @@ const state: AppState = {
     cursor: 0,
     playing: false,
     speed: 1,
-    pacing: "even",
     hideInactive: false,
     expandAll: false,
     hive: {
       zoom: 1,
       selectedCellId: null,
     },
-    gifPreview: null,
   },
   toastText: "",
   toastTimer: null,
 };
 
-const app = new App({ name: "Triad Swarm", version: "2.0.0" }, {});
+const app = new App({ name: "Triad Swarm", version: "1.0.0" }, {});
 let pollTimer: number | null = null;
 let replayTimer: number | null = null;
 let pollInFlight = false;
@@ -152,42 +149,59 @@ function maxSeqForChannel(messages: BoardMessage[], channel: string): number {
   return max;
 }
 
-function syncChannelCursorsOnSnapshot(prevRunDir: string | null, snap: BoardPollSnapshot): void {
-  if (prevRunDir !== snap.run_dir || state.boardFilter.channelReadSeq.size === 0) {
-    state.boardFilter.channelReadSeq.clear();
-    state.boardFilter.unreadFloorSeq = 0;
-    for (const m of snap.messages) {
-      const ch = m.channel || "main";
-      const cur = state.boardFilter.channelReadSeq.get(ch) ?? 0;
-      if (m.seq > cur) state.boardFilter.channelReadSeq.set(ch, m.seq);
-    }
+function syncChannelCursorsOnSnapshot(prevSwarmDir: string | null, snap: SwarmPollSnapshot): void {
+  const cursors = state.boardFilter.channelReadSeq;
+  if (prevSwarmDir !== snap.swarm_dir || !cursors.has("*")) {
+    cursors.clear();
+    cursors.set("*", snap.head_seq);
+    state.boardFilter.unreadFloorSeq = null;
+    for (const m of snap.messages) cursors.set(m.channel || "main", m.seq);
     return;
   }
-
   if (state.tab === "board") {
-    const ch = state.boardFilter.activeChannel || "main";
-    if (ch !== "*") {
-      const prevSeen = state.boardFilter.channelReadSeq.get(ch) ?? 0;
-      const nowMax = maxSeqForChannel(snap.messages, ch);
-      if (nowMax > prevSeen && state.boardFilter.unreadFloorSeq === 0) {
-        state.boardFilter.unreadFloorSeq = prevSeen;
-      }
-      state.boardFilter.channelReadSeq.set(ch, nowMax);
-    }
+    const channel = state.boardFilter.activeChannel;
+    const seen = cursors.get(channel) ?? 0;
+    const head = maxSeqForChannel(snap.messages, channel);
+    if (head > seen && state.boardFilter.unreadFloorSeq === null) state.boardFilter.unreadFloorSeq = seen;
+    cursors.set(channel, head);
+    if (channel === "*") for (const m of snap.messages) cursors.set(m.channel || "main", m.seq);
   }
 }
 
-function mergeIncomingSnapshot(incoming: BoardPollSnapshot): void {
-  const prevRunDir = state.snap?.run_dir ?? null;
+function mergeIncomingSnapshot(incoming: SwarmPollSnapshot): void {
+  const prevSwarmDir = state.snap?.swarm_dir ?? null;
+  if (prevSwarmDir !== incoming.swarm_dir) {
+    state.members.transcriptMember = null;
+    state.members.events = [];
+    state.members.search = "";
+    state.members.armedKill = null;
+    state.composeDraft = "";
+    state.lightboxIdx = null;
+    state.reelIndex = 0;
+    state.mediaCache.clear();
+    state.boardFilter.activeChannel = "main";
+    state.boardFilter.channelReadSeq.clear();
+    state.boardFilter.fromAgent = "";
+    state.boardFilter.toMention = "";
+    state.boardFilter.query = "";
+    state.boardFilter.hiddenAgents.clear();
+    state.boardFilter.expandedSeqs.clear();
+    state.members.addOpen = false;
+    state.boardFilter.newChannelOpen = false;
+    state.graph.playing = false;
+    toggleReplayTimer();
+    state.graph.live = true;
+    state.graph.hive.selectedCellId = null;
+  }
 
   if (incoming.not_modified && state.snap) {
-    state.snap.mission_status = incoming.mission_status;
-    state.snap.lock_active = incoming.lock_active;
-    state.snap.available_runs = incoming.available_runs;
+    state.snap.status = incoming.status;
+    state.snap.daemon_alive = incoming.daemon_alive;
+    state.snap.available_swarms = incoming.available_swarms;
     return;
   }
 
-  if (incoming.is_delta && state.snap && state.snap.run_dir === incoming.run_dir) {
+  if (incoming.is_delta && state.snap && state.snap.swarm_dir === incoming.swarm_dir) {
     const bySeq = new Map<number, BoardMessage>();
     for (const m of state.snap.messages) bySeq.set(m.seq, m);
     for (const m of incoming.messages) bySeq.set(m.seq, m);
@@ -202,11 +216,11 @@ function mergeIncomingSnapshot(incoming: BoardPollSnapshot): void {
   }
 
   if (state.snap) {
-    syncChannelCursorsOnSnapshot(prevRunDir, state.snap);
+    syncChannelCursorsOnSnapshot(prevSwarmDir, state.snap);
   }
 
-  if (incoming.run_dir) {
-    state.selectedRunDir = incoming.run_dir;
+  if (incoming.swarm_dir) {
+    state.selectedSwarmDir = incoming.swarm_dir;
   }
   if (incoming.initial_tab && !state.tabChosenByUser) {
     state.tab = incoming.initial_tab;
@@ -216,12 +230,38 @@ function mergeIncomingSnapshot(incoming: BoardPollSnapshot): void {
   }
 }
 
+function drawerIsWorking() {
+  return state.snap?.members_state?.members.some(m => m.name === state.members.transcriptMember && m.status === "working");
+}
+async function refreshTranscript() {
+  const ui = state.members;
+  const member = ui.transcriptMember;
+  const dir = state.snap?.swarm_dir;
+  if (!dir || !member) return;
+  const start = ui.events.length;
+  try {
+    const res = await app.callServerTool({ name: "app_get_transcript", arguments: { swarm_dir: dir, member, since_index: start } });
+    if (member !== ui.transcriptMember || dir !== state.snap?.swarm_dir || start !== ui.events.length) return;
+    if (res.isError) throw Error(String(res.content?.find(c => c.type === "text")?.text || "Transcript unavailable"));
+    const page = res.structuredContent as { events: TranscriptEvent[] };
+    const changed = !!ui.transcriptError || page.events.length > 0;
+    ui.transcriptError = "";
+    ui.events = ui.events.concat(page.events);
+    if (changed && state.tab === "members") renderApp();
+  } catch (err) {
+    if (member !== ui.transcriptMember || dir !== state.snap?.swarm_dir) return;
+    ui.transcriptError = String(err);
+    if (state.tab === "members") renderApp();
+  }
+}
 async function pollServer(forceFull = false): Promise<void> {
   if (!state.connected || pollInFlight) return;
   pollInFlight = true;
+  const selected = state.selectedSwarmDir;
+  const scope = state.scopedWorkspace;
   try {
     const cur = state.snap;
-    const sameRun = Boolean(cur && (!state.selectedRunDir || cur.run_dir === state.selectedRunDir));
+    const sameRun = Boolean(cur && (!state.selectedSwarmDir || cur.swarm_dir === state.selectedSwarmDir));
     const lastSeq =
       !forceFull && sameRun && cur && cur.messages.length > 0
         ? cur.messages[cur.messages.length - 1].seq
@@ -229,17 +269,20 @@ async function pollServer(forceFull = false): Promise<void> {
     const etag = !forceFull && sameRun && cur ? cur.etag : undefined;
 
     const res = await app.callServerTool({
-      name: "app_poll_board",
+      name: "app_poll_swarm",
       arguments: {
-        ...(state.selectedRunDir ? { run_dir: state.selectedRunDir } : {}),
+        ...(selected ? { swarm_dir: selected } : {}),
+        ...(scope ? { workspace_dir: scope } : {}),
         ...(etag ? { etag } : {}),
-        ...(typeof lastSeq === "number" ? { since_seq: lastSeq } : { tail: 220 }),
+        ...(typeof lastSeq === "number" ? { since_seq: lastSeq } : {}),
       },
     });
 
-    const structured = res.structuredContent as unknown as BoardPollSnapshot | undefined;
-    if (structured) {
-      const changed = !structured.not_modified;
+    const structured = res.structuredContent as unknown as SwarmPollSnapshot | undefined;
+    if (structured && selected === state.selectedSwarmDir && scope === state.scopedWorkspace) {
+      const wasWorking = drawerIsWorking();
+      const changed = !structured.not_modified || structured.daemon_alive !== state.snap?.daemon_alive ||
+        JSON.stringify(structured.available_swarms) !== JSON.stringify(state.snap?.available_swarms);
       mergeIncomingSnapshot(structured);
       state.loading = false;
       if (changed) {
@@ -248,6 +291,9 @@ async function pollServer(forceFull = false): Promise<void> {
           window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
         }
       }
+      if (state.tab === "members" && (changed || drawerIsWorking() || wasWorking || state.members.transcriptError)) await refreshTranscript();
+    } else if (res.isError) {
+      showToast(String(res.content?.find(c => c.type === "text")?.text ?? "Could not refresh swarm"));
     }
   } catch {
     // Frame may be closing or server restarting; keep existing view intact
@@ -259,32 +305,33 @@ async function pollServer(forceFull = false): Promise<void> {
 
 function scheduleNextPoll(): void {
   if (pollTimer) window.clearTimeout(pollTimer);
-  const ms = state.snap?.has_run ? POLL_ACTIVE_MS : POLL_IDLE_MS;
+  const ms = state.snap?.status === "active" && state.snap.daemon_alive ? POLL_ACTIVE_MS : POLL_IDLE_MS;
   pollTimer = window.setTimeout(() => {
     void pollServer(false);
   }, ms);
 }
 
 async function ensureActiveScreenshotLoaded(): Promise<void> {
-  const shots = state.snap?.view?.screenshots ?? [];
+  const shots = state.snap?.overview?.screenshots ?? [];
   if (shots.length === 0) return;
   const idx = Math.max(0, Math.min(state.reelIndex, shots.length - 1));
   const cur = shots[idx];
-  if (!cur || cur.data_url || !cur.path) return;
+  if (!cur || !cur.path) return;
   if (state.mediaCache.has(cur.path) || state.mediaInFlight.has(cur.path)) return;
 
+  const dir = state.snap?.swarm_dir;
   state.mediaInFlight.add(cur.path);
   try {
     const res = await app.callServerTool({
       name: "app_load_media",
       arguments: {
-        ...(state.snap?.run_dir ? { run_dir: state.snap.run_dir } : {}),
-        ...(state.snap?.workspace ? { workspace: state.snap.workspace } : {}),
+        ...(state.snap?.swarm_dir ? { swarm_dir: state.snap.swarm_dir } : {}),
+        ...(state.snap?.workspace ? { workspace_dir: state.snap.workspace } : {}),
         path: cur.path,
       },
     });
     const sc = res.structuredContent as { data_url?: string } | undefined;
-    if (sc?.data_url) {
+    if (sc?.data_url && dir === state.snap?.swarm_dir) {
       state.mediaCache.set(cur.path, sc.data_url);
       renderApp();
     }
@@ -317,47 +364,28 @@ async function openWorkspaceFileInAuxPane(relOrAbsPath: string): Promise<void> {
   }
 }
 
-async function sendControlAction(
-  action: "pause" | "resume" | "abort" | "inject" | "adopt_ratchet",
-  extra: { note?: string; ratchet_target?: string } = {}
-): Promise<void> {
-  try {
-    const res = await app.callServerTool({
-      name: "app_control_mission",
-      arguments: {
-        ...(state.snap?.run_dir ? { run_dir: state.snap.run_dir } : {}),
-        ...(state.snap?.workspace ? { workspace: state.snap.workspace } : {}),
-        action,
-        ...extra,
-      },
-    });
-    const sc = res.structuredContent as { message?: string; status?: string } | undefined;
-    showToast(sc?.message || `Mission action "${action}" applied.`);
-    await pollServer(true);
-  } catch (err) {
-    showToast(`Action failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
 async function postBoardMessage(channel: string, text: string): Promise<void> {
   try {
     const res = await app.callServerTool({
       name: "app_board_post",
       arguments: {
-        ...(state.snap?.run_dir ? { run_dir: state.snap.run_dir } : {}),
-        ...(state.snap?.workspace ? { workspace: state.snap.workspace } : {}),
+        ...(state.snap?.swarm_dir ? { swarm_dir: state.snap.swarm_dir } : {}),
+        ...(state.snap?.workspace ? { workspace_dir: state.snap.workspace } : {}),
         channel,
         text,
       },
     });
+    if (res.isError) throw Error(String(res.content?.find(c => c.type === "text")?.text || "Board post failed"));
     const sc = res.structuredContent as { woke_members?: string[] } | undefined;
     const woke = Array.isArray(sc?.woke_members) && sc.woke_members.length > 0
       ? ` · Woke ${sc.woke_members.map((m) => `@${m}`).join(", ")}`
       : "";
-    state.boardFilter.unreadFloorSeq = 0;
+    state.boardFilter.unreadFloorSeq = null;
     showToast(`Posted to #${channel}${woke}`);
     await pollServer(true);
   } catch (err) {
+    if (!state.composeDraft) state.composeDraft = text;
+    renderApp();
     showToast(`Post failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -370,8 +398,8 @@ async function callManageSwarm(
     const res = await app.callServerTool({
       name: "app_manage_swarm",
       arguments: {
-        ...(state.snap?.run_dir ? { run_dir: state.snap.run_dir } : {}),
-        ...(state.snap?.workspace ? { workspace: state.snap.workspace } : {}),
+        ...(state.snap?.swarm_dir ? { swarm_dir: state.snap.swarm_dir } : {}),
+        ...(state.snap?.workspace ? { workspace_dir: state.snap.workspace } : {}),
         ...params,
       },
     });
@@ -389,6 +417,10 @@ async function callManageSwarm(
 }
 
 function jumpToBoardSeq(seq: number): void {
+  state.boardFilter.query = "";
+  state.boardFilter.fromAgent = "";
+  state.boardFilter.toMention = "";
+  state.boardFilter.hiddenAgents.clear();
   const targetMsg = state.snap?.messages.find((m) => m.seq === seq);
   if (targetMsg) {
     const msgCh = targetMsg.channel || "main";
@@ -440,13 +472,37 @@ function exportGraphSvg(): void {
   const svgEl = document.getElementById("triad-graph-svg");
   if (!svgEl) return;
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
+  const originals = Array.from(svgEl.querySelectorAll("*"));
+  const copies = clone.querySelectorAll<SVGElement>("*");
+  for (const [i, element] of originals.entries()) {
+    const style = getComputedStyle(element);
+    for (const key of ["fill", "stroke", "stroke-width", "stroke-dasharray", "font-family", "font-size", "text-anchor", "opacity"]) {
+      copies[i].style.setProperty(key, style.getPropertyValue(key));
+    }
+  }
+  // Hive sprites live in an HTML layer above the SVG. Include the visible frame in the export.
+  const bounds = svgEl.getBoundingClientRect();
+  const box = clone.viewBox.baseVal;
+  for (const bee of document.querySelectorAll<HTMLElement>(".hv-bee")) {
+    const img = bee.querySelector<HTMLImageElement>("img");
+    if (!img || !bounds.width || !bounds.height) continue;
+    const pos = img.getBoundingClientRect();
+    const sprite = document.createElementNS("http://www.w3.org/2000/svg", "image");
+    sprite.setAttribute("href", img.src);
+    sprite.setAttribute("x", String((pos.left - bounds.left) * box.width / bounds.width));
+    sprite.setAttribute("y", String((pos.top - bounds.top) * box.height / bounds.height));
+    sprite.setAttribute("width", String(pos.width * box.width / bounds.width));
+    sprite.setAttribute("height", String(pos.height * box.height / bounds.height));
+    sprite.style.imageRendering = "pixelated";
+    clone.appendChild(sprite);
+  }
   const serializer = new XMLSerializer();
   const xml = serializer.serializeToString(clone);
   const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `triad-swarm-${state.snap?.mission_id || state.graph.mode}.svg`;
+  a.download = `triad-swarm-${state.snap?.swarm_id || state.graph.mode}.svg`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -454,35 +510,7 @@ function exportGraphSvg(): void {
   showToast(`Exported ${state.graph.mode} SVG snapshot.`);
 }
 
-function buildGifReplay(pacing: "even" | "realtime"): void {
-  if (!state.snap) return;
-  try {
-    if (state.graph.gifPreview?.blobUrl) {
-      URL.revokeObjectURL(state.graph.gifPreview.blobUrl);
-    }
-    const darkTheme = document.documentElement.dataset.theme === "dark";
-    const gif = renderSwarmReplayGif(state.snap, {
-      pacing,
-      hideInactive: state.graph.hideInactive,
-      expandAll: state.graph.expandAll,
-      darkTheme,
-    });
-    state.graph.pacing = pacing;
-    state.graph.gifPreview = {
-      blobUrl: gif.blobUrl,
-      fileName: gif.fileName,
-      frameCount: gif.frameCount,
-      byteSize: gif.bytes.byteLength,
-      pacing: gif.pacing,
-    };
-    renderApp();
-    showToast(`Encoded ${gif.frameCount}-frame GIF89a replay.`);
-  } catch (err) {
-    showToast(`GIF export failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
-function renderEmptyState(snap: BoardPollSnapshot | null): string {
+function renderEmptyState(): string {
   const caps = state.connected ? app.getHostCapabilities() : undefined;
   const canMsg = Boolean(caps && "message" in caps && caps.message);
 
@@ -491,19 +519,15 @@ function renderEmptyState(snap: BoardPollSnapshot | null): string {
       ${ICONS.triadHero}
       <h2 class="empty-title">No swarm in this workspace</h2>
       <p class="empty-body">
-        Start a swarm with <code>/triad</code> in chat to coordinate parallel worktrees, peer <code>@mention</code> channels, and blind review from your configured models.
+        Use <code>/triad</code> in chat to start a swarm with Claude Code and Codex workers.
       </p>
       ${
         canMsg
           ? `<div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;justify-content:center">
-              <button type="button" class="pri-btn" id="empty-run-doctor">Check Runtime Readiness</button>
+              <button type="button" class="pri-btn" id="empty-run-doctor">Check CLI Readiness</button>
             </div>`
           : ""
       }
-      <div class="empty-hint">
-        <span class="live-dot" style="background:var(--sw-fg-faint)"></span>
-        <span>${snap?.engine_installed ? "Watching for a swarm" : "Standing by for mission bus (.triad/runs/)"}</span>
-      </div>
     </div>
   </div>`;
 }
@@ -512,9 +536,12 @@ function renderApp(): void {
   const root = document.getElementById("app");
   if (!root) return;
 
+  const oldLog = document.getElementById("transcript-log");
+  const logScroll = oldLog && oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight > 8 ? oldLog.scrollTop : null;
+  const openEvents = Array.from(root.querySelectorAll("details[open][data-event-index]")).map(el => el.getAttribute("data-event-index"));
   // Snapshot all active form values + focus before re-rendering
   const savedValues = new Map<string, string>();
-  root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[id], textarea[id]").forEach((el) => {
+  root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input[id], textarea[id], #members-add-form select[id]").forEach((el) => {
     if (el.type !== "checkbox" && el.type !== "range") {
       savedValues.set(el.id, el.value);
     }
@@ -534,8 +561,8 @@ function renderApp(): void {
   }
 
   const snap = state.snap;
-  if (!snap || !snap.has_run) {
-    root.innerHTML = renderEmptyState(snap);
+  if (!snap || !snap.has_swarm) {
+    root.innerHTML = renderEmptyState();
     bindEvents();
     return;
   }
@@ -544,42 +571,18 @@ function renderApp(): void {
     void ensureActiveScreenshotLoaded();
   }
 
-  const caps = state.connected ? app.getHostCapabilities() : undefined;
-  const canSendMessage = Boolean(caps && "message" in caps && caps.message);
-  const canAttachContext = Boolean(
-    caps && "updateModelContext" in caps && caps.updateModelContext
-  );
-
-  const title = snap.members_state?.title || snap.view?.headline || snap.mission_id || "Triad Swarm";
-  const tier = (snap.view?.tier || snap.members_state?.tier || "M").toUpperCase();
-  const status = snap.mission_status || "running";
-  const liveLabel =
-    status === "running"
-      ? "Live"
-      : status === "paused"
-        ? "Paused"
-        : status === "escalated"
-          ? "Escalated"
-          : status === "completed"
-            ? "Completed"
-            : status;
-
-  const alertCount = (snap.view?.attention.length ?? 0) + snap.pending_events.length;
+  const title = snap.members_state?.title || snap.overview?.goal || "Swarm";
+  const liveLabel = snap.status === "closed" ? "Closed" : snap.daemon_alive ? "Live" : "Idle";
+  const status = liveLabel.toLowerCase();
+  const alertCount = snap.overview?.attention.length ?? 0;
   const activeMemberCount =
     snap.members_state?.members.filter((m) => !m.killed && m.status !== "killed" && m.name !== "user")
       .length ?? 0;
-  const blockingCount =
-    (snap.view?.reviews?.locked_r1_issues.length ?? 0) +
-    (snap.view?.reviews?.findings.filter(
-      (f) => f.severity.startsWith("P0") || f.severity.startsWith("P1")
-    ).length ?? 0);
-
   let bodyHtml = "";
   if (state.tab === "overview") {
     bodyHtml = renderOverviewHtml(snap, {
       reelIndex: state.reelIndex,
       mediaCache: state.mediaCache,
-      canSendMessage,
     });
   } else if (state.tab === "board") {
     bodyHtml = renderBoardHtml(snap, state.boardFilter);
@@ -587,19 +590,15 @@ function renderApp(): void {
     bodyHtml = renderMembersHtml(snap, state.members);
   } else if (state.tab === "graph") {
     bodyHtml = renderGraphHtml(snap, state.graph);
-  } else if (state.tab === "arena") {
-    bodyHtml = renderArenaHtml(snap, {
-      showAdvisoryNotes: state.showAdvisoryNotes,
-      canAttachContext,
-    });
   }
 
   // Lightbox overlay
   let lightboxHtml = "";
-  if (state.lightboxIdx !== null && snap.view?.screenshots[state.lightboxIdx]) {
-    const shot = snap.view.screenshots[state.lightboxIdx];
-    const src = shot.data_url || (shot.path ? state.mediaCache.get(shot.path) : "") || "";
+  if (state.lightboxIdx !== null && snap.overview?.screenshots[state.lightboxIdx]) {
+    const shot = snap.overview.screenshots[state.lightboxIdx];
+    const src = state.mediaCache.get(shot.path);
     if (src) {
+      const mediaBody = `<img src="${esc(src)}" alt="${esc(shot.caption)}" />`;
       lightboxHtml = `<div class="lightbox" id="triad-lightbox">
         <div class="lightbox-head">
           <div>
@@ -609,19 +608,19 @@ function renderApp(): void {
           <button type="button" class="icon-btn" id="lightbox-close" style="color:#fff">${ICONS.close}</button>
         </div>
         <div class="lightbox-body">
-          <img src="${esc(src)}" alt="${esc(shot.caption)}" />
+          ${mediaBody}
         </div>
       </div>`;
     }
   }
 
   const runSwitcherHtml =
-    snap.available_runs.length > 1
-      ? `<select id="header-run-select" class="select-pill" title="Switch mission run">
-          ${snap.available_runs
+    snap.available_swarms.length > 1
+      ? `<select id="header-run-select" class="select-pill" title="Switch swarm">
+          ${snap.available_swarms
             .map(
               (r) =>
-                `<option value="${esc(r.run_dir)}" ${r.run_dir === snap.run_dir ? "selected" : ""}>[${esc(r.tier)}] ${esc(r.title)}</option>`
+                `<option value="${esc(r.swarm_dir)}" ${r.swarm_dir === snap.swarm_dir ? "selected" : ""}>${esc(r.title || r.swarm_id)}</option>`
             )
             .join("")}
         </select>`
@@ -632,25 +631,10 @@ function renderApp(): void {
       <div class="header-row">
         <h1 class="swarm-title" title="${esc(title)}">${esc(title)}</h1>
         ${runSwitcherHtml}
-        <span class="tier-pill tier-${esc(tier)}">Tier ${esc(tier)}</span>
         <span class="live ${esc(status)}">
           <span class="live-dot"></span>
           <span>${esc(liveLabel)}</span>
         </span>
-        <div class="header-controls">
-          ${
-            status === "running"
-              ? `<button type="button" class="icon-btn" id="hdr-pause" title="Pause mission">${ICONS.pause}</button>`
-              : status === "paused"
-                ? `<button type="button" class="icon-btn" id="hdr-resume" title="Resume mission">${ICONS.play}</button>`
-                : ""
-          }
-          ${
-            status === "running" || status === "paused" || status === "escalated"
-              ? `<button type="button" class="icon-btn danger" id="hdr-abort" title="Abort mission & release active.lock">${ICONS.stop}</button>`
-              : ""
-          }
-        </div>
       </div>
 
       <nav class="tabs" role="tablist" aria-label="Triad Swarm views">
@@ -669,10 +653,6 @@ function renderApp(): void {
         <button type="button" role="tab" class="tab ${state.tab === "graph" ? "active" : ""}" data-tab="graph">
           <span>Graph</span>
         </button>
-        <button type="button" role="tab" class="tab ${state.tab === "arena" ? "active" : ""}" data-tab="arena">
-          <span>Arena &amp; Reviews</span>
-          ${blockingCount > 0 ? `<span class="tab-count bad">${blockingCount}</span>` : ""}
-        </button>
       </nav>
     </header>
 
@@ -688,9 +668,14 @@ function renderApp(): void {
   for (const [id, val] of savedValues.entries()) {
     if (id === "board-compose-input" || id === "board-search" || id === "members-search") continue;
     const el = document.getElementById(id) as (HTMLInputElement | HTMLTextAreaElement) | null;
-    if (el && !el.value) el.value = val;
+    if (el) el.value = val;
   }
 
+  const log = document.getElementById("transcript-log");
+  if (log) {
+    for (const index of openEvents) log.querySelector(`details[data-event-index="${index}"]`)?.setAttribute("open", "");
+    log.scrollTop = logScroll ?? log.scrollHeight;
+  }
   if (prevHiveScroll) {
     const hiveVpNext = document.getElementById("hive-viewport");
     if (hiveVpNext) {
@@ -721,22 +706,41 @@ function renderApp(): void {
 }
 
 function bindEvents(): void {
+  document.querySelectorAll<HTMLElement>("[data-transcript]").forEach(el => {
+    el.onclick = ev => {
+      ev.stopPropagation();
+      if (hiveDragged) return;
+      const name = el.dataset.transcript!;
+      const close = state.tab === "members" && state.members.transcriptMember === name;
+      state.members.transcriptMember = close ? null : name;
+      state.members.transcriptError = "";
+      state.members.events = [];
+      if (state.tab !== "members") {
+        state.members.search = "";
+        state.members.retiredOpen = true;
+      }
+      state.tab = "members";
+      state.tabChosenByUser = true;
+      renderApp();
+      if (!close) void refreshTranscript();
+    };
+  });
   // Tab switching
   document.querySelectorAll<HTMLButtonElement>(".tab[data-tab], [data-switch-tab]").forEach((btn) => {
     btn.onclick = () => {
       const next = (btn.dataset.tab || btn.dataset.switchTab) as TabId;
       if (!next) return;
+      if (btn.hasAttribute("data-open-hive")) state.graph.mode = "hive";
       state.tab = next;
+      if (next === "members" && state.members.transcriptMember) void refreshTranscript();
       state.tabChosenByUser = true;
       state.members.armedKill = null;
       if (next === "board" && state.snap) {
         const ch = state.boardFilter.activeChannel || "main";
-        if (ch !== "*") {
-          const prevSeen = state.boardFilter.channelReadSeq.get(ch) ?? 0;
-          const maxS = maxSeqForChannel(state.snap.messages, ch);
-          state.boardFilter.unreadFloorSeq = maxS > prevSeen ? prevSeen : 0;
-          state.boardFilter.channelReadSeq.set(ch, maxS);
-        }
+        const prevSeen = state.boardFilter.channelReadSeq.get(ch) ?? 0;
+        const maxS = maxSeqForChannel(state.snap.messages, ch);
+        state.boardFilter.unreadFloorSeq = maxS > prevSeen ? prevSeen : null;
+        state.boardFilter.channelReadSeq.set(ch, maxS);
       }
       renderApp();
     };
@@ -746,21 +750,13 @@ function bindEvents(): void {
   const runSel = document.getElementById("header-run-select") as HTMLSelectElement | null;
   if (runSel) {
     runSel.onchange = () => {
-      state.selectedRunDir = runSel.value;
+      state.selectedSwarmDir = runSel.value;
       state.reelIndex = 0;
       state.boardFilter.activeChannel = "main";
       state.boardFilter.channelReadSeq.clear();
       void pollServer(true);
     };
   }
-
-  // Header controls
-  const pauseBtn = document.getElementById("hdr-pause");
-  if (pauseBtn) pauseBtn.onclick = () => void sendControlAction("pause");
-  const resumeBtn = document.getElementById("hdr-resume");
-  if (resumeBtn) resumeBtn.onclick = () => void sendControlAction("resume");
-  const abortBtn = document.getElementById("hdr-abort");
-  if (abortBtn) abortBtn.onclick = () => void sendControlAction("abort", { note: "Aborted from Aux Pane" });
 
   // Empty state doctor launch
   const docBtn = document.getElementById("empty-run-doctor");
@@ -796,20 +792,6 @@ function bindEvents(): void {
     };
   });
 
-  // Escalation quick reply
-  document.querySelectorAll<HTMLButtonElement>("[data-escalate-reply]").forEach((btn) => {
-    btn.onclick = async () => {
-      const txt = btn.dataset.escalateReply;
-      if (!txt) return;
-      try {
-        await app.sendMessage({ role: "user", content: [{ type: "text", text: txt }] });
-        showToast("Sent escalation decision to liaison.");
-      } catch {
-        showToast("Could not send message on this surface.");
-      }
-    };
-  });
-
   // Screenshot timeline controls & lightbox
   const reelSlider = document.querySelector<HTMLInputElement>("[data-reel-slider]");
   if (reelSlider) {
@@ -820,7 +802,7 @@ function bindEvents(): void {
   }
   document.querySelectorAll<HTMLButtonElement>("[data-reel-step]").forEach((btn) => {
     btn.onclick = () => {
-      const total = state.snap?.view?.screenshots.length ?? 0;
+      const total = state.snap?.overview?.screenshots.length ?? 0;
       if (!total) return;
       const delta = Number(btn.dataset.reelStep || 0);
       state.reelIndex = Math.max(0, Math.min(total - 1, state.reelIndex + delta));
@@ -846,14 +828,15 @@ function bindEvents(): void {
     btn.onclick = (ev) => {
       ev.stopPropagation();
       const ch = btn.dataset.selectChannel || "main";
-      if (state.snap && ch !== "*") {
+      if (state.snap) {
         const prevSeen = state.boardFilter.channelReadSeq.get(ch) ?? 0;
         const maxS = maxSeqForChannel(state.snap.messages, ch);
-        state.boardFilter.unreadFloorSeq = maxS > prevSeen ? prevSeen : 0;
+        state.boardFilter.unreadFloorSeq = maxS > prevSeen ? prevSeen : null;
         state.boardFilter.channelReadSeq.set(ch, maxS);
       } else {
-        state.boardFilter.unreadFloorSeq = 0;
+        state.boardFilter.unreadFloorSeq = null;
       }
+      state.tab = "board";
       state.boardFilter.activeChannel = ch;
       renderApp();
     };
@@ -986,6 +969,7 @@ function bindEvents(): void {
     btn.onclick = () => {
       const tok = btn.dataset.insertMention;
       if (!tok) return;
+      if (state.tab !== "board") { state.tab = "board"; renderApp(); }
       const inp = document.getElementById("board-compose-input") as HTMLInputElement | null;
       if (!inp || inp.disabled) return;
       const cur = inp.value;
@@ -1116,6 +1100,8 @@ function bindEvents(): void {
       if (!member) return;
       state.tab = "board";
       state.tabChosenByUser = true;
+      const selectedChannel = state.snap?.channels.find(ch => ch.name === state.boardFilter.activeChannel);
+      if (selectedChannel?.archived) state.boardFilter.activeChannel = "main";
       const prefix = `@${member} `;
       state.composeDraft = state.composeDraft.startsWith(prefix)
         ? state.composeDraft
@@ -1178,12 +1164,16 @@ function bindEvents(): void {
       state.tab = "board";
       state.tabChosenByUser = true;
       state.boardFilter.filtersOpen = true;
+      state.boardFilter.activeChannel = "*";
+      state.boardFilter.query = "";
+      state.boardFilter.toMention = "";
+      state.boardFilter.hiddenAgents.delete(member);
       state.boardFilter.fromAgent = member;
       renderApp();
     };
   });
 
-  // Graph mode, Hive zoom/pan/cell selection, replay controls, and GIF89a export
+  // Graph mode, Hive zoom/pan/cell selection, and replay controls
   document.querySelectorAll<HTMLButtonElement>("[data-graph-mode]").forEach((btn) => {
     btn.onclick = () => {
       const m = btn.dataset.graphMode as "hive" | "mentions";
@@ -1360,67 +1350,7 @@ function bindEvents(): void {
   const gExportSvg = document.getElementById("graph-export-svg");
   if (gExportSvg) gExportSvg.onclick = exportGraphSvg;
 
-  const gExportGif = document.getElementById("graph-export-gif");
-  if (gExportGif) {
-    gExportGif.onclick = () => buildGifReplay(state.graph.pacing);
-  }
-  document.querySelectorAll<HTMLButtonElement>("[data-gif-pacing]").forEach((btn) => {
-    btn.onclick = () => {
-      const p = btn.dataset.gifPacing as "even" | "realtime";
-      if (p) buildGifReplay(p);
-    };
-  });
-  const gifClose = document.getElementById("gif-modal-close");
-  if (gifClose) {
-    gifClose.onclick = () => {
-      if (state.graph.gifPreview?.blobUrl) {
-        URL.revokeObjectURL(state.graph.gifPreview.blobUrl);
-      }
-      state.graph.gifPreview = null;
-      renderApp();
-    };
-  }
 
-  // Arena & Reviews controls
-  const advBtn = document.getElementById("toggle-advisory-notes");
-  if (advBtn) {
-    advBtn.onclick = () => {
-      state.showAdvisoryNotes = !state.showAdvisoryNotes;
-      renderApp();
-    };
-  }
-  const ratchetBtn = document.getElementById("adopt-ratchet-btn");
-  if (ratchetBtn) {
-    ratchetBtn.onclick = () => {
-      const target = state.snap?.view?.ratchet?.target_file;
-      void sendControlAction("adopt_ratchet", { ratchet_target: target });
-    };
-  }
-  const attachBtn = document.getElementById("attach-ratchet-ctx");
-  if (attachBtn) {
-    attachBtn.onclick = async () => {
-      const r = state.snap?.view?.ratchet;
-      if (!r) return;
-      try {
-        await app.updateModelContext({
-          content: [
-            {
-              type: "text",
-              text: `Harness Ratchet Rule (${r.title} -> ${r.target_file}):\n${r.rule}`,
-              _meta: {
-                "com.google.antigravity/ui": {
-                  label: `Ratchet: ${r.title}`,
-                },
-              },
-            } as never,
-          ],
-        });
-        showToast("Attached Harness Ratchet rule as context pill to next message.");
-      } catch {
-        showToast("Context attachment is unavailable on this surface.");
-      }
-    };
-  }
 }
 
 window.addEventListener("scroll", () => {
@@ -1442,6 +1372,8 @@ window.addEventListener("scroll", () => {
 
 // Register MCP App handlers BEFORE app.connect() per mcp-app-development guidelines
 app.ontoolinput = ({ arguments: toolArgs }) => {
+  const target = toolArgs as {workspace_dir?: string};
+  state.scopedWorkspace = target?.workspace_dir ?? "";
   const tab = (toolArgs as { tab?: TabId } | undefined)?.tab;
   if (tab) {
     state.tab = tab;
@@ -1449,8 +1381,9 @@ app.ontoolinput = ({ arguments: toolArgs }) => {
 };
 
 app.ontoolresult = (result) => {
-  const sc = result.structuredContent as unknown as BoardPollSnapshot | undefined;
+  const sc = result.structuredContent as unknown as SwarmPollSnapshot | undefined;
   if (sc) {
+    state.selectedSwarmDir = sc.swarm_dir || "";
     mergeIncomingSnapshot(sc);
     state.loading = false;
     renderApp();

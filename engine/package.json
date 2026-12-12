@@ -1,10 +1,10 @@
 {
   "name": "@triad-swarm/engine",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Triad Swarm core harness engine: Ralph Loop supervisor, squad runners, worktree guard and blind-review convergence for Claude Code and Codex",
+  "description": "Native swarm board and session-aware Claude Code and Codex worker supervisor",
   "bin": {
-    "triad-engine": "bin/triad-engine"
+    "swarm-engine": "bin/swarm-engine"
   },
   "engines": {
     "node": ">=20"
