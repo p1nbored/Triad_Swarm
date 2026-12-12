@@ -391,7 +391,7 @@ function inbox(name, m, all) {
   const activeAt = activeChannelsAtEachMessage(view.registry, all);
   const indices = new Map(all.map((msg, i) => [msg.seq, i]));
   const waking = view.unread.filter((msg) => {
-    if (msg.kind === "system") return false;
+    if (msg.kind === "system" || msg.seq <= (m.retry_after_seq ?? 0)) return false;
     if (m.quota_paused_at !== void 0) return msg.seq > m.quota_paused_at;
     if (m.wake_mode === "anything") return true;
     const i = indices.get(msg.seq);
@@ -635,6 +635,7 @@ function saveMembersDoc(dir, d) {
           quota_paused_at: m.quota_paused_at,
           claimed_seq: m.claimed_seq,
           delivered_seq: m.delivered_seq,
+          retry_after_seq: m.retry_after_seq,
           pending_run: m.pending_run,
           parked_turn: m.parked_turn,
           monitor: m.monitor,
@@ -1568,8 +1569,36 @@ function copyLocalChanges(root, path) {
   for (const name of files.split("\0")) {
     if (!name || name.split(import_node_path5.sep).includes(".swarm")) continue;
     const source = (0, import_node_path5.join)(root, name);
-    if ((0, import_node_fs6.lstatSync)(source).isDirectory()) continue;
-    (0, import_node_fs6.cpSync)(source, (0, import_node_path5.join)(path, name), { verbatimSymlinks: true });
+    const stat = (0, import_node_fs6.lstatSync)(source);
+    if (stat.isDirectory()) continue;
+    const dest = (0, import_node_path5.join)(path, name);
+    if (stat.isSymbolicLink()) {
+      (0, import_node_fs6.mkdirSync)((0, import_node_path5.dirname)(dest), { recursive: true });
+      (0, import_node_fs6.symlinkSync)((0, import_node_fs6.readlinkSync)(source), dest);
+    } else (0, import_node_fs6.cpSync)(source, dest);
+  }
+}
+function isolateLinks(path, indexed) {
+  const root = (0, import_node_fs6.realpathSync)(path);
+  const dirs = [root];
+  while (dirs.length) {
+    const dir = dirs.pop();
+    for (const item of (0, import_node_fs6.readdirSync)(dir, { withFileTypes: true })) {
+      if (item.name === ".git") continue;
+      const file = (0, import_node_path5.join)(dir, item.name);
+      if (item.isDirectory()) dirs.push(file);
+      if (!item.isSymbolicLink()) continue;
+      const target = (0, import_node_path5.resolve)(dir, (0, import_node_fs6.readlinkSync)(file));
+      if (target === root || target.startsWith(root + import_node_path5.sep)) {
+        if (!(0, import_node_fs6.existsSync)(file)) continue;
+        const actual = (0, import_node_fs6.realpathSync)(file);
+        if (actual === root || actual.startsWith(root + import_node_path5.sep)) continue;
+      }
+      const name = (0, import_node_path5.relative)(root, file);
+      if (indexed && git(root, "--literal-pathspecs", "ls-files", "--", name))
+        throw Error("Branch would share a tracked symlink outside the clone: " + name);
+      (0, import_node_fs6.rmSync)(file);
+    }
   }
 }
 function provisionMemberWorkspace(workspace, swarmDir, member, mode, symlinks, callerCwd) {
@@ -1582,6 +1611,7 @@ function provisionMemberWorkspace(workspace, swarmDir, member, mode, symlinks, c
   try {
     if (!head) {
       copyFolder(base, path, mode === "branch" ? symlinks : []);
+      if (mode === "branch") isolateLinks(path, false);
       return { path, branch: null };
     }
     const root = git(base, "rev-parse", "--show-toplevel");
@@ -1596,6 +1626,7 @@ function provisionMemberWorkspace(workspace, swarmDir, member, mode, symlinks, c
       ensureGitExclude(path, deps);
     }
     copyLocalChanges(root, path);
+    if (mode === "branch") isolateLinks(path, true);
     for (const name of mode === "share" ? deps : []) {
       const dest = (0, import_node_path5.join)(path, name);
       if (!(0, import_node_fs6.lstatSync)(dest, { throwIfNoEntry: false })) (0, import_node_fs6.symlinkSync)((0, import_node_path5.join)(root, name), dest, "dir");
@@ -1682,6 +1713,10 @@ function markWorking(m) {
       updated_at: nowIso()
     });
 }
+function validateChannelMentions(text2) {
+  if (extractChannelMentions(text2).includes("main"))
+    throw Error("@#main is not a channel mention. Address a member or use @all.");
+}
 function appendPost(d, opts, control) {
   const { swarmDir, agent } = opts;
   const text2 = opts.text?.trim();
@@ -1694,11 +1729,10 @@ function appendPost(d, opts, control) {
   if (!control && opts.kind !== "brief" && Buffer.byteLength(opts.text) > 65536)
     throw Error("Post exceeds 65,536 bytes");
   const warnings = [];
+  if (!control) validateChannelMentions(text2);
   if (!control && opts.kind !== "brief") {
     if (sender?.role === "narrator") throw Error("Narrator cannot post");
     if (sender?.role === "monitor") authorizeAlert(d, agent, text2, board.readAll());
-    if (extractChannelMentions(text2).includes("main"))
-      throw Error("@#main is not a channel mention. Address a member or use @all.");
     const plain = text2.replace(/```[\s\S]*?```|`[^`]+`|^>.*$/gm, "");
     if (/@<[^>]+>|@\{[^}]+\}/.test(plain)) throw Error("Replace mention placeholders with member names");
     for (const ch2 of extractChannelMentions(plain))
@@ -1881,6 +1915,8 @@ function swarmManage(input) {
   const cfg = input.cfg ?? loadConfig();
   const board = new BoardStore(swarmDir);
   if (caller !== "coordinator") active(readMembersDoc(swarmDir), caller);
+  if (action === "channel" && input.op === "list")
+    return { ok: true, action, op: input.op, channels: readMembersDoc(swarmDir).channels };
   if (action === "models")
     return {
       ok: true,
@@ -1963,6 +1999,7 @@ function swarmManage(input) {
       for (const ch3 of channels) if (ch3 !== "*" || role === "worker") checkChannel(d, ch3);
       const body = ["@" + base, brief, tasks?.map((task, i) => String(i + 1) + ". " + task).join("\n")].filter(Boolean).join(" ");
       if (Buffer.byteLength(body) > 262144) throw Error("Brief exceeds 262144 bytes");
+      validateChannelMentions(body);
       const shards = Array.from({ length: count }, (_, i) => {
         const name = workerName(tasks || count > 1 ? "".concat(base, "-").concat(i + 1) : base);
         if (Object.hasOwn(d.members, name))
@@ -2109,6 +2146,7 @@ function swarmManage(input) {
       appendTranscript(swarmDir, name, { kind: "system", text: text2 });
       m.pending_run = text2;
       delete m.quota_paused_at;
+      delete m.retry_after_seq;
       m.error = null;
       return {
         ok: true,
@@ -2122,8 +2160,7 @@ function swarmManage(input) {
     }
     if (action !== "channel") throw new Error("Unknown swarm action");
     const op2 = input.op;
-    if (op2 === "list") return { ok: true, action, op: op2, channels: d.channels };
-    if (!op2 || !["create", "archive", "subscribe", "unsubscribe"].includes(op2))
+    if (!op2 || op2 === "list" || !["create", "archive", "subscribe", "unsubscribe"].includes(op2))
       throw Error("Invalid channel operation");
     const ch2 = validateChannelName(input.channel ?? "");
     const existing = d.channels.find((c4) => c4.name === ch2);
@@ -34030,6 +34067,7 @@ async function runDaemon(cfg, dir) {
       const before2 = { ...m };
       const head2 = all.at(-1)?.seq ?? 0;
       delete m.quota_paused_at;
+      delete m.retry_after_seq;
       delete m.pending_run;
       delete m.parked_turn;
       Object.assign(m, {
@@ -34068,6 +34106,7 @@ async function runDaemon(cfg, dir) {
     let error = null;
     let reportedError;
     let paused = false;
+    let completed = false;
     let resume = (before.session_runtime ?? before.provider) === f.runtime ? before.session_id : null;
     let fork = before.pending_fork_session?.runtime === f.runtime ? before.pending_fork_session.session_id : null;
     try {
@@ -34116,6 +34155,7 @@ async function runDaemon(cfg, dir) {
         });
         if (!f.parked) check2();
         if (result.ok || f.parked) {
+          completed = true;
           mutateMembersDoc(dir, (d) => {
             const m = d.members[name];
             if (!m.killed && m.provider === spec.runtime)
@@ -34178,11 +34218,15 @@ async function runDaemon(cfg, dir) {
         if (d.status !== "active") return;
         const wasParked = f.parked || m.parked_turn;
         delete m.parked_turn;
-        if (signal.aborted && !wasParked || paused) {
+        if (!wasParked && !completed) {
           m.last_read_seq = before.last_read_seq;
           m.read_seqs = before.read_seqs;
-          m.quota_paused_at = paused ? board.headSeq() : before.quota_paused_at;
-          if (!paused) m.pending_run ??= before.pending_run ?? "Complete the interrupted assignment.";
+          if (paused) m.quota_paused_at = board.headSeq();
+          else if (signal.aborted) {
+            m.pending_run ??= before.pending_run ?? "Complete the interrupted assignment.";
+          } else {
+            m.retry_after_seq = head;
+          }
         } else {
           m.delivered_seq = head;
           m.last_read_seq = Math.max(m.last_read_seq, head);
@@ -34269,7 +34313,8 @@ async function runDaemon(cfg, dir) {
           m.read_seqs,
           m.wake_mode,
           m.channels,
-          m.quota_paused_at
+          m.quota_paused_at,
+          m.retry_after_seq
         ].join("|");
         if (asleep.get(name) === cursor) continue;
         if (!m.pending_run && !due2 && !inbox(name, m, msgs).waking.length) {

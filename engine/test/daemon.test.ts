@@ -295,10 +295,22 @@ for (const model of ["astra", "opus"]) {
     );
     assert.equal(r.calls("copy").length, 3);
     assert.equal(failed.session_id, calls[1].id);
+    assert.equal(failed.last_read_seq, failed.delivered_seq);
+    assert.equal(failed.retry_after_seq, r.board.headSeq());
+    assert.doesNotMatch(readFileSync(join(r.dir, "members.json"), "utf8"), /retry_after_seq/);
     assert(!r.board.readAll().some((m) => m.text.includes("fixture failure")));
     r.plan("copy", {});
+    r.cli("post", "--agent", "coordinator", "--text", "ordinary board update");
+    await sleep(550);
+    assert.equal(r.calls("copy").length, 3);
     r.cli("post", "--agent", "coordinator", "--text", "@copy recover", "--channel", "review");
-    await r.waiting("copy", 3);
+    const recovered = await r.waiting("copy", 3);
+    assert.equal(recovered.delivered_seq, r.board.headSeq());
+    assert.equal(recovered.retry_after_seq, undefined);
+    assert.match(
+      r.calls("copy")[3].prompt,
+      /@copy try again[\s\S]+ordinary board update[\s\S]+@copy recover/,
+    );
     assert.equal(r.board.readAll().at(-1)!.channel, "review");
   });
 }
@@ -823,6 +835,34 @@ for (const model of ["opus", "astra"]) {
     assert.equal(r.board.headSeq(), 2);
   });
 }
+test("a failed claim stays gated across daemon restart and a model switch retries it once", async (t) => {
+  const r = await rig(t);
+  r.manageCli({ action: "add", name: "review", model: "astra", brief: "review" });
+  await r.waiting("review");
+  r.plan("review", { fail: true });
+  r.cli("post", "--agent", "coordinator", "--text", "@review unfinished");
+  assert.equal((await r.waiting("review", 2)).retry_after_seq, 2);
+  process.kill(readMembersDoc(r.dir).daemon_pid!, "SIGTERM");
+  await until("daemon exit", () => !readMembersDoc(r.dir).daemon_pid);
+  r.plan("review", {});
+  r.cli("ensure-daemon");
+  await sleep(550);
+  assert.equal(r.calls("review").length, 2);
+  r.cli("post", "--agent", "coordinator", "--text", "@review restart");
+  await r.waiting("review", 3);
+  assert.match(r.calls("review")[2].prompt, /@review unfinished[\s\S]*@review restart/);
+  r.plan("review", { fail: true });
+  r.cli("post", "--agent", "coordinator", "--text", "@review retry on model change");
+  assert.equal((await r.waiting("review", 4)).retry_after_seq, 4);
+  r.plan("review", {});
+  r.manageCli({ action: "model", name: "review", model: "opus" });
+  const switched = await r.waiting("review", 5);
+  assert.equal(switched.retry_after_seq, undefined);
+  assert.equal(switched.delivered_seq, 4);
+  assert.match(r.calls("review")[4].prompt, /@review retry on model change/);
+  assert.equal(r.board.headSeq(), 4);
+});
+
 test("uncommitted claim recovers at restart and delivers once", async (t) => {
   const r = await rig(t);
   r.manage({ action: "add", name: "resume", brief: "recover" });

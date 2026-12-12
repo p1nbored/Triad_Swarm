@@ -300,7 +300,9 @@ export function inbox(name: string, m: MemberRecord, all: BoardMessage[]) {
   const activeAt = activeChannelsAtEachMessage(view.registry, all);
   const indices = new Map(all.map((msg, i) => [msg.seq, i]));
   const waking = view.unread.filter((msg) => {
-    if (msg.kind === "system") return false;
+    // An unsuccessful claim leaves its entire delta unread. Only a newer
+    // qualifying post may trigger another attempt to deliver that delta.
+    if (msg.kind === "system" || msg.seq <= (m.retry_after_seq ?? 0)) return false;
     if (m.quota_paused_at !== undefined) return msg.seq > m.quota_paused_at;
     if (m.wake_mode === "anything") return true;
     const i = indices.get(msg.seq)!;

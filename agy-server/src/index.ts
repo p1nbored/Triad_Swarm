@@ -10,7 +10,7 @@ import { ENGINE_VERSION, loadConfig, EFFORT_LEVELS } from "../../engine/src/conf
 import { engine, initialize } from "./engine_bridge";
 import {
   discover,
-  loadSafeMediaDataUrl,
+  loadSafeMedia,
   poll,
   remember,
   resolveServerPaths,
@@ -244,14 +244,17 @@ server.registerTool(
 server.registerTool(
   "app_load_media",
   {
-    description: "Read a registered screenshot from this run.",
-    inputSchema: z.object({ ...target, path: z.string() }).strict(),
+    description:
+      "Read a registered screenshot from this run. Continue large frames at next_offset in raw bytes.",
+    inputSchema: z
+      .object({ ...target, path: z.string(), offset: count.optional(), max_bytes: count.min(3).optional() })
+      .strict(),
     _meta: app,
   },
   (args) => {
     const { selected } = discover(paths, args);
     if (!selected) throw Error("No swarm selected");
-    return result(loadSafeMediaDataUrl(selected, args.path), "Screenshot");
+    return result(loadSafeMedia(selected, args.path, args.offset, args.max_bytes), "Screenshot");
   },
 );
 server.connect(new StdioServerTransport()).catch((err) => {

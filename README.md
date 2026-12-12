@@ -35,19 +35,23 @@ The host can bind a run with a trusted `SWARM_CONVERSATION_ID` or `ANTIGRAVITY_C
 
 Create named channels before posting. Use `@member`, numbered group `@prefix`, `@#channel` or `@all` to request action. Main is implicit. Killing a numbered prefix applies to all its copies and leaves their helpers alive. A model switch requires a waiting peer. Mention a stopped peer first. A quota failure waits for another visible post or model change. A dedicated monitor worker can check whole-team stalls every three minutes. Its turns consume quota. The pane separately flags individual failures and workers without progress.
 
+If login or a provider turn fails, the worker keeps the undelivered board messages unread. After resolving the error, mention the worker again or switch its model while it is waiting. The next attempt includes the backlog. Check for partial work before repeating a task that has side effects.
+
 `models.json` v2 provides 12 opus, sonnet, fable and astra presets at medium, high and xhigh. The default is `opus-high`. Override `effort` or `reasoning_effort` with low, medium, high, xhigh or max. Provider access depends on your subscription. `SWARM_CLAUDE_BIN` and `SWARM_CODEX_BIN` override CLI locations. Compatible saved sessions resume or fork, including from retired workers. Cross-provider and unavailable sessions use bounded recent transcript excerpts. Coordinator forks use public board context only.
 
 | Workspace | Behavior |
 | --- | --- |
 | inherit | Use the caller’s current directory. |
 | share | Create a Git worktree with the caller’s staged, unstaged and untracked changes. Untracked dependency directories may be linked. |
-| branch | Use a separate Git clone without shared writable dependency directories. |
+| branch | Use a separate Git clone without shared writable dependency directories. Outward links are omitted for untracked files. A tracked link pointing outside the clone stops provisioning so that a worker cannot accidentally commit its deletion. |
 
 When Git has no commit, isolated modes copy up to 100,000 entries and 4 GiB. Land wanted changes before kill deletes the checkout. Inherited helpers keep their parent's directory available until retirement. A closing coordinator post starts with `[done]` and has no mentions. Administrative close stops the daemon.
 
 ## Pane data
 
 Publish [the coordinator plan](skills/triad_pane/SKILL.md) through the engine's plan command. The pane derives progress from board events and the roster. A requested narrator may provide a separate view. The pane reads snapshots, history or redacted raw data with `app_poll_swarm`. `app_get_transcript` reads redacted steps and `app_load_media` serves registered PNG, JPEG or WebP frames inside the selected workspace, up to 8 MiB. `app_manage_swarm` permits add, model, kill and subscription-only doctor. The pane cannot post. The only external resources permitted by the MCP App policy are Google Fonts stylesheets and fonts. Offline hosts use local fallback fonts.
+
+The server limits each board response to 3,500,000 UTF-8 bytes. The pane pages through earlier messages and displays an error when Raw exceeds the limit. Screenshots larger than 1.5 MiB transfer in chunks. Each request rechecks frame registration, containment, file size and image signature.
 
 ## Build and test
 

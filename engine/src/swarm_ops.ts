@@ -113,6 +113,10 @@ type Post = {
   role?: string;
   model?: string;
 };
+function validateChannelMentions(text: string) {
+  if (extractChannelMentions(text).includes("main"))
+    throw Error("@#main is not a channel mention. Address a member or use @all.");
+}
 function appendPost(d: MembersDoc, opts: Post, control?: ChannelControl) {
   const { swarmDir, agent } = opts;
   const text = opts.text?.trim();
@@ -125,11 +129,10 @@ function appendPost(d: MembersDoc, opts: Post, control?: ChannelControl) {
   if (!control && opts.kind !== "brief" && Buffer.byteLength(opts.text) > 65536)
     throw Error("Post exceeds 65,536 bytes");
   const warnings: string[] = [];
+  if (!control) validateChannelMentions(text);
   if (!control && opts.kind !== "brief") {
     if (sender?.role === "narrator") throw Error("Narrator cannot post");
     if (sender?.role === "monitor") authorizeAlert(d, agent, text, board.readAll());
-    if (extractChannelMentions(text).includes("main"))
-      throw Error("@#main is not a channel mention. Address a member or use @all.");
     const plain = text.replace(/```[\s\S]*?```|`[^`]+`|^>.*$/gm, "");
     if (/@<[^>]+>|@\{[^}]+\}/.test(plain)) throw Error("Replace mention placeholders with member names");
     for (const ch of extractChannelMentions(plain))
@@ -382,6 +385,8 @@ export function swarmManage(input: Manage) {
   const cfg = input.cfg ?? loadConfig();
   const board = new BoardStore(swarmDir);
   if (caller !== "coordinator") active(readMembersDoc(swarmDir), caller);
+  if (action === "channel" && input.op === "list")
+    return { ok: true, action, op: input.op, channels: readMembersDoc(swarmDir).channels };
   if (action === "models")
     return {
       ok: true,
@@ -484,6 +489,7 @@ export function swarmManage(input: Manage) {
         .filter(Boolean)
         .join(" ");
       if (Buffer.byteLength(body) > 262144) throw Error("Brief exceeds 262144 bytes");
+      validateChannelMentions(body);
       const shards = Array.from({ length: count }, (_, i) => {
         const name = workerName(tasks || count > 1 ? `${base}-${i + 1}` : base);
         if (Object.hasOwn(d.members, name))
@@ -654,6 +660,7 @@ export function swarmManage(input: Manage) {
       appendTranscript(swarmDir, name, { kind: "system", text });
       m.pending_run = text;
       delete m.quota_paused_at;
+      delete m.retry_after_seq;
       m.error = null;
       return {
         ok: true,
@@ -667,8 +674,7 @@ export function swarmManage(input: Manage) {
     }
     if (action !== "channel") throw new Error("Unknown swarm action");
     const op = input.op;
-    if (op === "list") return { ok: true, action, op, channels: d.channels };
-    if (!op || !["create", "archive", "subscribe", "unsubscribe"].includes(op))
+    if (!op || op === "list" || !["create", "archive", "subscribe", "unsubscribe"].includes(op))
       throw Error("Invalid channel operation");
     const ch = validateChannelName(input.channel ?? "");
     const existing = d.channels.find((c) => c.name === ch);

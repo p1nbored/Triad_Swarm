@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -183,6 +184,7 @@ test("native paging, filtered read, status, blocked wait, tail delta, history an
   const initial = await post("one");
   assert.deepEqual(initial, { status: "posted", seq: 1, channel: "main" });
   const before = await call("app_poll_swarm");
+  assert.equal(before.read_only, false);
   assert((await call("app_poll_swarm", { etag: before.etag })).not_modified);
   const native = (...args) =>
     execFileSync(join(root, "engine/bin/swarm-engine"), [
@@ -233,6 +235,75 @@ test("native paging, filtered read, status, blocked wait, tail delta, history an
   assert.equal((await post("字".repeat(21000))).status, "posted");
   assert((await client.callTool({ name: "post_message", arguments: { text: "字".repeat(23000) } })).isError);
 });
+test("reserved main mentions in public assignments fail before provisioning any worker", async (t) => {
+  const { call, client, workspace } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
+  for (const input of [{ brief: "@#main assign" }, { brief: "assign", tasks: ["first", "second @#MAIN!"] }]) {
+    const res = await client.callTool({
+      name: "swarm",
+      arguments: { action: "add", name: "alice", workspace: "branch", ...input },
+    });
+    assert(res.isError);
+    assert.match(res.content[0].text, /@#main/);
+    assert.equal(readFileSync(join(swarm_dir, "board.jsonl"), "utf8"), "");
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(swarm_dir, "members.json"))).members), [
+      "coordinator",
+    ]);
+    for (const dir of ["worktrees", "transcripts"]) assert.deepEqual(readdirSync(join(swarm_dir, dir)), []);
+  }
+});
+
+test("subscription rejection leaves the claim unread until a new mention retries the entire delta", async (t) => {
+  const { call, workspace, tmp } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
+  const runtime = () => JSON.parse(readFileSync(join(swarm_dir, ".runtime.json"))).current.members.alice;
+  const roster = () => JSON.parse(readFileSync(join(swarm_dir, "members.json"))).members.alice;
+  const prompts = () =>
+    readFileSync(join(tmp, "alice.calls"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).prompt);
+  async function afterTurn(turn) {
+    for (let i = 0; i < 100; i++) {
+      if (runtime().turns >= turn && runtime().claimed_seq === undefined && roster().status === "waiting") {
+        const snap = await call("app_poll_swarm");
+        return snap.members_state.members.find((m) => m.name === "alice");
+      }
+      await delay(60);
+    }
+    assert.fail("Timed out waiting for turn " + turn);
+  }
+  await call("swarm", { action: "add", name: "alice", model: "opus-high", brief: "Initial assignment" });
+  await afterTurn(1);
+  assert.equal(runtime().delivered_seq, 1);
+  const marker = join(tmp, "key-login");
+  writeFileSync(marker, "");
+  await call("post_message", { text: "@alice check undelivered text" });
+  const failed = await afterTurn(2);
+  assert.match(failed.failure.text, /subscription login/);
+  assert.equal(runtime().delivered_seq, 1);
+  assert.equal(roster().last_read_seq, 1);
+  assert.equal(failed.unread_count, 1);
+  assert.doesNotMatch(
+    (await call("app_poll_swarm", { mode: "raw" })).raw.members,
+    /retry_after_seq|claimed_seq|delivered_seq/,
+  );
+  assert.equal(prompts().length, 1);
+  rmSync(marker);
+  await delay(650);
+  assert.equal(runtime().turns, 2, "no retry on the same mention");
+  await call("post_message", { text: "@alice please retry" });
+  const recovered = await afterTurn(3);
+  assert.equal(runtime().delivered_seq, 3);
+  assert.equal(roster().last_read_seq, 3);
+  assert.equal(recovered.unread_count, 0);
+  assert.equal(prompts().length, 2);
+  assert.deepEqual(prompts()[1].split("\n"), [
+    "[#2 #main @coordinator] @alice check undelivered text",
+    "[#3 #main @coordinator] @alice please retry",
+  ]);
+});
+
 test("CLI worker add, live transcript, channel subscriptions, hot-swap, kill and close", async (t) => {
   const { call, workspace } = await fixture(t);
   await call("swarm", { action: "new", workspace_dir: workspace });
@@ -330,13 +401,141 @@ test("watcher checks historical channel membership and ignores self, settled and
   await call("swarm", { action: "close" });
   assert.equal(run().status, "swarm_closed");
 });
+test("oversized boards page by UTF-8 wire size across snapshots, deltas and history without closing stdio", async (t) => {
+  const { call, client, workspace } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
+  await call("swarm", { action: "channel", op: "create", channel: "ops" });
+  await call("post_message", { text: "first" });
+  await call("post_message", { text: "second" });
+  const small = await call("app_poll_swarm", { tail: 1 });
+  assert.deepEqual(small.channel_counts, { main: 2, ops: 1 });
+  assert.equal(small.non_control_count, 2);
+  const file = join(swarm_dir, "board.jsonl");
+  const rows = Array.from({ length: 165 }, (_, i) =>
+    JSON.stringify({
+      seq: i + 4,
+      agent: "coordinator",
+      ts: new Date().toISOString(),
+      text: "字".repeat(21_666) + '"\\',
+    }),
+  );
+  writeFileSync(file, readFileSync(file, "utf8") + rows.join("\n") + "\n");
+  const poll = async (args) => {
+    const page = await call("app_poll_swarm", args);
+    assert(Buffer.byteLength(JSON.stringify(page)) <= 3_500_000);
+    return page;
+  };
+  const full = await poll({});
+  const delta = await poll({ known: 3, since_seq: 3, roster_key: small.roster_key });
+  assert.equal(delta.is_delta, false);
+  assert.equal(delta.messages_offset, full.messages_offset);
+  assert(full.messages_offset > 0 && full.messages.length > 0);
+  assert.equal(full.total_messages, 168);
+  const seqs = full.messages.map((m) => m.seq);
+  let before = full.messages_offset;
+  while (before > 0) {
+    const page = await poll({
+      mode: "history",
+      roster_key: full.roster_key,
+      before,
+      before_seq: seqs[0],
+      limit: before,
+    });
+    assert(page.offset < before);
+    assert.equal(page.offset + page.messages.length, before);
+    seqs.unshift(...page.messages.map((m) => m.seq));
+    before = page.offset;
+  }
+  assert.deepEqual(
+    seqs,
+    Array.from({ length: 168 }, (_, i) => i + 1),
+  );
+  const raw = await client.callTool({ name: "app_poll_swarm", arguments: { mode: "raw" } });
+  assert(raw.isError);
+  assert.match(raw.content[0].text, /Raw file exceeds MCP transport size limit/);
+  assert.equal((await poll({ tail: 1 })).messages[0].seq, 168);
+});
+
+test("registered 8 MiB frame pages over stdio and rechecks registration and image bytes on every call", async (t) => {
+  const { call, client, workspace } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
+  const path = join(workspace, "image.png");
+  const png = Buffer.alloc(8 * 1024 * 1024, 171);
+  Buffer.from("89504e470d0a1a0a", "hex").copy(png);
+  writeFileSync(path, png);
+  const roster = join(swarm_dir, "members.json");
+  const d = JSON.parse(readFileSync(roster));
+  d.members.photographer = { role: "worker", status: "waiting", model: "opus-high" };
+  writeFileSync(roster, JSON.stringify(d));
+  const file = join(swarm_dir, "board.jsonl");
+  const post =
+    JSON.stringify({
+      agent: "photographer",
+      seq: 1,
+      ts: new Date().toISOString(),
+      text: "Screenshot: " + path,
+    }) + "\n";
+  writeFileSync(file, post);
+  assert.equal((await call("app_poll_swarm")).frames[0].path, path);
+  const parts = [];
+  let offset, mtime;
+  do {
+    const page = await call("app_load_media", { path, offset });
+    assert.equal(page.mime_type, "image/png");
+    assert.equal(page.total_bytes, png.length);
+    assert.equal(page.offset, offset ?? 0);
+    assert.equal(page.data_url, undefined);
+    assert(Number.isFinite(page.mtime_ms));
+    mtime ??= page.mtime_ms;
+    assert.equal(page.mtime_ms, mtime);
+    const bytes = page.next_offset - page.offset;
+    assert(bytes > 0 && bytes <= 1_572_864);
+    if (!page.complete) assert.equal(bytes % 3, 0);
+    assert.equal(page.complete, page.next_offset === png.length);
+    assert.equal(Buffer.byteLength(page.chunk_base64, "base64"), bytes);
+    parts.push(page.chunk_base64);
+    offset = page.next_offset;
+  } while (offset < png.length);
+  assert.equal(parts.length, 6);
+  assert(Buffer.from(parts.join(""), "base64").equals(png));
+  assert((await call("app_poll_swarm")).has_swarm);
+  assert.equal((await call("app_load_media", { path, offset: 0, max_bytes: 8 })).next_offset, 6);
+  async function reject(args) {
+    assert((await client.callTool({ name: "app_load_media", arguments: { path, ...args } })).isError);
+  }
+  for (const args of [{ offset: -1 }, { offset: png.length }, { max_bytes: 2 }]) await reject(args);
+  writeFileSync(file, "");
+  await reject({ offset: 6 });
+  writeFileSync(file, post);
+  writeFileSync(path, Buffer.alloc(16));
+  await reject({ offset: 6 });
+  writeFileSync(path, Buffer.concat([png, Buffer.alloc(1)]));
+  await reject({ offset: 6 });
+  assert((await call("app_poll_swarm")).has_swarm);
+});
+
 test("legacy read-only fallback, registered image boundaries and transcript privacy", async (t) => {
   const { call, workspace, tmp, client } = await fixture(t);
   const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
   const roster = join(swarm_dir, "members.json");
+  await call("swarm", { action: "channel", op: "create", channel: "archive" });
+  const current = await call("app_poll_swarm");
   const d = JSON.parse(readFileSync(roster));
   delete d.format_version;
   delete d.revision;
+  writeFileSync(roster, JSON.stringify(d));
+  const converted = await call("app_poll_swarm", { etag: current.etag });
+  assert.equal(converted.read_only, true);
+  assert.equal(converted.not_modified, false);
+  const unchanged = await call("app_poll_swarm", { etag: converted.etag });
+  assert.equal(unchanged.not_modified, true);
+  assert.equal(unchanged.read_only, true);
+  const listing = await call("swarm", { action: "channel", op: "list" });
+  assert.deepEqual(
+    listing.channels.map((c) => c.name),
+    ["archive"],
+  );
+  assert.equal(readFileSync(roster, "utf8"), JSON.stringify(d));
   d.members.reader = {
     role: "worker",
     model: "astra",
@@ -367,7 +566,13 @@ test("legacy read-only fallback, registered image boundaries and transcript priv
     [2, 4],
   );
   assert.equal(snap.frames[1].caption.length, 80);
-  assert.equal((await call("app_load_media", { path: image })).mime_type, "image/png");
+  assert.deepEqual(await call("app_load_media", { path: image }), {
+    ok: true,
+    mime_type: "image/png",
+    data_url: "data:image/png;base64," + sample.toString("base64"),
+    total_bytes: sample.length,
+    complete: true,
+  });
   for (const path of [esc, unlisted, join(tmp, "outside.png")])
     assert((await client.callTool({ name: "app_load_media", arguments: { path } })).isError);
   writeFileSync(image, Buffer.alloc(8388609));

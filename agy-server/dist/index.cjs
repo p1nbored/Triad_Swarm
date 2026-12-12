@@ -406,11 +406,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         if (!names[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants);
+          this.rhs = optimizeExpr(this.rhs, names, constants2);
         return this;
       }
       get names() {
@@ -427,10 +427,10 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants);
+        this.rhs = optimizeExpr(this.rhs, names, constants2);
         return this;
       }
       get names() {
@@ -491,8 +491,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants) {
-        this.code = optimizeExpr(this.code, names, constants);
+      optimizeNames(names, constants2) {
+        this.code = optimizeExpr(this.code, names, constants2);
         return this;
       }
       get names() {
@@ -521,12 +521,12 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         const { nodes } = this;
         let i = nodes.length;
         while (i--) {
           const n = nodes[i];
-          if (n.optimizeNames(names, constants))
+          if (n.optimizeNames(names, constants2))
             continue;
           subtractNames(names, n.names);
           nodes.splice(i, 1);
@@ -579,12 +579,12 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         var _a;
-        this.else = (_a = this.else) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants);
-        if (!(super.optimizeNames(names, constants) || this.else))
+        this.else = (_a = this.else) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants2);
+        if (!(super.optimizeNames(names, constants2) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants);
+        this.condition = optimizeExpr(this.condition, names, constants2);
         return this;
       }
       get names() {
@@ -607,10 +607,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants) {
-        if (!super.optimizeNames(names, constants))
+      optimizeNames(names, constants2) {
+        if (!super.optimizeNames(names, constants2))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants);
+        this.iteration = optimizeExpr(this.iteration, names, constants2);
         return this;
       }
       get names() {
@@ -646,10 +646,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants) {
-        if (!super.optimizeNames(names, constants))
+      optimizeNames(names, constants2) {
+        if (!super.optimizeNames(names, constants2))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants);
+        this.iterable = optimizeExpr(this.iterable, names, constants2);
         return this;
       }
       get names() {
@@ -691,11 +691,11 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         var _a, _b;
-        super.optimizeNames(names, constants);
-        (_a = this.catch) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants);
+        super.optimizeNames(names, constants2);
+        (_a = this.catch) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants2);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants2);
         return this;
       }
       get names() {
@@ -996,7 +996,7 @@ var require_codegen = __commonJS({
     function addExprNames(names, from) {
       return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
     }
-    function optimizeExpr(expr, names, constants) {
+    function optimizeExpr(expr, names, constants2) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1011,14 +1011,14 @@ var require_codegen = __commonJS({
         return items;
       }, []));
       function replaceName(n) {
-        const c = constants[n.str];
+        const c = constants2[n.str];
         if (c === void 0 || names[n.str] !== 1)
           return n;
         delete names[n.str];
         return c;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants[c.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants2[c.str] !== void 0);
       }
     }
     function subtractNames(names, from) {
@@ -22728,6 +22728,21 @@ function pinned(board, offset, frames) {
   return board.slice(0, offset).filter((p) => pins.has(p.seq)).map((p) => /\[stall\]/i.test(p.text) ? p : { ...p, text: p.text.slice(0, 2048) });
 }
 var flag = (name) => !["false", "0"].includes(process.env[name] ?? "");
+var POLL_BYTES = 35e5;
+var wireSize = (value) => Buffer.byteLength(JSON.stringify(value));
+function bounded(value, label = "Snapshot") {
+  if (wireSize(value) > POLL_BYTES) throw Error(label + " exceeds MCP transport size limit");
+  return value;
+}
+function tailStart(rows, start, end, budget) {
+  let i = end;
+  while (i > start) {
+    budget -= wireSize(rows[i - 1]) + 1;
+    if (budget < 0) break;
+    i--;
+  }
+  return i;
+}
 function sanitize(v) {
   return JSON.stringify(
     v,
@@ -22748,14 +22763,17 @@ function poll(paths2, args) {
   const swarm_id = selected?.swarm_id ?? null;
   if (args.mode === "raw") {
     if (!raw_tab) throw Error("Raw tab disabled");
-    return {
-      swarm_id,
-      raw: doc ? {
-        members: sanitize(publicRoster(doc)),
-        board: rows.map((x) => sanitize(wireMessage(x))).join("\n"),
-        view: view?.json ? sanitize(view.json) : ""
-      } : null
-    };
+    return bounded(
+      {
+        swarm_id,
+        raw: doc ? {
+          members: sanitize(publicRoster(doc)),
+          board: rows.map((x) => sanitize(wireMessage(x))).join("\n"),
+          view: view?.json ? sanitize(view.json) : ""
+        } : null
+      },
+      "Raw file"
+    );
   }
   const { members, system_attention } = dir && doc ? memberProjection(dir, doc, board, Date.now()) : { members: [], system_attention: [] };
   const viewer = paths2.conversation && dir && readJson(binding(paths2))?.dir === dir ? "coordinator" : null;
@@ -22779,26 +22797,32 @@ function poll(paths2, args) {
       return { ...base, stale: true };
     const target2 = from_seq === void 0 ? Math.max(0, before - limit) : board.findIndex((p) => p.seq === from_seq);
     if (target2 < 0 || target2 >= before) return { ...base, not_found: true };
-    return {
+    const page = {
       ...base,
       roster_key: args.roster_key,
       before,
       offset: target2,
       total_messages: board.length,
-      messages: board.slice(target2, before)
+      messages: []
     };
+    page.offset = tailStart(board, target2, before, POLL_BYTES - wireSize(page) - 32);
+    if (page.offset === before) throw Error("History row exceeds MCP transport size limit");
+    page.messages = board.slice(page.offset, before);
+    return bounded(page, "History");
   }
   const plan = dir && builtin_overview ? readPlan(dir) : null;
   const overview = dir && !plan && !view?.json ? legacy(dir) : null;
   const frames = doc ? framesOf(doc, board, view, overview) : [];
   const catalogData = catalog(paths2);
   const daemon_alive = doc?.format_version === 2 && isPidAlive(doc.daemon_pid);
+  const read_only = doc?.format_version !== 2 || doc.status !== "active";
   const view_key = hash([view, plan, overview, frames]);
   const etag = hash([
     workspace,
     swarm_id,
     doc?.title,
     doc?.status,
+    read_only,
     daemon_alive,
     catalogData,
     roster_key,
@@ -22815,19 +22839,21 @@ function poll(paths2, args) {
     swarm_dir: dir ?? null,
     status: selected?.status ?? "idle",
     member: viewer,
+    read_only,
     daemon_alive,
     server_time: (/* @__PURE__ */ new Date()).toISOString(),
     etag
   };
-  if (args.etag === etag) return { ...meta, not_modified: true };
+  if (args.etag === etag) return bounded({ ...meta, not_modified: true });
   const known = args.known ?? -1;
   const delta = known >= 0 && matches(args.roster_key, known) && (known === 0 ? 0 : rows[known - 1]?.seq) === args.since_seq;
-  const offset = delta ? known : Math.max(0, board.length - (args.tail ?? 200));
+  const tail = Math.max(0, board.length - Math.max(1, args.tail ?? 200));
+  const offset = delta ? known : tail;
   const counts = /* @__PURE__ */ new Map();
   const posts = board.filter((p) => !p.control);
-  for (const p of posts) counts.set(p.channel, (counts.get(p.channel) ?? 0) + 1);
+  for (const p of board) counts.set(p.channel, (counts.get(p.channel) ?? 0) + 1);
   const narrator = members.filter((m) => m.narrator).at(-1);
-  return {
+  const snapshot = {
     ...meta,
     ...catalogData,
     has_swarm: !!doc,
@@ -22836,7 +22862,7 @@ function poll(paths2, args) {
     head_seq: board.at(-1)?.seq ?? 0,
     total_messages: board.length,
     messages_offset: offset,
-    messages: board.slice(offset),
+    messages: [],
     members_state: doc ? { title: doc.title, channels: doc.channels, members } : null,
     channels: doc?.channels ?? [],
     roster_key,
@@ -22847,7 +22873,7 @@ function poll(paths2, args) {
     first_post_ts: posts[0]?.ts,
     channel_counts: Object.fromEntries(counts),
     extra_posters: [...new Set(posts.filter((p) => !doc?.members[p.agent]).map((p) => p.agent))],
-    pinned_messages: pinned(board, offset, frames),
+    pinned_messages: [],
     builtin_overview,
     graph_tab,
     raw_tab,
@@ -22863,6 +22889,17 @@ function poll(paths2, args) {
       transcript_mtime: narrator.transcript_mtime
     } : null
   };
+  const budget = POLL_BYTES - wireSize(snapshot) - 32;
+  const start = tailStart(board, offset, board.length, budget);
+  if (delta && start !== known) snapshot.is_delta = false;
+  snapshot.messages_offset = snapshot.is_delta ? known : Math.max(start, tail);
+  if (offset < board.length && snapshot.messages_offset === board.length)
+    throw Error("Newest row exceeds MCP transport size limit");
+  snapshot.messages = board.slice(snapshot.messages_offset);
+  const pins = pinned(board, snapshot.messages_offset, frames);
+  const room = POLL_BYTES - wireSize(snapshot);
+  snapshot.pinned_messages = pins.slice(tailStart(pins, 0, pins.length, room));
+  return bounded(snapshot);
 }
 function transcript(dir, member, since = 0, limit) {
   if (!Object.hasOwn(readMembersDoc(dir).members, member)) throw Error("Unknown transcript member");
@@ -22876,7 +22913,8 @@ function transcript(dir, member, since = 0, limit) {
     events: events.slice(offset, limit === void 0 ? void 0 : offset + limit)
   };
 }
-function loadSafeMediaDataUrl(s, path) {
+var MEDIA_CHUNK_BYTES = 1572864;
+function loadSafeMedia(s, path, offset, maxBytes = MEDIA_CHUNK_BYTES) {
   const dir = s.swarm_dir;
   const d = readMembersDoc(dir);
   const registered = framesOf(
@@ -22886,8 +22924,9 @@ function loadSafeMediaDataUrl(s, path) {
     readPlan(dir) ? null : legacy(dir)
   );
   if (!registered.some((f) => f.path === path)) throw Error("Unregistered frame");
-  const file = (0, import_node_fs6.realpathSync)((0, import_node_path6.resolve)(s.workspace, path));
-  if (!file.startsWith((0, import_node_fs6.realpathSync)(s.workspace) + import_node_path6.sep) || file.startsWith((0, import_node_path6.join)(s.workspace, ".swarm") + import_node_path6.sep) && !file.startsWith(dir + import_node_path6.sep))
+  const workspace = (0, import_node_fs6.realpathSync)(s.workspace);
+  const file = (0, import_node_fs6.realpathSync)((0, import_node_path6.resolve)(workspace, path));
+  if (!file.startsWith(workspace + import_node_path6.sep) || file.startsWith((0, import_node_path6.join)(workspace, ".swarm") + import_node_path6.sep) && !file.startsWith((0, import_node_fs6.realpathSync)(dir) + import_node_path6.sep))
     throw Error("Media outside selected run");
   const mime = {
     ".png": "image/png",
@@ -22898,11 +22937,47 @@ function loadSafeMediaDataUrl(s, path) {
   const type = mime[(0, import_node_path6.extname)(file).toLowerCase()], stat = (0, import_node_fs6.statSync)(file);
   if (!type || !stat.isFile() || stat.size > 8 * 1024 * 1024)
     throw Error("Expected registered PNG, JPEG or WebP up to 8 MiB");
-  const data = (0, import_node_fs6.readFileSync)(file);
-  if (data.length > 8 * 1024 * 1024) throw Error("Frame exceeds 8 MiB");
-  if (type === "image/png" ? !data.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) : type === "image/jpeg" ? data.readUInt16BE(0) !== 65496 : data.toString("ascii", 0, 4) !== "RIFF" || data.toString("ascii", 8, 12) !== "WEBP")
-    throw Error("Invalid image content");
-  return { ok: true, mime_type: type, data_url: "data:" + type + ";base64," + data.toString("base64") };
+  const start = offset ?? 0;
+  if (!Number.isSafeInteger(start) || start < 0 || start >= stat.size || !Number.isSafeInteger(maxBytes) || maxBytes < 3)
+    throw Error("Invalid media byte range");
+  const direct = offset === void 0 && stat.size <= MEDIA_CHUNK_BYTES;
+  const limit = direct ? stat.size : Math.min(maxBytes, MEDIA_CHUNK_BYTES);
+  const remaining = stat.size - start;
+  const length = remaining > limit ? limit - limit % 3 : remaining;
+  const fd = (0, import_node_fs6.openSync)(file, import_node_fs6.constants.O_RDONLY | import_node_fs6.constants.O_NOFOLLOW | import_node_fs6.constants.O_NONBLOCK);
+  try {
+    let checkFile2 = function() {
+      const current = (0, import_node_fs6.fstatSync)(fd);
+      if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs || (0, import_node_fs6.realpathSync)(file) !== file)
+        throw Error("Frame changed while reading");
+    }, read2 = function(start2, length2) {
+      const data2 = Buffer.alloc(length2);
+      for (let n = 0; n < length2; ) {
+        const count2 = (0, import_node_fs6.readSync)(fd, data2, n, length2 - n, start2 + n);
+        if (!count2) throw Error("Frame changed while reading");
+        n += count2;
+      }
+      return data2;
+    };
+    var checkFile = checkFile2, read = read2;
+    checkFile2();
+    const header = read2(0, Math.min(stat.size, 12));
+    if (type === "image/png" ? !header.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) : type === "image/jpeg" ? header[0] !== 255 || header[1] !== 216 : header.toString("latin1", 0, 4) !== "RIFF" || header.toString("latin1", 8, 12) !== "WEBP")
+      throw Error("Invalid image content");
+    const data = read2(start, length).toString("base64");
+    checkFile2();
+    const meta = { ok: true, mime_type: type, total_bytes: stat.size, complete: length === remaining };
+    if (direct) return { ...meta, data_url: "data:" + type + ";base64," + data };
+    return {
+      ...meta,
+      chunk_base64: data,
+      offset: start,
+      next_offset: start + length,
+      mtime_ms: stat.mtimeMs
+    };
+  } finally {
+    (0, import_node_fs6.closeSync)(fd);
+  }
 }
 
 // src/index.ts
@@ -23096,14 +23171,14 @@ server.registerTool(
 server.registerTool(
   "app_load_media",
   {
-    description: "Read a registered screenshot from this run.",
-    inputSchema: external_exports.object({ ...target, path: external_exports.string() }).strict(),
+    description: "Read a registered screenshot from this run. Continue large frames at next_offset in raw bytes.",
+    inputSchema: external_exports.object({ ...target, path: external_exports.string(), offset: count.optional(), max_bytes: count.min(3).optional() }).strict(),
     _meta: app
   },
   (args) => {
     const { selected } = discover(paths, args);
     if (!selected) throw Error("No swarm selected");
-    return result(loadSafeMediaDataUrl(selected, args.path), "Screenshot");
+    return result(loadSafeMedia(selected, args.path, args.offset, args.max_bytes), "Screenshot");
   }
 );
 server.connect(new StdioServerTransport()).catch((err) => {

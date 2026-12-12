@@ -295,6 +295,7 @@ export function saveMembersDoc(dir: string, d: MembersDoc) {
           quota_paused_at: m.quota_paused_at,
           claimed_seq: m.claimed_seq,
           delivered_seq: m.delivered_seq,
+          retry_after_seq: m.retry_after_seq,
           pending_run: m.pending_run,
           parked_turn: m.parked_turn,
           monitor: m.monitor,

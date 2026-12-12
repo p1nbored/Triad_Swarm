@@ -1,4 +1,16 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve, sep } from "node:path";
@@ -321,6 +333,23 @@ function pinned(board: BoardMessage[], offset: number, frames: SwarmFrame[]) {
     .map((p) => (/\[stall\]/i.test(p.text) ? p : { ...p, text: p.text.slice(0, 2048) }));
 }
 const flag = (name: string) => !["false", "0"].includes(process.env[name] ?? "");
+// Budget the actual UTF-8 JSON, including escaping, metadata and separators.
+// Leave room for the RPC envelope and hosts that duplicate structured content.
+const POLL_BYTES = 3_500_000;
+const wireSize = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+function bounded<T>(value: T, label = "Snapshot"): T {
+  if (wireSize(value) > POLL_BYTES) throw Error(label + " exceeds MCP transport size limit");
+  return value;
+}
+function tailStart(rows: BoardMessage[], start: number, end: number, budget: number) {
+  let i = end;
+  while (i > start) {
+    budget -= wireSize(rows[i - 1]) + 1;
+    if (budget < 0) break;
+    i--;
+  }
+  return i;
+}
 function sanitize(v: unknown) {
   return JSON.stringify(v, (k, value) =>
     /^(?:active_pid|daemon_pid|codex_server_pid|pending_fork_session|session_id|session_runtime|forked_from|thread_id|brief|api_key|authorization|access_token)$/i.test(
@@ -346,16 +375,19 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
   const swarm_id = selected?.swarm_id ?? null;
   if (args.mode === "raw") {
     if (!raw_tab) throw Error("Raw tab disabled");
-    return {
-      swarm_id,
-      raw: doc
-        ? {
-            members: sanitize(publicRoster(doc)),
-            board: rows.map((x) => sanitize(wireMessage(x))).join("\n"),
-            view: view?.json ? sanitize(view.json) : "",
-          }
-        : null,
-    };
+    return bounded(
+      {
+        swarm_id,
+        raw: doc
+          ? {
+              members: sanitize(publicRoster(doc)),
+              board: rows.map((x) => sanitize(wireMessage(x))).join("\n"),
+              view: view?.json ? sanitize(view.json) : "",
+            }
+          : null,
+      },
+      "Raw file",
+    );
   }
   const { members, system_attention } =
     dir && doc ? memberProjection(dir, doc, board, Date.now()) : { members: [], system_attention: [] };
@@ -386,26 +418,32 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     const target =
       from_seq === undefined ? Math.max(0, before - limit) : board.findIndex((p) => p.seq === from_seq);
     if (target < 0 || target >= before) return { ...base, not_found: true };
-    return {
+    const page = {
       ...base,
       roster_key: args.roster_key,
       before,
       offset: target,
       total_messages: board.length,
-      messages: board.slice(target, before),
+      messages: [] as BoardMessage[],
     };
+    page.offset = tailStart(board, target, before, POLL_BYTES - wireSize(page) - 32);
+    if (page.offset === before) throw Error("History row exceeds MCP transport size limit");
+    page.messages = board.slice(page.offset, before);
+    return bounded(page, "History");
   }
   const plan = dir && builtin_overview ? readPlan(dir) : null;
   const overview = dir && !plan && !view?.json ? legacy(dir) : null;
   const frames = doc ? framesOf(doc, board, view, overview) : [];
   const catalogData = catalog(paths);
   const daemon_alive = doc?.format_version === 2 && isPidAlive(doc.daemon_pid);
+  const read_only = doc?.format_version !== 2 || doc.status !== "active";
   const view_key = hash([view, plan, overview, frames]);
   const etag = hash([
     workspace,
     swarm_id,
     doc?.title,
     doc?.status,
+    read_only,
     daemon_alive,
     catalogData,
     roster_key,
@@ -422,22 +460,24 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     swarm_dir: dir ?? null,
     status: selected?.status ?? ("idle" as const),
     member: viewer,
+    read_only,
     daemon_alive,
     server_time: new Date().toISOString(),
     etag,
   };
-  if (args.etag === etag) return { ...meta, not_modified: true };
+  if (args.etag === etag) return bounded({ ...meta, not_modified: true as const });
   const known = args.known ?? -1;
   const delta =
     known >= 0 &&
     matches(args.roster_key, known) &&
     (known === 0 ? 0 : rows[known - 1]?.seq) === args.since_seq;
-  const offset = delta ? known : Math.max(0, board.length - (args.tail ?? 200));
+  const tail = Math.max(0, board.length - Math.max(1, args.tail ?? 200));
+  const offset = delta ? known : tail;
   const counts = new Map<string, number>();
   const posts = board.filter((p) => !p.control);
-  for (const p of posts) counts.set(p.channel, (counts.get(p.channel) ?? 0) + 1);
+  for (const p of board) counts.set(p.channel, (counts.get(p.channel) ?? 0) + 1);
   const narrator = members.filter((m) => m.narrator).at(-1);
-  return {
+  const snapshot: SwarmPollSnapshot = {
     ...meta,
     ...catalogData,
     has_swarm: !!doc,
@@ -446,7 +486,7 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     head_seq: board.at(-1)?.seq ?? 0,
     total_messages: board.length,
     messages_offset: offset,
-    messages: board.slice(offset),
+    messages: [],
     members_state: doc ? { title: doc.title, channels: doc.channels, members } : null,
     channels: doc?.channels ?? [],
     roster_key,
@@ -457,7 +497,7 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     first_post_ts: posts[0]?.ts,
     channel_counts: Object.fromEntries(counts),
     extra_posters: [...new Set(posts.filter((p) => !doc?.members[p.agent]).map((p) => p.agent))],
-    pinned_messages: pinned(board, offset, frames),
+    pinned_messages: [],
     builtin_overview,
     graph_tab,
     raw_tab,
@@ -474,7 +514,20 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
           transcript_mtime: narrator.transcript_mtime,
         }
       : null,
-  } satisfies SwarmPollSnapshot;
+  };
+  // A delta must represent the whole suffix after known. On overflow send
+  // a fresh tail so clients never append a page across a gap.
+  const budget = POLL_BYTES - wireSize(snapshot) - 32;
+  const start = tailStart(board, offset, board.length, budget);
+  if (delta && start !== known) snapshot.is_delta = false;
+  snapshot.messages_offset = snapshot.is_delta ? known : Math.max(start, tail);
+  if (offset < board.length && snapshot.messages_offset === board.length)
+    throw Error("Newest row exceeds MCP transport size limit");
+  snapshot.messages = board.slice(snapshot.messages_offset);
+  const pins = pinned(board, snapshot.messages_offset, frames);
+  const room = POLL_BYTES - wireSize(snapshot);
+  snapshot.pinned_messages = pins.slice(tailStart(pins, 0, pins.length, room));
+  return bounded(snapshot);
 }
 
 export function transcript(dir: string, member: string, since = 0, limit?: number) {
@@ -490,7 +543,13 @@ export function transcript(dir: string, member: string, since = 0, limit?: numbe
     events: events.slice(offset, limit === undefined ? undefined : offset + limit),
   };
 }
-export function loadSafeMediaDataUrl(s: SwarmSummaryEntry, path: string) {
+const MEDIA_CHUNK_BYTES = 1_572_864;
+export function loadSafeMedia(
+  s: SwarmSummaryEntry,
+  path: string,
+  offset?: number,
+  maxBytes = MEDIA_CHUNK_BYTES,
+) {
   const dir = s.swarm_dir;
   const d = readMembersDoc(dir);
   const registered = framesOf(
@@ -500,10 +559,11 @@ export function loadSafeMediaDataUrl(s: SwarmSummaryEntry, path: string) {
     readPlan(dir) ? null : legacy(dir),
   );
   if (!registered.some((f) => f.path === path)) throw Error("Unregistered frame");
-  const file = realpathSync(resolve(s.workspace, path));
+  const workspace = realpathSync(s.workspace);
+  const file = realpathSync(resolve(workspace, path));
   if (
-    !file.startsWith(realpathSync(s.workspace) + sep) ||
-    (file.startsWith(join(s.workspace, ".swarm") + sep) && !file.startsWith(dir + sep))
+    !file.startsWith(workspace + sep) ||
+    (file.startsWith(join(workspace, ".swarm") + sep) && !file.startsWith(realpathSync(dir) + sep))
   )
     throw Error("Media outside selected run");
   const mime: Record<string, string> = {
@@ -516,15 +576,66 @@ export function loadSafeMediaDataUrl(s: SwarmSummaryEntry, path: string) {
     stat = statSync(file);
   if (!type || !stat.isFile() || stat.size > 8 * 1024 * 1024)
     throw Error("Expected registered PNG, JPEG or WebP up to 8 MiB");
-  const data = readFileSync(file);
-  if (data.length > 8 * 1024 * 1024) throw Error("Frame exceeds 8 MiB");
+  const start = offset ?? 0;
   if (
-    type === "image/png"
-      ? !data.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))
-      : type === "image/jpeg"
-        ? data.readUInt16BE(0) !== 0xffd8
-        : data.toString("ascii", 0, 4) !== "RIFF" || data.toString("ascii", 8, 12) !== "WEBP"
+    !Number.isSafeInteger(start) ||
+    start < 0 ||
+    start >= stat.size ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 3
   )
-    throw Error("Invalid image content");
-  return { ok: true, mime_type: type, data_url: "data:" + type + ";base64," + data.toString("base64") };
+    throw Error("Invalid media byte range");
+  const direct = offset === undefined && stat.size <= MEDIA_CHUNK_BYTES;
+  const limit = direct ? stat.size : Math.min(maxBytes, MEDIA_CHUNK_BYTES);
+  const remaining = stat.size - start;
+  const length = remaining > limit ? limit - (limit % 3) : remaining;
+  // Reopen and verify the same bounded regular file for every page, including
+  // the header when reading a later offset. Never cache a frame capability.
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    function checkFile() {
+      const current = fstatSync(fd);
+      if (
+        !current.isFile() ||
+        current.dev !== stat.dev ||
+        current.ino !== stat.ino ||
+        current.size !== stat.size ||
+        current.mtimeMs !== stat.mtimeMs ||
+        realpathSync(file) !== file
+      )
+        throw Error("Frame changed while reading");
+    }
+    function read(start: number, length: number) {
+      const data = Buffer.alloc(length);
+      for (let n = 0; n < length;) {
+        const count = readSync(fd, data, n, length - n, start + n);
+        if (!count) throw Error("Frame changed while reading");
+        n += count;
+      }
+      return data;
+    }
+    checkFile();
+    const header = read(0, Math.min(stat.size, 12));
+    if (
+      type === "image/png"
+        ? !header.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))
+        : type === "image/jpeg"
+          ? header[0] !== 0xff || header[1] !== 0xd8
+          : header.toString("latin1", 0, 4) !== "RIFF" || header.toString("latin1", 8, 12) !== "WEBP"
+    )
+      throw Error("Invalid image content");
+    const data = read(start, length).toString("base64");
+    checkFile();
+    const meta = { ok: true, mime_type: type, total_bytes: stat.size, complete: length === remaining };
+    if (direct) return { ...meta, data_url: "data:" + type + ";base64," + data };
+    return {
+      ...meta,
+      chunk_base64: data,
+      offset: start,
+      next_offset: start + length,
+      mtime_ms: stat.mtimeMs,
+    };
+  } finally {
+    closeSync(fd);
+  }
 }

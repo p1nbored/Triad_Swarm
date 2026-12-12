@@ -7,11 +7,12 @@ import {
   existsSync,
   lstatSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
 } from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { withFileLock } from "./fsx";
 import type { WorkspaceMode } from "./types";
 
@@ -97,8 +98,42 @@ function copyLocalChanges(root: string, path: string) {
   for (const name of files.split("\0")) {
     if (!name || name.split(sep).includes(".swarm")) continue;
     const source = join(root, name);
-    if (lstatSync(source).isDirectory()) continue;
-    cpSync(source, join(path, name), { verbatimSymlinks: true });
+    const stat = lstatSync(source);
+    if (stat.isDirectory()) continue;
+    const dest = join(path, name);
+    if (stat.isSymbolicLink()) {
+      mkdirSync(dirname(dest), { recursive: true });
+      symlinkSync(readlinkSync(source), dest);
+    } else cpSync(source, dest);
+  }
+}
+
+// Inspect the final tree, including links from HEAD, both diff layers and
+// untracked files. Never follow a directory link while walking the clone.
+function isolateLinks(path: string, indexed: boolean) {
+  const root = realpathSync(path);
+  const dirs = [root];
+  while (dirs.length) {
+    const dir = dirs.pop()!;
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      if (item.name === ".git") continue;
+      const file = join(dir, item.name);
+      if (item.isDirectory()) dirs.push(file);
+      if (!item.isSymbolicLink()) continue;
+      const target = resolve(dir, readlinkSync(file));
+      if (target === root || target.startsWith(root + sep)) {
+        // A relative link may traverse another link, including a link to
+        // the caller. A dangling internal link is safe once escapes are gone.
+        if (!existsSync(file)) continue;
+        const actual = realpathSync(file);
+        if (actual === root || actual.startsWith(root + sep)) continue;
+      }
+      const name = relative(root, file);
+      // Avoid presenting a silent deletion of a versioned file to a worker.
+      if (indexed && git(root, "--literal-pathspecs", "ls-files", "--", name))
+        throw Error("Branch would share a tracked symlink outside the clone: " + name);
+      rmSync(file);
+    }
   }
 }
 
@@ -119,6 +154,7 @@ export function provisionMemberWorkspace(
   try {
     if (!head) {
       copyFolder(base, path, mode === "branch" ? symlinks : []);
+      if (mode === "branch") isolateLinks(path, false);
       return { path, branch: null };
     }
     const root = git(base, "rev-parse", "--show-toplevel");
@@ -133,6 +169,7 @@ export function provisionMemberWorkspace(
       ensureGitExclude(path, deps);
     }
     copyLocalChanges(root, path);
+    if (mode === "branch") isolateLinks(path, true);
     for (const name of mode === "share" ? deps : []) {
       const dest = join(path, name);
       if (!lstatSync(dest, { throwIfNoEntry: false })) symlinkSync(join(root, name), dest, "dir");

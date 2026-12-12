@@ -173,6 +173,7 @@ export async function runDaemon(cfg: EngineConfig, dir: string) {
       const before = { ...m };
       const head = all.at(-1)?.seq ?? 0;
       delete m.quota_paused_at;
+      delete m.retry_after_seq;
       delete m.pending_run;
       delete m.parked_turn;
       Object.assign(m, {
@@ -213,6 +214,7 @@ export async function runDaemon(cfg: EngineConfig, dir: string) {
     let error: string | null = null;
     let reportedError: string | undefined;
     let paused = false;
+    let completed = false;
     let resume = (before.session_runtime ?? before.provider) === f.runtime ? before.session_id : null;
     let fork =
       before.pending_fork_session?.runtime === f.runtime ? before.pending_fork_session.session_id : null;
@@ -270,6 +272,7 @@ export async function runDaemon(cfg: EngineConfig, dir: string) {
         });
         if (!f.parked) check();
         if (result.ok || f.parked) {
+          completed = true;
           mutateMembersDoc(dir, (d) => {
             const m = d.members[name];
             if (!m.killed && m.provider === spec.runtime)
@@ -335,11 +338,17 @@ export async function runDaemon(cfg: EngineConfig, dir: string) {
         if (d.status !== "active") return;
         const wasParked = f.parked || m.parked_turn;
         delete m.parked_turn;
-        if ((signal.aborted && !wasParked) || paused) {
+        if (!wasParked && !completed) {
           m.last_read_seq = before.last_read_seq;
           m.read_seqs = before.read_seqs;
-          m.quota_paused_at = paused ? board.headSeq() : before.quota_paused_at;
-          if (!paused) m.pending_run ??= before.pending_run ?? "Complete the interrupted assignment.";
+          if (paused) m.quota_paused_at = board.headSeq();
+          else if (signal.aborted) {
+            m.pending_run ??= before.pending_run ?? "Complete the interrupted assignment.";
+          } else {
+            // Use the claim boundary so a newer mention during the failed
+            // attempt can immediately wake the worker, even after restart.
+            m.retry_after_seq = head;
+          }
         } else {
           m.delivered_seq = head;
           m.last_read_seq = Math.max(m.last_read_seq, head);
@@ -444,6 +453,7 @@ export async function runDaemon(cfg: EngineConfig, dir: string) {
           m.wake_mode,
           m.channels,
           m.quota_paused_at,
+          m.retry_after_seq,
         ].join("|");
         if (asleep.get(name) === cursor) continue;
         if (!m.pending_run && !due && !inbox(name, m, msgs).waking.length) {

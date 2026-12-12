@@ -53,6 +53,7 @@ export interface MemberRecord {
   wait_since_seq?: number;
   claimed_seq?: number;
   delivered_seq?: number;
+  retry_after_seq?: number;
   pending_run?: string;
   parked_turn?: boolean;
   monitor?: {

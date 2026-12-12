@@ -7,6 +7,7 @@ import {
   readFileSync,
   statSync,
   mkdirSync,
+  symlinkSync,
   writeFileSync,
   realpathSync,
 } from "node:fs";
@@ -111,6 +112,47 @@ for (const mode of ["share", "branch"] as const) {
     assert(!git(workspace, "worktree", "list", "--porcelain").includes(path));
   });
 }
+test("branch omits nested untracked dependency links and rejects tracked escapes without changing the source", (t) => {
+  const { workspace, manage, roster, dir } = sandbox(t, true);
+  const deps = ["node_modules", ".venv", "venv"];
+  mkdirSync(join(workspace, "pkg"));
+  for (const name of deps) {
+    const dep = join(workspace, name);
+    mkdirSync(dep);
+    writeFileSync(join(dep, "sentinel"), "local");
+    symlinkSync(dep, join(workspace, "pkg", name), "dir");
+  }
+  symlinkSync("../tracked", join(workspace, "pkg", "local"));
+  manage({ action: "add", name: "copy", workspace: "branch", brief: "isolated" });
+  const path = roster().copy.worktree_path!;
+  for (const name of deps)
+    assert.equal(lstatSync(join(path, "pkg", name), { throwIfNoEntry: false }), undefined);
+  assert.equal(realpathSync(join(path, "pkg", "local")), join(path, "tracked"));
+  git(workspace, "add", "-f", "pkg");
+  git(
+    workspace,
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@localhost",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "nested dependency links",
+  );
+  assert.throws(
+    () => manage({ action: "add", name: "unsafe", workspace: "branch", brief: "isolated" }),
+    /tracked symlink.*pkg/,
+  );
+  assert(!roster().unsafe);
+  assert(!existsSync(join(dir, "worktrees", "unsafe")));
+  assert.equal(new BoardStore(dir).readAll().length, 1);
+  assert.equal(git(workspace, "status", "--porcelain"), "");
+  for (const name of deps)
+    assert.equal(readFileSync(join(workspace, "pkg", name, "sentinel"), "utf8"), "local");
+});
+
 test("non-git isolated copies exclude session files and never delete the caller directory", (t) => {
   const { manage, workspace, roster } = sandbox(t);
   writeFileSync(join(workspace, "file"), "original");
