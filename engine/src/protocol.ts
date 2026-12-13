@@ -2,6 +2,8 @@ import { resolveModel, EFFORT_LEVELS, type EngineConfig } from "./config";
 import { BoardStore, readMembersDoc, wireMessage } from "./board_store";
 import { computeMemberBoardView, effectiveChannels } from "./channels";
 import { boardPost, boardRead, boardWait, swarmManage, waitForRetirement, type Manage } from "./swarm_ops";
+import { EXTERNAL_COORDINATOR, externalLead } from "./lead";
+import { writePlan } from "./plan";
 import type { MembersDoc } from "./types";
 
 export type Field = {
@@ -10,6 +12,9 @@ export type Field = {
   enum?: readonly string[];
   minimum?: number;
   items?: Field;
+  properties?: Record<string, Field>;
+  required?: string[];
+  additionalProperties?: false | Field;
   default?: number | boolean | string;
 };
 const text = (description: string): Field => ({ type: "string", description });
@@ -19,6 +24,37 @@ const choice = (values: readonly string[], description: string): Field => ({
   enum: values,
 });
 const array = (items: Field, description: string): Field => ({ type: "array", items, description });
+const object = (properties: Record<string, Field>, description: string): Field => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+  description,
+});
+const plan = object(
+  {
+    goal: object({ title: text("Short goal."), line: text("One-line summary.") }, "Overview goal."),
+    tasks: {
+      type: "object",
+      additionalProperties: text("Assignment."),
+      description: "Map each active worker name to its task. Omit coordinators and observers.",
+    },
+    threads: array(
+      object(
+        {
+          id: text("Unique thread ID."),
+          title: text("Thread title."),
+          goal: text("Thread goal."),
+          tasks: array(text("Worker name."), "Nonempty list of assigned worker names."),
+        },
+        "Work thread.",
+      ),
+      "Up to six threads. Include each task exactly once. Use [] and tasks {} when there are no workers.",
+    ),
+  },
+  "For action plan, replace the Overview plan (64 KiB maximum).",
+);
+export const ADD_ROLES = ["worker", "coordinator"] as const;
 const bool = (description: string): Field => ({ type: "boolean", description });
 const effort = choice(EFFORT_LEVELS, "Override the preset's reasoning effort.");
 function tool(
@@ -37,14 +73,19 @@ function tool(
 }
 export const targeting = {
   workspace_dir: text("Explicit project root for a local run."),
-  swarm_dir: text("Explicit local run when the host provides no conversation binding."),
+  swarm_dir: text("Pass the run's board directory on every coordinator call, especially on shared hosts."),
 };
-export function toolsFor(host = false) {
+export function toolsFor(host = false, lead = false) {
+  const coordinating = host || lead;
+  // Worker MCP servers are already locked to one run and must never accept
+  // another board path. Only the host transport multiplexes runs.
+  const board: Record<string, Field> = host ? { swarm_dir: targeting.swarm_dir } : {};
   return [
     tool(
       "post_message",
       "Post to the shared board as yourself. Use @name, numbered group @prefix, @all or @#channel to wake members. Cite #seq. Posting does not subscribe you.",
       {
+        ...board,
         text: text("Message, up to 65,536 UTF-8 bytes."),
         channel: text("Active channel without #. Defaults to the first active home channel, then main."),
       },
@@ -54,6 +95,7 @@ export function toolsFor(host = false) {
       "read_board",
       "Read the newest page in chronological order or page forward after since. Read through the last received seq before waiting. status returns a live Markdown table.",
       {
+        ...board,
         limit: { ...integer("Page size.", 1), default: 20 },
         since: integer("Exclusive sequence number. Use 0 to start at the beginning."),
         seqs: array(
@@ -70,6 +112,7 @@ export function toolsFor(host = false) {
       "swarm_wait",
       "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll. Send any post_message in the same turn before waiting. Ending a turn that answers the user already parks you without swarm_wait.",
       {
+        ...board,
         since: integer("Highest sequence actually read."),
         mentions_only: {
           ...bool("Wake on mentions only. Use false to wake on any visible post."),
@@ -81,7 +124,10 @@ export function toolsFor(host = false) {
     ),
     tool(
       "swarm",
-      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill permanently retires names and deletes isolated copies. Land changes first. Never use kill as a pause or kill + add in place of model. Workers manage only their own helpers.",
+      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill deletes isolated copies and permanently retires worker names. Only the host can reappoint the fixed @" + EXTERNAL_COORDINATOR + " coordinator after retirement. Land changes first. Never use kill as a pause or kill + add in place of model. " +
+        (coordinating
+          ? "Manage all workers, observers, title and Overview plan. Only the host may appoint or retire the external coordinator. @coordinator stays the host relay."
+          : "Workers manage only their own helpers."),
       {
         action: choice(
           [
@@ -91,11 +137,14 @@ export function toolsFor(host = false) {
             "model",
             "kill",
             "channel",
-            ...(host ? ["title", "doctor", "new", "close"] : []),
+            ...(coordinating ? ["title", "plan"] : []),
+            ...(host ? ["doctor", "new", "close"] : []),
           ],
-          "Manage the roster, models, title or channels.",
+          coordinating
+            ? "Manage the team, models, title, plan or channels."
+            : "Manage workers, models or channels.",
         ),
-        name: text("Worker or numbered group. Defaults to self for model and subscriptions."),
+        name: text("Member or numbered group. Defaults to self for model and subscriptions."),
         model: text("Configured model or preset. Inherit the caller's preset unless specified."),
         effort,
         reasoning_effort: effort,
@@ -103,7 +152,7 @@ export function toolsFor(host = false) {
         n: integer("Copies named name-1 … name-n. If tasks supplied, counts must agree.", 1),
         tasks: array(text("Assignment."), "One assignment per numbered worker."),
         fork: text(
-          "Existing or retired member whose available history to fork. Coordinator history is public board only.",
+          "Existing or retired member whose available history to fork. Forking either coordinator uses only public board context.",
         ),
         workspace: {
           ...choice(["inherit", "share", "branch"], "Caller directory, Git worktree, or independent clone."),
@@ -117,9 +166,14 @@ export function toolsFor(host = false) {
         op: choice(["create", "archive", "subscribe", "unsubscribe", "list"], "Channel operation."),
         channel: text("Channel without #."),
         topic: text("Channel topic, one line up to 1024 bytes without mentions."),
+        ...(coordinating ? { title: text("Short swarm title."), plan } : {}),
         ...(host
           ? {
-              title: text("Short swarm title."),
+              role: choice(
+                ADD_ROLES,
+                "Add only. Default worker. For coordinator, omit name (fixed @" + EXTERNAL_COORDINATOR +
+                  "), use a single brief and omit tasks. Only the host may retire it by exact name.",
+              ),
               probe: bool("Doctor only. False checks subscriptions without inference."),
               ...targeting,
             }
@@ -134,12 +188,28 @@ function fieldValid(f: Field, v: unknown): boolean {
   if (f.enum) return typeof v === "string" && f.enum.includes(v);
   if (f.type === "integer") return Number.isSafeInteger(v) && Number(v) >= (f.minimum ?? 0);
   if (f.type === "array") return Array.isArray(v) && v.every((item) => fieldValid(f.items!, item));
+  if (f.type === "object") {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    if (f.required?.some((k) => !Object.hasOwn(v, k))) return false;
+    return Object.entries(v).every(([key, value]) => {
+      const field =
+        f.properties && Object.hasOwn(f.properties, key) ? f.properties[key] : f.additionalProperties;
+      return !!field && fieldValid(field, value);
+    });
+  }
   return typeof v === f.type;
 }
-export function validateTool(name: string, args: Record<string, unknown>, host = false) {
-  const tool = toolsFor(host).find((x) => x.name === name);
+export function validateTool(name: string, args: Record<string, unknown>, host = false, lead = false) {
+  const tool = toolsFor(host, lead).find((x) => x.name === name);
   if (!tool) throw Error("Unknown tool " + name);
   const { properties, required } = tool.inputSchema;
+  if (name === "swarm") {
+    if (Object.hasOwn(args, "role") && args.action !== "add") throw Error("Role is only valid for add");
+    if (args.role === "coordinator" && args.name !== undefined && args.name !== EXTERNAL_COORDINATOR)
+      throw Error("Coordinator name must be " + EXTERNAL_COORDINATOR);
+    if (Object.hasOwn(args, "plan") !== (args.action === "plan"))
+      throw Error("Use action plan with a plan object");
+  }
   for (const key of required) if (!Object.hasOwn(args, key)) throw Error("Missing " + key);
   for (const [key, value] of Object.entries(args)) {
     if (!Object.hasOwn(properties, key) || !fieldValid(properties[key], value)) throw Error("Invalid " + key);
@@ -180,12 +250,17 @@ export function status(dir: string, cfg: EngineConfig) {
   const d = readMembersDoc(dir);
   const rows = new BoardStore(dir).readAll();
   const tail = rows.slice(-200);
+  const lastPost = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) if (!row.control && row.kind !== "control") lastPost.set(row.agent, row);
   const members = Object.entries(d.members).map(([name, m]) => {
-    const last = tail.filter((p) => p.agent === name && !p.control).at(-1);
+    const last = lastPost.get(name);
     return {
       name,
       role: m.role,
+      provider: m.provider,
       model: m.model,
+      model_alias: m.model_alias,
+      reasoning_effort: m.reasoning_effort,
       model_display_name:
         m.model_alias && Object.hasOwn(cfg.models, m.model_alias)
           ? resolveModel(cfg, m.model_alias, undefined, m.reasoning_effort).spec.display_name
@@ -204,6 +279,7 @@ export function status(dir: string, cfg: EngineConfig) {
     };
   });
   return {
+    external_coordinator: externalLead(d) ?? null,
     title: d.title,
     board: dir,
     swarm: d.swarm_id,
@@ -224,13 +300,17 @@ function statusTable(dir: string, cfg: EngineConfig) {
       " · " +
       (s.members.length - live.length) +
       " killed omitted",
-    "| member | state | parked on | read | last post | park blocked | channels | unread |",
-    "|---|---|---|---|---|---|---|---|",
+    s.external_coordinator
+      ? "Coordinator: @" + s.external_coordinator + " · Host relay: @coordinator"
+      : "Coordinator: @coordinator",
+    "| member | role | state | parked on | read | last post | park blocked | channels | unread |",
+    "|---|---|---|---|---|---|---|---|---|",
     ...live.map(
       (m) =>
         "| " +
         [
           m.name,
+          s.external_coordinator && m.name === "coordinator" ? "relay" : m.role,
           m.state,
           m.state === "working" ? "—" : (m.wake_mode ?? "mentions") + " after #" + (m.wait_since ?? 0),
           "#" + m.last_read_seq,
@@ -255,11 +335,16 @@ export async function nativeCall(
   args: Record<string, unknown>,
 ) {
   const { swarmDir, agent, cfg } = opts;
-  validateTool(name, args, opts.host);
   const roster = readMembersDoc(swarmDir);
-  if (!Object.hasOwn(roster.members, agent) || roster.members[agent].killed)
+  if (
+    !Object.hasOwn(roster.members, agent) ||
+    roster.members[agent].killed ||
+    roster.members[agent].status === "killed"
+  )
     throw Error("Unknown or killed caller");
+  if (!!opts.host !== (agent === "coordinator")) throw Error("Invalid host identity");
   if (!opts.host && roster.members[agent].parked_turn) throw Error("Turn ended by swarm_wait");
+  validateTool(name, args, opts.host, externalLead(roster) === agent);
   if (name === "post_message") {
     const r = boardPost({
       swarmDir,
@@ -304,6 +389,7 @@ export async function nativeCall(
   }
   if (args.action === "models") return models(cfg, !!args.all);
   if (args.action === "status") return status(swarmDir, cfg);
+  if (args.action === "plan") return writePlan(swarmDir, args.plan, agent);
   const r = swarmManage({ ...args, swarmDir, cfg, caller: agent } as Manage);
   if (r.action === "add" || r.action === "model") await opts.onWakeNeeded?.();
   switch (r.action) {
@@ -328,9 +414,12 @@ export async function nativeCall(
         ". " +
         (r.workspace_mode !== "inherit" ? "Land isolated edits before kill. " : "") +
         (args.fork ? "History may be limited to public board or transcript excerpts. " : "") +
-        "Follow up by name.";
+        (r.role === "coordinator"
+          ? "Send team updates to @" + EXTERNAL_COORDINATOR + ". @coordinator remains the host relay."
+          : "Follow up by name.");
       return {
         status: "added",
+        role: r.role,
         model: r.model,
         model_display_name: r.display_name,
         note,

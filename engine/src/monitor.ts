@@ -1,15 +1,31 @@
 import type { BoardMessage, MemberRecord, MembersDoc } from "./types";
+import { externalLead } from "./lead";
 import { mentionsOfRoster } from "./channels";
 
 export const TICK_MS = 180000;
 export function observer(name: string) {
   return /^(monitor|narrator)(?:-\d+)?$/.exec(name)?.[1];
 }
+// The named lead can address its closing summary to the user relay. An
+// ordinary worker reporting [done] to its parent never closes the team.
+function completed(d: MembersDoc, last?: BoardMessage) {
+  if (!last || last.channel !== "main" || last.all || last.channel_mentions?.length) return false;
+  const lead = externalLead(d);
+  if (last.agent !== (lead ?? "coordinator")) return false;
+  if (
+    mentionsOfRoster(last.text, Object.keys(d.members)).mentions.some(
+      (name) => !lead || name !== "coordinator",
+    )
+  )
+    return false;
+  return /^\s*(?:@coordinator\s+)?\[done\]/i.test(last.text);
+}
+
 export function stalled(d: MembersDoc, name: string, rows: BoardMessage[]) {
   const others = Object.entries(d.members).filter(([n, m]) => n !== name && !m.killed);
   const finished = rows.filter((p) => !p.control && !observer(p.agent)).at(-1);
   return (
-    !(finished?.agent === "coordinator" && /^\s*\[done\]/i.test(finished.text)) &&
+    !completed(d, finished) &&
     others.some(([n]) => observer(n) !== "narrator") &&
     others.every(([, m]) => ["waiting", "stopped"].includes(m.status))
   );
@@ -49,7 +65,7 @@ export function prepareTick(d: MembersDoc, name: string, rows: BoardMessage[], n
   } else if (peers.every(([, p]) => p.status !== "working")) clock.idle++;
   clock.signature = signature;
   clock.dormant =
-    !!(last?.agent === "coordinator" && /^\s*\[done\]/i.test(last.text)) ||
+    completed(d, last) ||
     !peers.some(([n]) => observer(n) !== "narrator") ||
     (clock.idle >= 5 && (!clock.alerts || clock.alerts >= 3));
   m.wake_mode = clock.dormant ? "anything" : "mentions";

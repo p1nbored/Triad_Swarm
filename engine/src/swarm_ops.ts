@@ -1,4 +1,5 @@
 import { authorizeAlert, observer } from "./monitor";
+import { APPOINTMENT_BOUNDARY, canCoordinate, EXTERNAL_COORDINATOR, externalLead } from "./lead";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import {
   appendTranscript,
   mutateMembersDoc,
   readMembersDoc,
+  readTranscript,
   copyTranscript,
 } from "./board_store";
 import {
@@ -86,7 +88,8 @@ export function initSwarm({
 }
 
 function getMember(d: MembersDoc, name: string) {
-  if (!Object.hasOwn(d.members, name)) throw new Error(`Unknown member @${name}`);
+  if (typeof name !== "string" || !Object.hasOwn(d.members, name))
+    throw new Error(`Unknown member @${name}`);
   return d.members[name];
 }
 function active(d: MembersDoc, name: string) {
@@ -161,7 +164,23 @@ function appendPost(d: MembersDoc, opts: Post, control?: ChannelControl) {
   if (sender) {
     // A post is not a read. Only advance over a contiguous sequence of our own posts.
     if (sender.last_read_seq === message.seq - 1) sender.last_read_seq = message.seq;
-    if (agent === "coordinator") markWorking(sender);
+    if (agent === "coordinator") {
+      // The host sends no turn-end event. Its unaddressed closing post is
+      // the signal for Overview to show the result instead of "Coordinating".
+      // Never park over a pending mention or turn a handoff into a final.
+      if (
+        message.kind === "post" && channel === "main" && /^\[done\]/i.test(text) &&
+        !message.mentions.length && !message.all && !message.channel_mentions?.length &&
+        (sender.last_read_seq === message.seq || !inbox(agent, sender, board.readAll()).waking.length)
+      )
+        Object.assign(sender, {
+          status: "waiting",
+          wait_since: nowIso(),
+          wait_since_seq: message.seq,
+          activity: "Waiting on board",
+        });
+      else markWorking(sender);
+    }
     sender.updated_at = nowIso();
   }
   const woke_members = Object.keys(d.members).filter((name) =>
@@ -355,6 +374,7 @@ export interface Manage {
   cfg?: EngineConfig;
   caller: string;
   action: SwarmAction;
+  role?: "coordinator" | "worker";
   name?: string;
   brief?: string;
   model?: string;
@@ -373,8 +393,9 @@ export interface Manage {
 }
 function workerName(name?: string) {
   if (
-    !name ||
+    typeof name !== "string" ||
     !/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) ||
+    name.replace(/-\d+$/, "") === EXTERNAL_COORDINATOR ||
     /^(all|here|main|system|user|coordinator)$|^coordinator-/.test(name)
   )
     throw new Error(`Invalid worker name: ${name}`);
@@ -382,6 +403,8 @@ function workerName(name?: string) {
 }
 export function swarmManage(input: Manage) {
   const { caller, swarmDir, action } = input;
+  if (input.role !== undefined && (action !== "add" || !["worker", "coordinator"].includes(input.role)))
+    throw Error("Invalid role. Only add accepts worker or coordinator.");
   const cfg = input.cfg ?? loadConfig();
   const board = new BoardStore(swarmDir);
   if (caller !== "coordinator") active(readMembersDoc(swarmDir), caller);
@@ -403,6 +426,7 @@ export function swarmManage(input: Manage) {
       ok: true,
       action,
       swarm_id: d.swarm_id,
+      external_coordinator: externalLead(d) ?? null,
       workspace: d.workspace,
       title: d.title,
       status: d.status,
@@ -434,17 +458,39 @@ export function swarmManage(input: Manage) {
   }
   return mutateMembersDoc(swarmDir, (d) => {
     const parent = active(d, caller);
+    const privileged = canCoordinate(d, caller);
     if (parent.role === "monitor" || parent.role === "narrator")
       throw Error("Observer cannot manage the roster");
+    if (!privileged && parent.role !== "worker") throw Error("Invalid member role");
     if (caller === "coordinator") markWorking(parent);
     if (action === "title") {
-      if (caller !== "coordinator" || !input.title?.trim())
+      if (!privileged || !input.title?.trim())
         throw new Error("A title and coordinator permission are required");
       d.title = input.title.trim();
       return { ok: true, action, title: d.title };
     }
     if (action === "add") {
-      const base = workerName(input.name);
+      const appoint = input.role === "coordinator";
+      const base = appoint ? EXTERNAL_COORDINATOR : workerName(input.name);
+      const reappoint = appoint && Object.hasOwn(d.members, base);
+      if (appoint) {
+        if (caller !== "coordinator") throw Error("Only the host can appoint an external coordinator");
+        if (input.name !== undefined && input.name !== base)
+          throw Error(`The external coordinator must be named @${base}`);
+        if (reappoint) {
+          // Only this fixed slot can be reused. Never take over a legacy worker's name,
+          // or a checkout pinned by a surviving helper or the previous provider.
+          const old = d.members[base];
+          if (old.role !== "coordinator" || !old.killed || old.status !== "killed")
+            throw Error(`@${base} already exists (${old.status})`);
+          if (old.claimed_seq !== undefined || old.active_pid != null || old.cleanup_pending)
+            throw Error(`@${base} retirement is pending provider or workspace cleanup`);
+        }
+        if (input.tasks !== undefined || (input.n !== undefined && input.n !== 1))
+          throw Error("An external coordinator requires a single brief without tasks or copies");
+        if (groupNames(d, base).some((n) => n !== base))
+          throw Error(`@${base} is reserved by an existing worker group`);
+      }
       const mode = input.workspace ?? "inherit";
       if (!["inherit", "share", "branch"].includes(mode)) throw new Error("Invalid workspace mode");
       const effortInput = input.effort ?? input.reasoning_effort;
@@ -454,7 +500,8 @@ export function swarmManage(input: Manage) {
         parent.model_alias,
         effortInput ?? (!input.model ? parent.reasoning_effort : undefined),
       );
-      const source = input.fork && getMember(d, input.fork);
+      const source = input.fork ? getMember(d, input.fork) : undefined;
+      const publicFork = input.fork === "coordinator" || source?.role === "coordinator";
       const tasks = input.tasks;
       if (tasks !== undefined && (!Array.isArray(tasks) || tasks.some((task) => typeof task !== "string")))
         throw new Error("Invalid tasks");
@@ -467,19 +514,18 @@ export function swarmManage(input: Manage) {
       )
         throw new Error("Invalid shard count");
       const brief = input.brief?.trim() || "";
-      const role = observer(base) ?? "worker";
+      const observerRole = observer(base);
+      const role = appoint ? "coordinator" : (observerRole ?? "worker");
       if (
-        role !== "worker" &&
-        (caller !== "coordinator" ||
-          count !== 1 ||
-          Object.values(d.members).some((m) => m.role === role && !m.killed))
+        observerRole &&
+        (!privileged || count !== 1 || Object.values(d.members).some((m) => m.role === role && !m.killed))
       )
         throw Error("Only one live observer of each role is allowed");
       const channels =
         role !== "worker"
           ? ["*"]
           : (input.channels ??
-            (caller === "coordinator"
+            (privileged
               ? []
               : (parent.channels ?? []).filter((ch) =>
                   d.channels.some((c) => c.name === ch && !c.archived),
@@ -491,8 +537,8 @@ export function swarmManage(input: Manage) {
       if (Buffer.byteLength(body) > 262144) throw Error("Brief exceeds 262144 bytes");
       validateChannelMentions(body);
       const shards = Array.from({ length: count }, (_, i) => {
-        const name = workerName(tasks || count > 1 ? `${base}-${i + 1}` : base);
-        if (Object.hasOwn(d.members, name))
+        const name = tasks || count > 1 ? workerName(`${base}-${i + 1}`) : base;
+        if (!reappoint && Object.hasOwn(d.members, name))
           throw new Error(`@${name} already exists (${d.members[name].status})`);
         const task = tasks?.[i]?.trim();
         if ((!task && tasks) || (!task && !brief)) throw new Error("Assignment requires a brief or task");
@@ -548,28 +594,43 @@ export function swarmManage(input: Manage) {
             brief,
             forked_from: input.fork ?? null,
             pending_fork_session:
-              source && (source.session_runtime ?? source.provider) === spec.runtime && source.session_id
+              !publicFork &&
+              source &&
+              (source.session_runtime ?? source.provider) === spec.runtime &&
+              source.session_id
                 ? { runtime: spec.runtime, session_id: source.session_id }
                 : null,
           };
           added.push(name);
-          if (input.fork === "coordinator") {
-            // The host conversation is private. Fork only the public coordination context.
+          let context: string | undefined;
+          if (publicFork) {
+            // Even after retirement, coordinator forks get public board context only.
             const history = board
               .readAll()
               .filter((msg) => !msg.control)
-              .slice(-16);
+              .slice(-16)
+              .map((msg) => `[#${msg.seq} @${msg.agent}] ${msg.text}`);
+            context = [d.title, ...history].join("\n");
+          } else if (input.fork && reappoint) {
+            // Never replace the previous appointment's transcript with a worker's file.
+            context = readTranscript(swarmDir, input.fork, { sinceIndex: -16 })
+              .filter((e) => e.kind !== "thinking" && e.kind !== "prompt")
+              .map((e) => e.kind + ": " + e.text)
+              .join("\n");
+          } else if (input.fork) copyTranscript(swarmDir, input.fork, name);
+          if (reappoint)
             appendTranscript(swarmDir, name, {
               kind: "system",
-              text: [d.title, ...history.map((msg) => `[#${msg.seq} @${msg.agent}] ${msg.text}`)].join("\n"),
+              title: APPOINTMENT_BOUNDARY,
+              text: APPOINTMENT_BOUNDARY,
             });
-          } else if (input.fork) copyTranscript(swarmDir, input.fork, name);
+          if (context !== undefined) appendTranscript(swarmDir, name, { kind: "system", text: context });
           appendTranscript(swarmDir, name, { kind: "system", text: `Assignment from @${caller}: ${brief}` });
         }
       } catch (err) {
         for (const n of added) {
           cleanupMemberWorkspace(d.workspace, swarmDir, n, mode, d.members[n].worktree_path);
-          rmSync(join(swarmDir, "transcripts", n + ".jsonl"), { force: true });
+          if (!reappoint) rmSync(join(swarmDir, "transcripts", n + ".jsonl"), { force: true });
         }
         throw err;
       }
@@ -590,6 +651,7 @@ export function swarmManage(input: Manage) {
         ok: true,
         action,
         added,
+        role,
         channel,
         posts,
         model: spec.board_model,
@@ -608,8 +670,10 @@ export function swarmManage(input: Manage) {
           const m = getMember(d, n);
           if (
             n === "coordinator" ||
+            n === caller ||
             m.provider === "system" ||
-            (caller !== "coordinator" && m.added_by !== caller)
+            (m.role === "coordinator" && (caller !== "coordinator" || n !== name || names.length !== 1)) ||
+            (!privileged && m.added_by !== caller)
           )
             throw Error("Permission denied");
         }
@@ -630,7 +694,7 @@ export function swarmManage(input: Manage) {
       }
       const m = getMember(d, name);
       if (name === "coordinator" || m.provider === "system") throw Error("Expected an external worker");
-      if (caller !== "coordinator" && name !== caller && m.added_by !== caller)
+      if (!privileged && name !== caller && (m.role === "coordinator" || m.added_by !== caller))
         throw Error("Permission denied");
       active(d, name);
       if (name !== caller && (m.status !== "waiting" || m.active_pid || m.claimed_seq !== undefined))
@@ -683,7 +747,7 @@ export function swarmManage(input: Manage) {
       if (input.topic && (Buffer.byteLength(input.topic) > 1024 || /[@\r\n]/.test(input.topic)))
         throw Error("Invalid topic");
     } else checkChannel(d, ch);
-    if (op === "archive" && caller !== "coordinator" && existing?.created_by !== caller)
+    if (op === "archive" && !privileged && existing?.created_by !== caller)
       throw Error("Permission denied");
     const control: ChannelControl = { op, channel: ch, topic: op === "create" ? input.topic : undefined };
     if (op === "subscribe" || op === "unsubscribe") {
@@ -694,7 +758,10 @@ export function swarmManage(input: Manage) {
       let changed = false;
       for (const name of names) {
         const m = active(d, name);
-        if (name !== caller && caller !== "coordinator" && m.added_by !== caller)
+        if (
+          name !== caller &&
+          (name === "coordinator" || (!privileged && (m.role === "coordinator" || m.added_by !== caller)))
+        )
           throw Error("Permission denied");
         control.prev[name] = m.channels ?? null;
         const eff = effectiveChannels(m.role, m.channels, name);
@@ -736,7 +803,12 @@ export async function waitForRetirement(dir: string, names: string[]) {
   const deadline = Date.now() + 15000;
   for (;;) {
     const d = readMembersDoc(dir);
-    if (names.every((n) => d.members[n].claimed_seq === undefined && !d.members[n].active_pid)) return;
+    // The fixed slot may already have started a new appointment by this read.
+    const retired = names.every((n) => {
+      const m = d.members[n];
+      return (n === EXTERNAL_COORDINATOR && !m.killed) || (m.claimed_seq === undefined && !m.active_pid);
+    });
+    if (retired) return;
     if (!isPidAlive(d.daemon_pid)) throw Error("Worker retired. Cleanup awaits daemon recovery.");
     if (Date.now() >= deadline) throw Error("Worker retired. Timed out waiting for provider shutdown.");
     await sleep(25);

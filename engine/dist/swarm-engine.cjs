@@ -25,10 +25,8 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __template = (cooked, raw) => __freeze(__defProp(cooked, "raw", { value: __freeze(raw || cooked.slice()) }));
 
-// src/watch.ts
-var import_node_fs3 = require("node:fs");
-
 // src/board_store.ts
+var import_node_async_hooks = require("node:async_hooks");
 var import_node_crypto = require("node:crypto");
 var import_node_fs2 = require("node:fs");
 var import_node_path2 = require("node:path");
@@ -653,9 +651,16 @@ function saveMembersDoc(dir, d) {
     feed_size: (0, import_node_fs2.lstatSync)((0, import_node_path2.join)(dir, "board.jsonl"), { throwIfNoEntry: false })?.size ?? 0
   });
 }
+var appointment = new import_node_async_hooks.AsyncLocalStorage();
+function withAppointment(dir, agent, id2, fn) {
+  return appointment.run({ dir, agent, id: id2 }, fn);
+}
 function readMembersDoc(dir) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const d = readDoc(dir, "members.json");
+    const binding = appointment.getStore();
+    if (binding && (binding.dir !== dir || d.members[binding.agent]?.conversation_id !== binding.id))
+      throw Error("External coordinator appointment has expired");
     let runtime;
     if (d.revision) {
       const side = readJson((0, import_node_path2.join)(dir, ".runtime.json"));
@@ -766,7 +771,22 @@ function readTranscript(dir, member, opts = {}) {
   });
 }
 
+// src/lead.ts
+var EXTERNAL_COORDINATOR = "lead";
+var APPOINTMENT_BOUNDARY = "New external coordinator appointment";
+function externalLead(d) {
+  const m = d.members[EXTERNAL_COORDINATOR];
+  return m?.role === "coordinator" && !m.killed && m.status !== "killed" ? EXTERNAL_COORDINATOR : void 0;
+}
+function canCoordinate(d, name) {
+  if (d.status === "closed" || !Object.hasOwn(d.members, name)) return false;
+  if (name !== "coordinator") return name === externalLead(d);
+  const host = d.members.coordinator;
+  return !host.killed && host.status !== "killed";
+}
+
 // src/watch.ts
+var import_node_fs3 = require("node:fs");
 async function watchBoard(dir, baseline, mode, timeout) {
   const deadline = Date.now() + timeout * 1e3;
   const board = new BoardStore(dir);
@@ -924,6 +944,13 @@ function buildCleanEnv(cfg) {
 }
 function buildWorkerEnv(cfg, readonly = false) {
   const env = buildCleanEnv(cfg);
+  if (process.platform === "darwin" && !readonly && env.SWARM_ALLOW_HEADLESS_CHROME !== "1") {
+    const file = (0, import_node_path3.resolve)(cfg.cliBundle, "../../bin/macos-browser-guard.cjs");
+    const guard = "--require=" + JSON.stringify(file);
+    if (!env.NODE_OPTIONS?.includes(guard)) {
+      env.NODE_OPTIONS = [env.NODE_OPTIONS, guard].filter(Boolean).join(" ");
+    }
+  }
   if (!readonly) {
     const { name, email } = cfg.worktree.commit_author;
     env.GIT_AUTHOR_NAME ??= name;
@@ -962,10 +989,20 @@ var TICK_MS = 18e4;
 function observer(name) {
   return /^(monitor|narrator)(?:-\d+)?$/.exec(name)?.[1];
 }
+function completed(d, last) {
+  if (!last || last.channel !== "main" || last.all || last.channel_mentions?.length) return false;
+  const lead = externalLead(d);
+  if (last.agent !== (lead ?? "coordinator")) return false;
+  if (mentionsOfRoster(last.text, Object.keys(d.members)).mentions.some(
+    (name) => !lead || name !== "coordinator"
+  ))
+    return false;
+  return /^\s*(?:@coordinator\s+)?\[done\]/i.test(last.text);
+}
 function stalled(d, name, rows) {
   const others = Object.entries(d.members).filter(([n, m]) => n !== name && !m.killed);
   const finished = rows.filter((p) => !p.control && !observer(p.agent)).at(-1);
-  return !(finished?.agent === "coordinator" && /^\s*\[done\]/i.test(finished.text)) && others.some(([n]) => observer(n) !== "narrator") && others.every(([, m]) => ["waiting", "stopped"].includes(m.status));
+  return !completed(d, finished) && others.some(([n]) => observer(n) !== "narrator") && others.every(([, m]) => ["waiting", "stopped"].includes(m.status));
 }
 function monitorDue(m, now = Date.now()) {
   return m.role === "monitor" && !!m.monitor && !m.monitor.dormant && m.monitor.next <= now && m.quota_paused_at === void 0 && !m.killed;
@@ -992,7 +1029,7 @@ function prepareTick(d, name, rows, now = Date.now()) {
     clock.lastAlert = -3;
   } else if (peers.every(([, p]) => p.status !== "working")) clock.idle++;
   clock.signature = signature;
-  clock.dormant = !!(last?.agent === "coordinator" && /^\s*\[done\]/i.test(last.text)) || !peers.some(([n]) => observer(n) !== "narrator") || clock.idle >= 5 && (!clock.alerts || clock.alerts >= 3);
+  clock.dormant = completed(d, last) || !peers.some(([n]) => observer(n) !== "narrator") || clock.idle >= 5 && (!clock.alerts || clock.alerts >= 3);
   m.wake_mode = clock.dormant ? "anything" : "mentions";
   return !clock.dormant;
 }
@@ -1007,17 +1044,39 @@ function authorizeAlert(d, name, text2, rows) {
 }
 
 // src/roles.ts
+function workerToolArgs(cfg, t) {
+  return [
+    cfg.cliBundle,
+    "mcp-worker",
+    "--swarm-dir",
+    t.swarmDir,
+    ...t.appointmentId ? ["--appointment", t.appointmentId] : [],
+    "--agent",
+    t.agent
+  ];
+}
+var visualChecks = "For visual checks, reuse an existing browser connection or a compatible renderer. In a restricted macOS worker, avoid launching desktop Chrome or Chromium (including headless) and Playwright or Puppeteer cached chrome-headless-shell. Use an approved external test environment when needed. If a browser crashes on startup or shows an OS error dialog, stop relaunching it in that environment. Share the failed launcher and environment on the board so peers skip retries too. Use another renderer or report the visual check as blocked. Never launch a browser to view the swarm board.";
+function coordinatorPrompt(t) {
+  return 'You are the external coordinator of this run. @coordinator is the Antigravity relay to the user. Only that host can appoint or retire the lead, or close the run. Use your own identity and run-bound swarm_board tools. Never call the host tools as the relay. Do not ask the user directly.\nCheck swarm({action:"status"}) and read_board before assigning work. Confirm scope, preserve current changes and follow the user\'s constraints. Use swarm({action:"title",title}) to update the title. Reuse available members before adding independent work. Give each assignment a public brief with ownership, exclusions, checks and instructions to report to @'.concat(t.agent, '. Use swarm({action:"add",name,brief}) and omit model to inherit yours unless requested. You can manage all task workers, channels and observers. Create named channels before use. Add monitor on reaching two task workers, narrator only when requested. Switch a waiting member\'s model for quota, capacity or on request. Never retire yourself.\nRead the plan instructions at the end of this prompt. Publish and maintain the Overview via swarm({action:"plan",plan}) on this board. Check progress on wake, route defects to authors, integrate stable work and verify the combined result. Land wanted changes before retiring task workers. Kill permanently deletes isolated workspaces. Never use kill as pause. Respect retention requests. Leave observers unless asked to remove them.\n').concat(visualChecks, '\nUse a named mention only when action is needed. Cite #seq. Send user decisions, blockers and material progress to @coordinator for relay. Use swarm_wait({since:LAST}) on the highest sequence actually read when waiting for messages. Read again if parking is blocked. Never poll or run the host watcher. On completion post one "@coordinator [done] <verified results, files and remaining risks>" on main, then swarm_wait in that turn. A private reply will not reach the user.\n');
+}
 function rolePrompt(cfg, t) {
   const role = observer(t.agent);
   const intro = "You are @" + t.agent + " in a shared swarm. Your working directory is " + t.cwd + ". The only coordination tools are swarm, post_message, read_board and swarm_wait. Use this identity even after a fork. Earlier owners' plans are context only.\n";
-  if (role)
-    return intro + "This observer assignment overrides normal worker rules. Run directory: " + t.swarmDir + "\n" + (0, import_node_fs5.readFileSync)((0, import_node_path4.resolve)(cfg.cliBundle, "../../../skills/triad_" + role + "/SKILL.md"), "utf8");
   const roster = readJson((0, import_node_path4.resolve)(t.swarmDir, "members.json"));
+  const lead = roster?.members && externalLead(roster);
+  const target = lead ?? "coordinator";
+  if (lead === t.agent)
+    return intro + coordinatorPrompt(t) + (0, import_node_fs5.readFileSync)((0, import_node_path4.resolve)(cfg.cliBundle, "../../../skills/triad_pane/SKILL.md"), "utf8");
+  if (role)
+    return intro + "This observer assignment overrides normal worker rules. Run directory: " + t.swarmDir + "\nThe active coordinator is @".concat(target, ".\n") + (0, import_node_fs5.readFileSync)((0, import_node_path4.resolve)(cfg.cliBundle, "../../../skills/triad_" + role + "/SKILL.md"), "utf8");
+  const parent = t.reportTo ?? roster?.members?.[t.agent]?.added_by;
+  const owner = parent && roster?.members?.[parent];
+  const report = parent && owner && owner.role === "worker" && !owner.killed && owner.status !== "killed" ? parent : target;
   const home2 = roster?.members?.[t.agent]?.channels?.find(
     (name) => roster.channels?.some((c4) => c4.name === name && !c4.archived)
   );
   const channels = home2 ? "\nPost area work in your home channel #".concat(home2, " (post_message default). Use #main only for whole-swarm results, decisions or cross-area asks.") : "";
-  return intro + 'Start your assigned slice immediately. Do not greet or acknowledge. Stay within owned paths. Do not invent work. Read the board before claiming unassigned work. In a numbered group of n, take items with 0-based index mod n == k (k is your suffix minus one) unless directed otherwise. Honor the brief, including read-only constraints. If a permission or policy blocks a path, report the blocker and proceed only on independent work. Avoid competing builds, bound time and concurrency, and stop temporary services. Do not create commits, branches, pushes or PRs on inherit unless asked.\nRead new messages on a nudge. Cite #seq and ignore your own messages. An @mention is a wakeup doorbell, never a CC. Mention only the next actors (author \u2192 @verifier, verifier \u2192 @author) or their numbered group\'s @prefix. Tag @coordinator only for a final deliverable, a blocker or decision only they can resolve, or when no next peer exists. Verifiers send defects directly to authors. Leave non-urgent FYIs unaddressed to be read on the next wake. Main is implicit. Use @#channel only for active named channels and @all only for team-wide action. Post actionable results publicly. A bare "done" gives peers nothing to act on.\nOn multi-step parallel work send a verified [checkpoint] with stable paths, signatures and checks early, then keep working. Report a concrete blocker after about 15\u201320 calls without a passing slice. Skip routine checkpoints on a solo task. Verify against requirements and stop when they pass.\nCheck status and reuse your waiting helpers before adding independent work. Give a public brief with distinct ownership, checks and the instruction to report to you. Leave model off when adding or switching a helper to inherit your preset unless the user specifies one. Switch only on quota or capacity failure, a [quota] warning or user request. Integrate and verify, then kill your own helpers before finishing. Killing a parent leaves helpers alive. Never use kill as a pause. It deletes isolated checkouts.\nKeep results concise (about 1200\u20131500 characters or fewer), including files, revision, checks with counts or cited findings. Post @'.concat(t.reportTo ?? "coordinator", " [done] <result> then call swarm_wait in that turn. Wait only when done or blocked. Use the highest seq actually read, never an unread head. The default wakes on mentions. mentions_only:false hears all visible posts. Never poll or ask the user directly. A normal reply stays private.") + channels;
+  return intro + "Start your assigned slice immediately. Do not greet or acknowledge. Stay within owned paths. Do not invent work. Read the board before claiming unassigned work. In a numbered group of n, take items with 0-based index mod n == k (k is your suffix minus one) unless directed otherwise. Honor the brief, including read-only constraints. If a permission or policy blocks a path, report the blocker and proceed only on independent work. Avoid competing builds, bound time and concurrency, and stop temporary services. Do not create commits, branches, pushes or PRs on inherit unless asked.\nRead new messages on a nudge. Cite #seq and ignore your own messages. An @mention is a wakeup doorbell, never a CC. Mention only the next actors (author \u2192 @verifier, verifier \u2192 @author) or their numbered group's @prefix. Tag @".concat(target, ' only for a final deliverable, a blocker or decision only they can resolve, or when no next peer exists. Verifiers send defects directly to authors. Leave non-urgent FYIs unaddressed to be read on the next wake. Main is implicit. Use @#channel only for active named channels and @all only for team-wide action. Post actionable results publicly. A bare "done" gives peers nothing to act on.\nOn multi-step parallel work send a verified [checkpoint] with stable paths, signatures and checks early, then keep working. Report a concrete blocker after about 15\u201320 calls without a passing slice. Skip routine checkpoints on a solo task. Verify against requirements and stop when they pass.\n').concat(visualChecks, "\nCheck status and reuse your waiting helpers before adding independent work. Give a public brief with distinct ownership, checks and the instruction to report to you. Leave model off when adding or switching a helper to inherit your preset unless the user specifies one. Switch only on quota or capacity failure, a [quota] warning or user request. Integrate and verify, then kill your own helpers before finishing. Killing a parent leaves helpers alive. Never use kill as a pause. It deletes isolated checkouts.\nKeep results concise (about 1200\u20131500 characters or fewer), including files, revision, checks with counts or cited findings. Post @").concat(report, " [done] <result> then call swarm_wait in that turn. If the recipient retired mid-turn, check status and resend to the live parent or current coordinator. Wait only when done or blocked. Use the highest seq actually read, never an unread head. The default wakes on mentions. mentions_only:false hears all visible posts. Never poll or ask the user directly. A normal reply stays private.") + channels;
 }
 
 // src/codex_app_server.ts
@@ -1084,7 +1143,7 @@ function buildCodexThreadRequest(cfg, turn) {
       mcp_servers: {
         swarm_board: {
           command: process.execPath,
-          args: [cfg.cliBundle, "mcp-worker", "--swarm-dir", turn.swarmDir, "--agent", turn.agent],
+          args: workerToolArgs(cfg, turn),
           default_tools_approval_mode: "approve",
           tools: {
             post_message: { approval_mode: "approve" },
@@ -1487,11 +1546,12 @@ var CodexAppServer = class {
 };
 
 // src/swarm_ops.ts
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto3 = require("node:crypto");
 var import_node_fs7 = require("node:fs");
 var import_node_path6 = require("node:path");
 
 // src/workspace_mgr.ts
+var import_node_crypto2 = require("node:crypto");
 var import_node_child_process2 = require("node:child_process");
 var import_node_fs6 = require("node:fs");
 var import_node_path5 = require("node:path");
@@ -1612,7 +1672,8 @@ function provisionMemberWorkspace(workspace, swarmDir, member, mode, symlinks, c
   const head = probe(base, "rev-parse", "--verify", "HEAD");
   const path = memberPath(swarmDir, member);
   if ((0, import_node_fs6.lstatSync)(path, { throwIfNoEntry: false })) throw new Error("Workspace already exists: ".concat(path));
-  const branch = "swarm/".concat((0, import_node_path5.basename)(swarmDir), "/").concat(member);
+  const suffix = member === EXTERNAL_COORDINATOR && mode === "share" ? "-" + (0, import_node_crypto2.randomUUID)() : "";
+  const branch = "swarm/".concat((0, import_node_path5.basename)(swarmDir), "/").concat(member).concat(suffix);
   try {
     if (!head) {
       copyFolder(base, path, mode === "branch" ? symlinks : []);
@@ -1655,7 +1716,7 @@ function cleanupMemberWorkspace(workspace, swarmDir, member, mode, worktreePath)
 function initSwarm({
   workspace,
   title = "",
-  swarmId = (0, import_node_crypto2.randomUUID)()
+  swarmId = (0, import_node_crypto3.randomUUID)()
 }) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(swarmId)) throw new Error("Invalid swarm ID");
   workspace = (0, import_node_fs7.realpathSync)(workspace);
@@ -1681,7 +1742,7 @@ function initSwarm({
       members: {
         coordinator: {
           role: "coordinator",
-          conversation_id: (0, import_node_crypto2.randomUUID)(),
+          conversation_id: (0, import_node_crypto3.randomUUID)(),
           model: "antigravity",
           provider: "antigravity",
           status: "working",
@@ -1700,7 +1761,8 @@ function initSwarm({
   return { ok: true, swarm_id: swarmId, swarm_dir: dir, workspace };
 }
 function getMember(d, name) {
-  if (!Object.hasOwn(d.members, name)) throw new Error("Unknown member @".concat(name));
+  if (typeof name !== "string" || !Object.hasOwn(d.members, name))
+    throw new Error("Unknown member @".concat(name));
   return d.members[name];
 }
 function active(d, name) {
@@ -1765,7 +1827,16 @@ function appendPost(d, opts, control) {
     d.channels = buildChannelRegistry(board.readAll());
   if (sender) {
     if (sender.last_read_seq === message.seq - 1) sender.last_read_seq = message.seq;
-    if (agent === "coordinator") markWorking(sender);
+    if (agent === "coordinator") {
+      if (message.kind === "post" && channel === "main" && /^\[done\]/i.test(text2) && !message.mentions.length && !message.all && !message.channel_mentions?.length && (sender.last_read_seq === message.seq || !inbox(agent, sender, board.readAll()).waking.length))
+        Object.assign(sender, {
+          status: "waiting",
+          wait_since: nowIso(),
+          wait_since_seq: message.seq,
+          activity: "Waiting on board"
+        });
+      else markWorking(sender);
+    }
     sender.updated_at = nowIso();
   }
   const woke_members = Object.keys(d.members).filter(
@@ -1911,12 +1982,14 @@ async function boardWait(opts) {
   }
 }
 function workerName(name) {
-  if (!name || !/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) || /^(all|here|main|system|user|coordinator)$|^coordinator-/.test(name))
+  if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) || name.replace(/-\d+$/, "") === EXTERNAL_COORDINATOR || /^(all|here|main|system|user|coordinator)$|^coordinator-/.test(name))
     throw new Error("Invalid worker name: ".concat(name));
   return name;
 }
 function swarmManage(input) {
   const { caller, swarmDir, action } = input;
+  if (input.role !== void 0 && (action !== "add" || !["worker", "coordinator"].includes(input.role)))
+    throw Error("Invalid role. Only add accepts worker or coordinator.");
   const cfg = input.cfg ?? loadConfig();
   const board = new BoardStore(swarmDir);
   if (caller !== "coordinator") active(readMembersDoc(swarmDir), caller);
@@ -1936,6 +2009,7 @@ function swarmManage(input) {
       ok: true,
       action,
       swarm_id: d.swarm_id,
+      external_coordinator: externalLead(d) ?? null,
       workspace: d.workspace,
       title: d.title,
       status: d.status,
@@ -1967,17 +2041,37 @@ function swarmManage(input) {
   }
   return mutateMembersDoc(swarmDir, (d) => {
     const parent = active(d, caller);
+    const privileged = canCoordinate(d, caller);
     if (parent.role === "monitor" || parent.role === "narrator")
       throw Error("Observer cannot manage the roster");
+    if (!privileged && parent.role !== "worker") throw Error("Invalid member role");
     if (caller === "coordinator") markWorking(parent);
     if (action === "title") {
-      if (caller !== "coordinator" || !input.title?.trim())
+      if (!privileged || !input.title?.trim())
         throw new Error("A title and coordinator permission are required");
       d.title = input.title.trim();
       return { ok: true, action, title: d.title };
     }
     if (action === "add") {
-      const base = workerName(input.name);
+      const appoint = input.role === "coordinator";
+      const base = appoint ? EXTERNAL_COORDINATOR : workerName(input.name);
+      const reappoint = appoint && Object.hasOwn(d.members, base);
+      if (appoint) {
+        if (caller !== "coordinator") throw Error("Only the host can appoint an external coordinator");
+        if (input.name !== void 0 && input.name !== base)
+          throw Error("The external coordinator must be named @".concat(base));
+        if (reappoint) {
+          const old = d.members[base];
+          if (old.role !== "coordinator" || !old.killed || old.status !== "killed")
+            throw Error("@".concat(base, " already exists (").concat(old.status, ")"));
+          if (old.claimed_seq !== void 0 || old.active_pid != null || old.cleanup_pending)
+            throw Error("@".concat(base, " retirement is pending provider or workspace cleanup"));
+        }
+        if (input.tasks !== void 0 || input.n !== void 0 && input.n !== 1)
+          throw Error("An external coordinator requires a single brief without tasks or copies");
+        if (groupNames(d, base).some((n) => n !== base))
+          throw Error("@".concat(base, " is reserved by an existing worker group"));
+      }
       const mode = input.workspace ?? "inherit";
       if (!["inherit", "share", "branch"].includes(mode)) throw new Error("Invalid workspace mode");
       const effortInput = input.effort ?? input.reasoning_effort;
@@ -1987,7 +2081,8 @@ function swarmManage(input) {
         parent.model_alias,
         effortInput ?? (!input.model ? parent.reasoning_effort : void 0)
       );
-      const source = input.fork && getMember(d, input.fork);
+      const source = input.fork ? getMember(d, input.fork) : void 0;
+      const publicFork = input.fork === "coordinator" || source?.role === "coordinator";
       const tasks = input.tasks;
       if (tasks !== void 0 && (!Array.isArray(tasks) || tasks.some((task) => typeof task !== "string")))
         throw new Error("Invalid tasks");
@@ -1995,10 +2090,11 @@ function swarmManage(input) {
       if (!Number.isSafeInteger(count) || count < 1 || count > 1e4 || tasks && input.n !== void 0 && input.n !== count)
         throw new Error("Invalid shard count");
       const brief = input.brief?.trim() || "";
-      const role = observer(base) ?? "worker";
-      if (role !== "worker" && (caller !== "coordinator" || count !== 1 || Object.values(d.members).some((m) => m.role === role && !m.killed)))
+      const observerRole = observer(base);
+      const role = appoint ? "coordinator" : observerRole ?? "worker";
+      if (observerRole && (!privileged || count !== 1 || Object.values(d.members).some((m) => m.role === role && !m.killed)))
         throw Error("Only one live observer of each role is allowed");
-      const channels = role !== "worker" ? ["*"] : input.channels ?? (caller === "coordinator" ? [] : (parent.channels ?? []).filter(
+      const channels = role !== "worker" ? ["*"] : input.channels ?? (privileged ? [] : (parent.channels ?? []).filter(
         (ch3) => d.channels.some((c4) => c4.name === ch3 && !c4.archived)
       ));
       for (const ch3 of channels) if (ch3 !== "*" || role === "worker") checkChannel(d, ch3);
@@ -2006,8 +2102,8 @@ function swarmManage(input) {
       if (Buffer.byteLength(body) > 262144) throw Error("Brief exceeds 262144 bytes");
       validateChannelMentions(body);
       const shards = Array.from({ length: count }, (_, i) => {
-        const name = workerName(tasks || count > 1 ? "".concat(base, "-").concat(i + 1) : base);
-        if (Object.hasOwn(d.members, name))
+        const name = tasks || count > 1 ? workerName("".concat(base, "-").concat(i + 1)) : base;
+        if (!reappoint && Object.hasOwn(d.members, name))
           throw new Error("@".concat(name, " already exists (").concat(d.members[name].status, ")"));
         const task = tasks?.[i]?.trim();
         if (!task && tasks || !task && !brief) throw new Error("Assignment requires a brief or task");
@@ -2029,7 +2125,7 @@ function swarmManage(input) {
           );
           d.members[name] = {
             role,
-            conversation_id: (0, import_node_crypto2.randomUUID)(),
+            conversation_id: (0, import_node_crypto3.randomUUID)(),
             channels: [...new Set(channels)],
             brief_seq: head + 1,
             pending_run: "assignment",
@@ -2051,28 +2147,35 @@ function swarmManage(input) {
             branch_name: ws2.branch,
             brief: brief2,
             forked_from: input.fork ?? null,
-            pending_fork_session: source && (source.session_runtime ?? source.provider) === spec.runtime && source.session_id ? { runtime: spec.runtime, session_id: source.session_id } : null
+            pending_fork_session: !publicFork && source && (source.session_runtime ?? source.provider) === spec.runtime && source.session_id ? { runtime: spec.runtime, session_id: source.session_id } : null
           };
           added.push(name);
-          if (input.fork === "coordinator") {
-            const history = board.readAll().filter((msg2) => !msg2.control).slice(-16);
+          let context;
+          if (publicFork) {
+            const history = board.readAll().filter((msg2) => !msg2.control).slice(-16).map((msg2) => "[#".concat(msg2.seq, " @").concat(msg2.agent, "] ").concat(msg2.text));
+            context = [d.title, ...history].join("\n");
+          } else if (input.fork && reappoint) {
+            context = readTranscript(swarmDir, input.fork, { sinceIndex: -16 }).filter((e) => e.kind !== "thinking" && e.kind !== "prompt").map((e) => e.kind + ": " + e.text).join("\n");
+          } else if (input.fork) copyTranscript(swarmDir, input.fork, name);
+          if (reappoint)
             appendTranscript(swarmDir, name, {
               kind: "system",
-              text: [d.title, ...history.map((msg2) => "[#".concat(msg2.seq, " @").concat(msg2.agent, "] ").concat(msg2.text))].join("\n")
+              title: APPOINTMENT_BOUNDARY,
+              text: APPOINTMENT_BOUNDARY
             });
-          } else if (input.fork) copyTranscript(swarmDir, input.fork, name);
+          if (context !== void 0) appendTranscript(swarmDir, name, { kind: "system", text: context });
           appendTranscript(swarmDir, name, { kind: "system", text: "Assignment from @".concat(caller, ": ").concat(brief2) });
         }
       } catch (err) {
         for (const n of added) {
           cleanupMemberWorkspace(d.workspace, swarmDir, n, mode, d.members[n].worktree_path);
-          (0, import_node_fs7.rmSync)((0, import_node_path6.join)(swarmDir, "transcripts", n + ".jsonl"), { force: true });
+          if (!reappoint) (0, import_node_fs7.rmSync)((0, import_node_path6.join)(swarmDir, "transcripts", n + ".jsonl"), { force: true });
         }
         throw err;
       }
       const channel = home(d, channels);
       const msg = {
-        request_id: (0, import_node_crypto2.randomUUID)(),
+        request_id: (0, import_node_crypto3.randomUUID)(),
         agent: caller,
         text: body,
         kind: "brief",
@@ -2087,6 +2190,7 @@ function swarmManage(input) {
         ok: true,
         action,
         added,
+        role,
         channel,
         posts,
         model: spec.board_model,
@@ -2103,7 +2207,7 @@ function swarmManage(input) {
         if (!names.length) throw Error("Unknown member @" + name);
         for (const n of names) {
           const m8 = getMember(d, n);
-          if (n === "coordinator" || m8.provider === "system" || caller !== "coordinator" && m8.added_by !== caller)
+          if (n === "coordinator" || n === caller || m8.provider === "system" || m8.role === "coordinator" && (caller !== "coordinator" || n !== name || names.length !== 1) || !privileged && m8.added_by !== caller)
             throw Error("Permission denied");
         }
         for (const n of names) {
@@ -2123,7 +2227,7 @@ function swarmManage(input) {
       }
       const m = getMember(d, name);
       if (name === "coordinator" || m.provider === "system") throw Error("Expected an external worker");
-      if (caller !== "coordinator" && name !== caller && m.added_by !== caller)
+      if (!privileged && name !== caller && (m.role === "coordinator" || m.added_by !== caller))
         throw Error("Permission denied");
       active(d, name);
       if (name !== caller && (m.status !== "waiting" || m.active_pid || m.claimed_seq !== void 0))
@@ -2174,7 +2278,7 @@ function swarmManage(input) {
       if (input.topic && (Buffer.byteLength(input.topic) > 1024 || /[@\r\n]/.test(input.topic)))
         throw Error("Invalid topic");
     } else checkChannel(d, ch2);
-    if (op2 === "archive" && caller !== "coordinator" && existing?.created_by !== caller)
+    if (op2 === "archive" && !privileged && existing?.created_by !== caller)
       throw Error("Permission denied");
     const control = { op: op2, channel: ch2, topic: op2 === "create" ? input.topic : void 0 };
     if (op2 === "subscribe" || op2 === "unsubscribe") {
@@ -2185,7 +2289,7 @@ function swarmManage(input) {
       let changed = false;
       for (const name of names) {
         const m = active(d, name);
-        if (name !== caller && caller !== "coordinator" && m.added_by !== caller)
+        if (name !== caller && (name === "coordinator" || !privileged && (m.role === "coordinator" || m.added_by !== caller)))
           throw Error("Permission denied");
         control.prev[name] = m.channels ?? null;
         const eff = effectiveChannels(m.role, m.channels, name);
@@ -2221,7 +2325,11 @@ async function waitForRetirement(dir, names) {
   const deadline = Date.now() + 15e3;
   for (; ; ) {
     const d = readMembersDoc(dir);
-    if (names.every((n) => d.members[n].claimed_seq === void 0 && !d.members[n].active_pid)) return;
+    const retired = names.every((n) => {
+      const m = d.members[n];
+      return n === EXTERNAL_COORDINATOR && !m.killed || m.claimed_seq === void 0 && !m.active_pid;
+    });
+    if (retired) return;
     if (!isPidAlive(d.daemon_pid)) throw Error("Worker retired. Cleanup awaits daemon recovery.");
     if (Date.now() >= deadline) throw Error("Worker retired. Timed out waiting for provider shutdown.");
     await sleep(25);
@@ -33736,13 +33844,14 @@ function buildClaudeSdkOptions(cfg, turn, extras = {}) {
     ...options,
     ...resume && { resume },
     ...turn.forkSessionId && { forkSession: true },
-    systemPrompt: { type: "preset", preset: "claude_code", append: rolePrompt(cfg, turn) },
+    // A resumed session can acquire a new lead or be forked for a different role.
+    systemPrompt: { type: "preset", preset: "claude_code", append: rolePrompt(cfg, turn), snapshot: false },
     skills: "all",
     mcpServersDelivery: "argv",
     mcpServers: {
       swarm_board: {
         command: process.execPath,
-        args: [cfg.cliBundle, "mcp-worker", "--swarm-dir", turn.swarmDir, "--agent", turn.agent]
+        args: workerToolArgs(cfg, turn)
       }
     },
     // Bare allowedTools entries would shadow this callback.
@@ -33875,7 +33984,7 @@ async function runClaudeSdkTurn(cfg, turn) {
   let session_id;
   let failure;
   let sdkError;
-  let completed = false;
+  let completed2 = false;
   try {
     stream = vat({ prompt: turn.prompt, options });
     for await (const msg of stream) {
@@ -33884,7 +33993,7 @@ async function runClaudeSdkTurn(cfg, turn) {
       if (result.text !== void 0) text2 = result.text;
       if (result.error) failure = result.error;
       if (msg.type === "result" && !result.error) {
-        completed = true;
+        completed2 = true;
         failure = void 0;
       }
       try {
@@ -33910,7 +34019,7 @@ async function runClaudeSdkTurn(cfg, turn) {
   if (timedOut) failure = "Worker turn timed out";
   else {
     turn.signal?.throwIfAborted();
-    if (sdkError || !completed || child?.exitCode !== 0)
+    if (sdkError || !completed2 || child?.exitCode !== 0)
       failure ||= stderr.trim() || sdkError || "Claude exited without a successful result";
   }
   return { ok: !failure, text: text2.trim(), session_id, error: failure, timedOut };
@@ -33980,6 +34089,15 @@ async function ensureDaemon(cfg, swarmDir) {
     await sleep(25);
   }
   throw error ?? new Error("Daemon did not start. See logs/daemon.log");
+}
+function recentHistory(dir, name) {
+  const events = readTranscript(dir, name, { sinceIndex: -16 });
+  let start = events.length;
+  while (start && events[start - 1].title !== APPOINTMENT_BOUNDARY) start--;
+  return tail(
+    events.slice(start).filter((e) => e.kind !== "thinking" && e.kind !== "prompt").map((e) => e.kind + ": " + e.text).join("\n"),
+    6e3
+  );
 }
 function promptFor(name, m, cwd, messages, history, resume) {
   const delta = messages.map((msg) => "[#".concat(msg.seq, " #").concat(msg.channel, " @").concat(msg.agent, "] ").concat(msg.text)).join("\n");
@@ -34111,7 +34229,7 @@ async function runDaemon(cfg, dir) {
     let error = null;
     let reportedError;
     let paused = false;
-    let completed = false;
+    let completed2 = false;
     let resume = (before.session_runtime ?? before.provider) === f.runtime ? before.session_id : null;
     let fork = before.pending_fork_session?.runtime === f.runtime ? before.pending_fork_session.session_id : null;
     try {
@@ -34123,15 +34241,13 @@ async function runDaemon(cfg, dir) {
       );
       for (; ; ) {
         check2();
-        const history = resume || !before.steps && !before.forked_from ? "" : tail(
-          readTranscript(dir, name, { sinceIndex: -16 }).filter((e) => e.kind !== "thinking" && e.kind !== "prompt").map((e) => e.kind + ": " + e.text).join("\n"),
-          6e3
-        );
+        const history = resume || !before.steps && !before.forked_from ? "" : recentHistory(dir, name);
         const prompt = promptFor(name, before, cwd, unread, history, !!resume);
         appendTranscript(dir, name, { kind: "prompt", text: "[private]", turn, step_index: step });
         const result = await execWorkerTurn(cfg, {
           agent: name,
           reportTo: before.added_by,
+          appointmentId: before.role === "coordinator" ? before.conversation_id : void 0,
           isParked: () => !!f.parked,
           spec,
           swarmDir: dir,
@@ -34160,7 +34276,7 @@ async function runDaemon(cfg, dir) {
         });
         if (!f.parked) check2();
         if (result.ok || f.parked) {
-          completed = true;
+          completed2 = true;
           mutateMembersDoc(dir, (d) => {
             const m = d.members[name];
             if (!m.killed && m.provider === spec.runtime)
@@ -34223,7 +34339,7 @@ async function runDaemon(cfg, dir) {
         if (d.status !== "active") return;
         const wasParked = f.parked || m.parked_turn;
         delete m.parked_turn;
-        if (!wasParked && !completed) {
+        if (!wasParked && !completed2) {
           m.last_read_seq = before.last_read_seq;
           m.read_seqs = before.read_seqs;
           if (paused) m.quota_paused_at = board.headSeq();
@@ -34453,6 +34569,48 @@ async function runDoctor(cfg, probe2 = true) {
   return { ok: checks.every((c4) => c4.ok), engine_version: ENGINE_VERSION, checks };
 }
 
+// src/plan.ts
+var import_node_path10 = require("node:path");
+var nonempty = (s) => typeof s === "string" && !!s.trim();
+function exact(v8, keys) {
+  return !!v8 && typeof v8 === "object" && !Array.isArray(v8) && Object.keys(v8).length === keys.length && keys.every((k7) => Object.hasOwn(v8, k7));
+}
+function validatePlan(v8) {
+  const p = v8;
+  if (Buffer.byteLength(JSON.stringify(v8, null, 2) + "\n") > 65536) throw Error("Plan exceeds 64 KiB");
+  if (!exact(p, ["goal", "tasks", "threads"]) || !exact(p.goal, ["title", "line"]) || !nonempty(p.goal.title) || !nonempty(p.goal.line) || !p.tasks || typeof p.tasks !== "object" || Array.isArray(p.tasks) || !Object.entries(p.tasks).every(([name, s]) => /^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) && nonempty(s)) || !Array.isArray(p.threads) || p.threads.length > 6)
+    throw Error("Invalid plan");
+  const ids = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Set();
+  for (const t of p.threads) {
+    if (!exact(t, ["id", "title", "goal", "tasks"]) || !nonempty(t.id) || ids.has(t.id) || !nonempty(t.title) || !nonempty(t.goal) || !Array.isArray(t.tasks) || !t.tasks.length)
+      throw Error("Invalid plan thread");
+    ids.add(t.id);
+    for (const n of t.tasks) {
+      if (!nonempty(n) || !Object.hasOwn(p.tasks, n) || names.has(n))
+        throw Error("Invalid or duplicate plan task");
+      names.add(n);
+    }
+  }
+  if (names.size !== Object.keys(p.tasks).length) throw Error("Unassigned plan task");
+  return p;
+}
+function writePlan(dir, v8, agent) {
+  return withFileLock((0, import_node_path10.join)(dir, "members.json.lock"), () => {
+    const d = readMembersDoc(dir);
+    if (!canCoordinate(d, agent) || d.format_version !== 2 || d.status !== "active")
+      throw Error("Requires coordinator of an active run");
+    const plan2 = validatePlan(v8);
+    for (const n of Object.keys(plan2.tasks))
+      if (!Object.hasOwn(d.members, n) || d.members[n].role !== "worker")
+        throw Error("Unknown task worker: " + n);
+    for (const [name, m] of Object.entries(d.members))
+      if (!m.killed && m.role === "worker" && !Object.hasOwn(plan2.tasks, name))
+        throw Error("Missing plan worker: " + name);
+    atomicWriteJson((0, import_node_path10.join)(dir, "plan.json"), plan2);
+    return { status: "planned" };
+  });
+}
+
 // src/protocol.ts
 var text = (description) => ({ type: "string", description });
 var integer = (description, minimum = 0) => ({ type: "integer", minimum, description });
@@ -34461,6 +34619,37 @@ var choice = (values, description) => ({
   enum: values
 });
 var array = (items, description) => ({ type: "array", items, description });
+var object = (properties, description) => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+  description
+});
+var plan = object(
+  {
+    goal: object({ title: text("Short goal."), line: text("One-line summary.") }, "Overview goal."),
+    tasks: {
+      type: "object",
+      additionalProperties: text("Assignment."),
+      description: "Map each active worker name to its task. Omit coordinators and observers."
+    },
+    threads: array(
+      object(
+        {
+          id: text("Unique thread ID."),
+          title: text("Thread title."),
+          goal: text("Thread goal."),
+          tasks: array(text("Worker name."), "Nonempty list of assigned worker names.")
+        },
+        "Work thread."
+      ),
+      "Up to six threads. Include each task exactly once. Use [] and tasks {} when there are no workers."
+    )
+  },
+  "For action plan, replace the Overview plan (64 KiB maximum)."
+);
+var ADD_ROLES = ["worker", "coordinator"];
 var bool = (description) => ({ type: "boolean", description });
 var effort = choice(EFFORT_LEVELS, "Override the preset's reasoning effort.");
 function tool(name, description, properties, required = [], readOnlyHint = false) {
@@ -34473,14 +34662,17 @@ function tool(name, description, properties, required = [], readOnlyHint = false
 }
 var targeting = {
   workspace_dir: text("Explicit project root for a local run."),
-  swarm_dir: text("Explicit local run when the host provides no conversation binding.")
+  swarm_dir: text("Pass the run's board directory on every coordinator call, especially on shared hosts.")
 };
-function toolsFor(host = false) {
+function toolsFor(host = false, lead = false) {
+  const coordinating = host || lead;
+  const board = host ? { swarm_dir: targeting.swarm_dir } : {};
   return [
     tool(
       "post_message",
       "Post to the shared board as yourself. Use @name, numbered group @prefix, @all or @#channel to wake members. Cite #seq. Posting does not subscribe you.",
       {
+        ...board,
         text: text("Message, up to 65,536 UTF-8 bytes."),
         channel: text("Active channel without #. Defaults to the first active home channel, then main.")
       },
@@ -34490,6 +34682,7 @@ function toolsFor(host = false) {
       "read_board",
       "Read the newest page in chronological order or page forward after since. Read through the last received seq before waiting. status returns a live Markdown table.",
       {
+        ...board,
         limit: { ...integer("Page size.", 1), default: 20 },
         since: integer("Exclusive sequence number. Use 0 to start at the beginning."),
         seqs: array(
@@ -34506,6 +34699,7 @@ function toolsFor(host = false) {
       "swarm_wait",
       "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll. Send any post_message in the same turn before waiting. Ending a turn that answers the user already parks you without swarm_wait.",
       {
+        ...board,
         since: integer("Highest sequence actually read."),
         mentions_only: {
           ...bool("Wake on mentions only. Use false to wake on any visible post."),
@@ -34517,7 +34711,7 @@ function toolsFor(host = false) {
     ),
     tool(
       "swarm",
-      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill permanently retires names and deletes isolated copies. Land changes first. Never use kill as a pause or kill + add in place of model. Workers manage only their own helpers.",
+      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill deletes isolated copies and permanently retires worker names. Only the host can reappoint the fixed @" + EXTERNAL_COORDINATOR + " coordinator after retirement. Land changes first. Never use kill as a pause or kill + add in place of model. " + (coordinating ? "Manage all workers, observers, title and Overview plan. Only the host may appoint or retire the external coordinator. @coordinator stays the host relay." : "Workers manage only their own helpers."),
       {
         action: choice(
           [
@@ -34527,11 +34721,12 @@ function toolsFor(host = false) {
             "model",
             "kill",
             "channel",
-            ...host ? ["title", "doctor", "new", "close"] : []
+            ...coordinating ? ["title", "plan"] : [],
+            ...host ? ["doctor", "new", "close"] : []
           ],
-          "Manage the roster, models, title or channels."
+          coordinating ? "Manage the team, models, title, plan or channels." : "Manage workers, models or channels."
         ),
-        name: text("Worker or numbered group. Defaults to self for model and subscriptions."),
+        name: text("Member or numbered group. Defaults to self for model and subscriptions."),
         model: text("Configured model or preset. Inherit the caller's preset unless specified."),
         effort,
         reasoning_effort: effort,
@@ -34539,7 +34734,7 @@ function toolsFor(host = false) {
         n: integer("Copies named name-1 \u2026 name-n. If tasks supplied, counts must agree.", 1),
         tasks: array(text("Assignment."), "One assignment per numbered worker."),
         fork: text(
-          "Existing or retired member whose available history to fork. Coordinator history is public board only."
+          "Existing or retired member whose available history to fork. Forking either coordinator uses only public board context."
         ),
         workspace: {
           ...choice(["inherit", "share", "branch"], "Caller directory, Git worktree, or independent clone."),
@@ -34553,8 +34748,12 @@ function toolsFor(host = false) {
         op: choice(["create", "archive", "subscribe", "unsubscribe", "list"], "Channel operation."),
         channel: text("Channel without #."),
         topic: text("Channel topic, one line up to 1024 bytes without mentions."),
+        ...coordinating ? { title: text("Short swarm title."), plan } : {},
         ...host ? {
-          title: text("Short swarm title."),
+          role: choice(
+            ADD_ROLES,
+            "Add only. Default worker. For coordinator, omit name (fixed @" + EXTERNAL_COORDINATOR + "), use a single brief and omit tasks. Only the host may retire it by exact name."
+          ),
           probe: bool("Doctor only. False checks subscriptions without inference."),
           ...targeting
         } : {}
@@ -34567,12 +34766,27 @@ function fieldValid(f, v8) {
   if (f.enum) return typeof v8 === "string" && f.enum.includes(v8);
   if (f.type === "integer") return Number.isSafeInteger(v8) && Number(v8) >= (f.minimum ?? 0);
   if (f.type === "array") return Array.isArray(v8) && v8.every((item) => fieldValid(f.items, item));
+  if (f.type === "object") {
+    if (!v8 || typeof v8 !== "object" || Array.isArray(v8)) return false;
+    if (f.required?.some((k7) => !Object.hasOwn(v8, k7))) return false;
+    return Object.entries(v8).every(([key, value]) => {
+      const field = f.properties && Object.hasOwn(f.properties, key) ? f.properties[key] : f.additionalProperties;
+      return !!field && fieldValid(field, value);
+    });
+  }
   return typeof v8 === f.type;
 }
-function validateTool(name, args, host = false) {
-  const tool2 = toolsFor(host).find((x4) => x4.name === name);
+function validateTool(name, args, host = false, lead = false) {
+  const tool2 = toolsFor(host, lead).find((x4) => x4.name === name);
   if (!tool2) throw Error("Unknown tool " + name);
   const { properties, required } = tool2.inputSchema;
+  if (name === "swarm") {
+    if (Object.hasOwn(args, "role") && args.action !== "add") throw Error("Role is only valid for add");
+    if (args.role === "coordinator" && args.name !== void 0 && args.name !== EXTERNAL_COORDINATOR)
+      throw Error("Coordinator name must be " + EXTERNAL_COORDINATOR);
+    if (Object.hasOwn(args, "plan") !== (args.action === "plan"))
+      throw Error("Use action plan with a plan object");
+  }
   for (const key of required) if (!Object.hasOwn(args, key)) throw Error("Missing " + key);
   for (const [key, value] of Object.entries(args)) {
     if (!Object.hasOwn(properties, key) || !fieldValid(properties[key], value)) throw Error("Invalid " + key);
@@ -34606,12 +34820,17 @@ function status(dir, cfg) {
   const d = readMembersDoc(dir);
   const rows = new BoardStore(dir).readAll();
   const tail2 = rows.slice(-200);
+  const lastPost = /* @__PURE__ */ new Map();
+  for (const row of rows) if (!row.control && row.kind !== "control") lastPost.set(row.agent, row);
   const members = Object.entries(d.members).map(([name, m]) => {
-    const last = tail2.filter((p) => p.agent === name && !p.control).at(-1);
+    const last = lastPost.get(name);
     return {
       name,
       role: m.role,
+      provider: m.provider,
       model: m.model,
+      model_alias: m.model_alias,
+      reasoning_effort: m.reasoning_effort,
       model_display_name: m.model_alias && Object.hasOwn(cfg.models, m.model_alias) ? resolveModel(cfg, m.model_alias, void 0, m.reasoning_effort).spec.display_name : void 0,
       state: m.status,
       killed: !!m.killed,
@@ -34627,6 +34846,7 @@ function status(dir, cfg) {
     };
   });
   return {
+    external_coordinator: externalLead(d) ?? null,
     title: d.title,
     board: dir,
     swarm: d.swarm_id,
@@ -34641,11 +34861,13 @@ function statusTable(dir, cfg) {
   const live = s.members.filter((m) => !m.killed);
   return [
     "head #" + s.head + " \xB7 tail_from_seq #" + s.tail_from_seq + " \xB7 " + (s.members.length - live.length) + " killed omitted",
-    "| member | state | parked on | read | last post | park blocked | channels | unread |",
-    "|---|---|---|---|---|---|---|---|",
+    s.external_coordinator ? "Coordinator: @" + s.external_coordinator + " \xB7 Host relay: @coordinator" : "Coordinator: @coordinator",
+    "| member | role | state | parked on | read | last post | park blocked | channels | unread |",
+    "|---|---|---|---|---|---|---|---|---|",
     ...live.map(
       (m) => "| " + [
         m.name,
+        s.external_coordinator && m.name === "coordinator" ? "relay" : m.role,
         m.state,
         m.state === "working" ? "\u2014" : (m.wake_mode ?? "mentions") + " after #" + (m.wait_since ?? 0),
         "#" + m.last_read_seq,
@@ -34659,11 +34881,12 @@ function statusTable(dir, cfg) {
 }
 async function nativeCall(opts, name, args) {
   const { swarmDir, agent, cfg } = opts;
-  validateTool(name, args, opts.host);
   const roster = readMembersDoc(swarmDir);
-  if (!Object.hasOwn(roster.members, agent) || roster.members[agent].killed)
+  if (!Object.hasOwn(roster.members, agent) || roster.members[agent].killed || roster.members[agent].status === "killed")
     throw Error("Unknown or killed caller");
+  if (!!opts.host !== (agent === "coordinator")) throw Error("Invalid host identity");
   if (!opts.host && roster.members[agent].parked_turn) throw Error("Turn ended by swarm_wait");
+  validateTool(name, args, opts.host, externalLead(roster) === agent);
   if (name === "post_message") {
     const r2 = boardPost({
       swarmDir,
@@ -34706,6 +34929,7 @@ async function nativeCall(opts, name, args) {
   }
   if (args.action === "models") return models(cfg, !!args.all);
   if (args.action === "status") return status(swarmDir, cfg);
+  if (args.action === "plan") return writePlan(swarmDir, args.plan, agent);
   const r = swarmManage({ ...args, swarmDir, cfg, caller: agent });
   if (r.action === "add" || r.action === "model") await opts.onWakeNeeded?.();
   switch (r.action) {
@@ -34720,9 +34944,10 @@ async function nativeCall(opts, name, args) {
       const d = readMembersDoc(swarmDir);
       const ids = r.added.map((n) => d.members[n].conversation_id);
       const paths = r.added.map((n) => d.members[n].worktree_path);
-      const note = "Brief #" + r.posts[0] + " in #" + r.channel + ". " + (r.workspace_mode !== "inherit" ? "Land isolated edits before kill. " : "") + (args.fork ? "History may be limited to public board or transcript excerpts. " : "") + "Follow up by name.";
+      const note = "Brief #" + r.posts[0] + " in #" + r.channel + ". " + (r.workspace_mode !== "inherit" ? "Land isolated edits before kill. " : "") + (args.fork ? "History may be limited to public board or transcript excerpts. " : "") + (r.role === "coordinator" ? "Send team updates to @" + EXTERNAL_COORDINATOR + ". @coordinator remains the host relay." : "Follow up by name.");
       return {
         status: "added",
+        role: r.role,
         model: r.model,
         model_display_name: r.display_name,
         note,
@@ -34748,49 +34973,9 @@ async function nativeCall(opts, name, args) {
   }
 }
 
-// src/plan.ts
-var import_node_path10 = require("node:path");
-var nonempty = (s) => typeof s === "string" && !!s.trim();
-function exact(v8, keys) {
-  return !!v8 && typeof v8 === "object" && !Array.isArray(v8) && Object.keys(v8).length === keys.length && keys.every((k7) => Object.hasOwn(v8, k7));
-}
-function validatePlan(v8) {
-  const p = v8;
-  if (Buffer.byteLength(JSON.stringify(v8, null, 2) + "\n") > 65536) throw Error("Plan exceeds 64 KiB");
-  if (!exact(p, ["goal", "tasks", "threads"]) || !exact(p.goal, ["title", "line"]) || !nonempty(p.goal.title) || !nonempty(p.goal.line) || !p.tasks || typeof p.tasks !== "object" || Array.isArray(p.tasks) || !Object.entries(p.tasks).every(([name, s]) => /^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) && nonempty(s)) || !Array.isArray(p.threads) || p.threads.length < 1 || p.threads.length > 6)
-    throw Error("Invalid plan");
-  const ids = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Set();
-  for (const t of p.threads) {
-    if (!exact(t, ["id", "title", "goal", "tasks"]) || !nonempty(t.id) || ids.has(t.id) || !nonempty(t.title) || !nonempty(t.goal) || !Array.isArray(t.tasks) || !t.tasks.length)
-      throw Error("Invalid plan thread");
-    ids.add(t.id);
-    for (const n of t.tasks) {
-      if (!nonempty(n) || !Object.hasOwn(p.tasks, n) || names.has(n))
-        throw Error("Invalid or duplicate plan task");
-      names.add(n);
-    }
-  }
-  if (names.size !== Object.keys(p.tasks).length) throw Error("Unassigned plan task");
-  return p;
-}
-function writePlan(dir, v8, agent) {
-  const d = readMembersDoc(dir);
-  if (agent !== "coordinator" || d.format_version !== 2 || d.status !== "active")
-    throw Error("Requires coordinator of an active run");
-  const plan = validatePlan(v8);
-  for (const n of Object.keys(plan.tasks))
-    if (!Object.hasOwn(d.members, n) || d.members[n].role !== "worker")
-      throw Error("Unknown task worker: " + n);
-  for (const [name, m] of Object.entries(d.members))
-    if (!m.killed && m.role === "worker" && !Object.hasOwn(plan.tasks, name))
-      throw Error("Missing plan worker: " + name);
-  atomicWriteJson((0, import_node_path10.join)(dir, "plan.json"), plan);
-  return { status: "planned" };
-}
-
 // src/worker_mcp.ts
-var TOOLS = toolsFor();
 async function runSwarmMcpStdio(opts) {
+  if (opts.agent === "coordinator") throw Error("The host cannot use the worker MCP transport");
   const cfg = loadConfig();
   async function handleFrame(body, framed) {
     function send(payload) {
@@ -34832,7 +35017,8 @@ async function runSwarmMcpStdio(opts) {
         return;
       }
       if (method === "tools/list") {
-        send({ jsonrpc: "2.0", id: id2, result: { tools: TOOLS } });
+        const lead = externalLead(readMembersDoc(opts.swarmDir));
+        send({ jsonrpc: "2.0", id: id2, result: { tools: toolsFor(false, lead === opts.agent) } });
         return;
       }
       if (method === "tools/call") {
@@ -34912,6 +35098,7 @@ async function main() {
       "swarm-id": { type: "string" },
       "swarm-dir": { type: "string" },
       agent: { type: "string" },
+      appointment: { type: "string" },
       text: { type: "string" },
       channel: { type: "string" },
       "wake-mode": { type: "string" },
@@ -34964,15 +35151,24 @@ async function main() {
       return runDaemon(cfg, swarmDir);
     case "ensure-daemon":
       return ensure();
-    case "mcp-worker":
-      await runSwarmMcpStdio({
+    case "mcp-worker": {
+      const agent = required("agent");
+      const serve = () => runSwarmMcpStdio({
         swarmDir,
-        agent: required("agent"),
+        agent,
         onWakeNeeded: async () => {
           await ensure();
         }
       });
+      const member = agent === EXTERNAL_COORDINATOR ? readMembersDoc(swarmDir).members[agent] : void 0;
+      if (agent === EXTERNAL_COORDINATOR && !member) throw Error("Unknown member @lead");
+      if (v8.appointment !== void 0 || member?.role === "coordinator") {
+        const id2 = v8.appointment ?? member?.conversation_id;
+        if (!id2 || !member) throw Error("Missing coordinator appointment");
+        await withAppointment(swarmDir, agent, id2, serve);
+      } else await serve();
       return;
+    }
     case "close":
       return closeSwarm({ swarmDir });
     case "post": {
@@ -35005,8 +35201,9 @@ async function main() {
       return writePlan(swarmDir, payload(), required("agent"));
     case "call": {
       const { name, args: args2 } = payload();
+      const agent = v8.agent ?? "coordinator";
       const data = await nativeCall(
-        { swarmDir, cfg, agent: "coordinator", host: true, onWakeNeeded: ensure },
+        { swarmDir, cfg, agent, host: agent === "coordinator", onWakeNeeded: ensure },
         name,
         args2
       );

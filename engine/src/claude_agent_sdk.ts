@@ -1,4 +1,4 @@
-import { rolePrompt } from "./roles";
+import { rolePrompt, workerToolArgs } from "./roles";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   query,
@@ -96,13 +96,14 @@ export function buildClaudeSdkOptions(cfg: EngineConfig, turn: Turn, extras: Sdk
     ...options,
     ...(resume && { resume }),
     ...(turn.forkSessionId && { forkSession: true }),
-    systemPrompt: { type: "preset", preset: "claude_code", append: rolePrompt(cfg, turn) },
+    // A resumed session can acquire a new lead or be forked for a different role.
+    systemPrompt: { type: "preset", preset: "claude_code", append: rolePrompt(cfg, turn), snapshot: false },
     skills: "all",
     mcpServersDelivery: "argv",
     mcpServers: {
       swarm_board: {
         command: process.execPath,
-        args: [cfg.cliBundle, "mcp-worker", "--swarm-dir", turn.swarmDir, "--agent", turn.agent],
+        args: workerToolArgs(cfg, turn),
       },
     },
     // Bare allowedTools entries would shadow this callback.

@@ -1,4 +1,5 @@
 import { beeImg, tcol, hexBG, spriteTag, paintSprites, snapBees } from "./pixel_bee";
+import { coordinator, donePost } from "./swarm_model";
 import { fitHive } from "./render_hive";
 import { framesOf, loadFrame, loadStrip, closeStrip } from "./reel";
 export const Hive = {};
@@ -30,7 +31,6 @@ const COPY_UI = {
   expand: "Open full timeline",
   none_blocked: "Nothing blocked",
   needs: "Needs you",
-  waiting: "Waiting on @coordinator",
   stuck: "Stuck",
   none_waiting: "Nothing waiting",
   none_stuck: "Nothing stuck",
@@ -44,7 +44,12 @@ const COPY_UI = {
 // needs the user. toModel sets each attention item's `wait` to
 // 'you' | 'coordinator' | 'issue'.
 const ISSUE_KINDS = new Set(["failure", "stuck", "error"]);
-const waitOn = (n) => `Waiting on @${n}`;
+// "coordinator" is the one crowned tile in the internal layout. Keep a
+// separate key for relay posts so they cannot overwrite its preview or close it.
+const slot = (n, lead = Hive.leadName || "coordinator") =>
+  n === lead ? "coordinator" : n === "coordinator" ? "~relay" : n;
+const address = (n) => n === "coordinator" ? Hive.leadName || n : n === "~relay" ? "coordinator" : n;
+const waitOn = (n) => `Waiting on @${address(n)}`;
 // Short copy the narrator writes next to each item (view.json `short` and `now`).
 function copy() {
   const a = (Hive || {}).viewCopy || {};
@@ -52,7 +57,7 @@ function copy() {
 }
 function ui(k) {
   const c = copy().ui || {};
-  return c[k] || COPY_UI[k];
+  return c[k] || (k === "waiting" ? esc(waitOn("coordinator")) : COPY_UI[k]);
 }
 function clipWords(s, n) {
   s = String(s || "")
@@ -119,7 +124,7 @@ function workerBadges(owners, max, sc) {
     .map((n) => {
       const m = sc && sc.members && sc.members[n];
       const st = sc && !sc.finished && m && !m.killed && m.status === "working" ? "working" : "landed";
-      return `<span class="o2-wchip bee" title="@${esc(n)}">${spriteTag(n, st)}<span>${esc(n)}</span></span>`;
+      return `<span class="o2-wchip bee" title="@${esc(address(n))}">${spriteTag(n, st)}<span>${esc(address(n))}</span></span>`;
     })
     .join("")}${extra > 0 ? `<span class="o2-wchip more">+${extra}</span>` : ""}</span>`;
 }
@@ -534,7 +539,7 @@ function threadsView(sc, TM) {
             ? `<span class="o2-askon">${esc(waitOn("coordinator"))}</span>`
             : "";
         // Opens the cited post on the Board (pane.js handles data-ov-seq), else the member it is from.
-        return `<button type="button" class="o2-ask ${a.wait === "issue" ? "issue" : ""}" ${a.post ? `data-ov-seq="${a.post}"` : `data-open-member="${esc(a.from)}"`}><span class="o2-askd" aria-hidden="true"></span><span class="o2-askb"><b>${esc(c.title)}</b><span class="o2-askl">${esc(c.line)}</span>${on}</span></button>`;
+        return `<button type="button" class="o2-ask ${a.wait === "issue" ? "issue" : ""}" ${a.post ? `data-ov-seq="${a.post}"` : `data-open-member="${esc(address(a.from))}"`}><span class="o2-askd" aria-hidden="true"></span><span class="o2-askb"><b>${esc(c.title)}</b><span class="o2-askl">${esc(c.line)}</span>${on}</span></button>`;
       })
       .join("");
     const tasks = r.ws
@@ -688,7 +693,7 @@ function membersView(sc) {
   const searchIcon = `<svg class="icon" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.25 10.25 3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
   const topBar = `${sourceChip(sc.source)}<div class="o2-mtop">
     <label class="o2-msearch">${searchIcon}<input type="search" class="o2-msin" placeholder="Search members" aria-label="Search members" autocomplete="off" value="${esc(state.o2mq || "")}"></label>
-    <button type="button" id="manage-workers" aria-label="External workers" title="External workers" aria-expanded="false" aria-controls="worker-drawer" aria-haspopup="dialog" class="icon-btn">
+    <button type="button" id="manage-workers" aria-label="External agents" title="External agents" aria-expanded="false" aria-controls="worker-drawer" aria-haspopup="dialog" class="icon-btn">
       <svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h3m3 0h6M2 11h6m3 0h3"/><circle cx="6.5" cy="5" r="1.5"/><circle cx="9.5" cy="11" r="1.5"/></svg>
     </button>
   </div>`;
@@ -706,7 +711,8 @@ function membersView(sc) {
     const isCoord = n === "coordinator";
     const st = sc.finished || x.killed ? "parked" : x.status;
     const metaParts = [];
-    const mod = fmtMod(x.model);
+    const external = isCoord && x.rawName !== "coordinator";
+    const mod = external ? x.model : fmtMod(x.model);
     if (mod) metaParts.push(mod);
     if (x.last && x.last.seq) metaParts.push("#" + x.last.seq);
     else if (x.posts) metaParts.push(x.posts + (x.posts === 1 ? " post" : " posts"));
@@ -719,7 +725,9 @@ function membersView(sc) {
           ? `<span class="o2-mstat warn">${ui("needs")}</span>`
           : st === "working"
             ? `<span class="o2-mstat info">Coordinator · Working</span>`
-            : `<span class="o2-mstat">Coordinator</span>`;
+            : external
+              ? `<span class="o2-mstat">Coordinator · ${esc(x.runStatus === "stopped" ? "Stopped" : "Waiting")}</span>`
+              : `<span class="o2-mstat">Coordinator</span>`;
     } else if (x.killed) {
       statTag = x.title
         ? `<span class="o2-mstat">${esc(x.title)}</span>`
@@ -748,7 +756,7 @@ function membersView(sc) {
     }
 
     const wsMode = x.workspace_mode && x.workspace_mode !== "inherit" ? x.workspace_mode : "";
-    const hay = `${n} ${n} ${x.title || ""} ${x.model || ""} ${wsMode} ${x.workspace || ""} ${bodyLine || ""} ${st}`;
+    const hay = `${x.rawName || n} ${n} ${x.runStatus || ""} ${x.title || ""} ${x.model || ""} ${wsMode} ${x.workspace || ""} ${bodyLine || ""} ${st}`;
     // A working member's live step, set apart from the last-post fallback.
     // toModel sets `live` only for members still at work (and the
     // coordinator, which an unattributed ask marks needs_you).
@@ -760,13 +768,13 @@ function membersView(sc) {
         ? `<div class="o2-mnow">${esc(bodyLine)}</div>`
         : "";
     const openAttr = `data-open-member="${esc(x.rawName || n)}"`;
-    const cls = `o2-mrow bees ${st} ${hasIssue ? "issue" : ""} ${x.killed ? "retired" : ""} ${isCoord ? "coord" : ""}`;
+    const cls = `o2-mrow bees ${st} ${hasIssue ? "issue" : ""} ${x.killed ? "retired" : ""} ${isCoord ? "coord" : ""}${external ? " delegated" : ""}`;
 
     return `<article class="${cls}" ${openAttr} data-mhay="${esc(hay)}">
       ${leftBeeTile(n, x)}
       <div class="o2-mcol">
         <header class="o2-mhead">
-          <span class="o2-mwho"><span class="o2-mauth">@${esc(isCoord ? "coordinator" : n)}</span>${statTag}</span>
+          <span class="o2-mwho"><span class="o2-mauth">@${esc(x.rawName || n)}</span>${statTag}</span>
           <span class="o2-mright">${meta ? `<span class="o2-mts">${esc(meta)}</span>` : ""}</span>
         </header>
         ${showRoleSub ? `<div class="o2-mrole">${esc(x.title)}</div>` : ""}
@@ -898,13 +906,13 @@ function overviewView(sc, el) {
   const allTile = `<button class="o2-m all ${who ? "" : "on"}" aria-pressed="${!who}" title="All workers" data-o2who=""><span class="o2-tile sm all bees">${swarmArt}</span><span>All</span></button>`;
   const team = `<section class="o2-team">
     <h3 class="o2-h">${ui("team")}</h3>
-    <div class="o2-lead">${tile("coordinator", "lg")}<div class="o2-lb"><b>${ui("lead")}</b>${lead.live && !sc.finished ? `<p class="o2-live" title="${esc(liveTip(lead.live))}">${liveText(lead.live, memberLine("coordinator", lead))}</p>` : `<p>${esc(memberLine("coordinator", lead))}</p>`}</div></div>
+    <div class="o2-lead">${tile("coordinator", "lg")}<div class="o2-lb"><b>${ui("lead")}${lead.rawName && lead.rawName !== "coordinator" ? ` · @${esc(lead.rawName)}` : ""}</b>${lead.live && !sc.finished ? `<p class="o2-live" title="${esc(liveTip(lead.live))}">${liveText(lead.live, memberLine("coordinator", lead))}</p>` : `<p>${esc(memberLine("coordinator", lead))}</p>`}</div></div>
     ${crew.length ? `<div class="o2-crew" role="group" aria-label="Filter by worker">${allTile}${shown.map(([n, x]) => `<button class="o2-m ${sc.finished ? "" : x.status} ${who === n ? "on" : ""}" aria-pressed="${who === n}" title="${esc(n)}: ${esc(memberLine(n, x))}" data-o2who="${esc(n)}">${tile(n, "sm")}<i class="o2-st" aria-hidden="true"></i><span>@${esc(n)}</span></button>`).join("")}${extra > 0 ? `<button class="o2-m more" id="o2More"><span class="o2-tile sm plus">+${extra}</span><span>&nbsp;</span></button>` : ""}</div>` : ""}
   </section>`;
 
   const card = (it) => {
     const c = itemCopy(it.id, it.title, it.line, it.full);
-    return `<div class="o2-card">${tile(it.owner, "md")}<div class="o2-cb"><b>${esc(c.title)}</b><p>${esc(c.line)}</p><div class="o2-who">@${esc(it.owner)}</div></div></div>`;
+    return `<div class="o2-card">${tile(it.owner, "md")}<div class="o2-cb"><b>${esc(c.title)}</b><p>${esc(c.line)}</p><div class="o2-who">@${esc(address(it.owner))}</div></div></div>`;
   };
   const branch = (k, list, none, limit) => {
     const lim = state["o2" + k] ? list.length : limit;
@@ -976,7 +984,8 @@ function overviewView(sc, el) {
     return `<div class="o2">${sourceChip(sc.source, true)}${stallBanner(sc)}${needs.length ? branch("needs", needs, "none_needs", 3) : ""}${waiting.length ? branch("waiting", waiting, "none_waiting", 3) : ""}${stuck.length ? branch("stuck", stuck, "none_stuck", 3) : ""}${runningCard(sc, run, "", "", "") || branch("running", running, "none_running", 3)}${progressCard(sc, tot, done, queued, null, needs.length, waitChips(waits, stuck.length))}${reelCard(sc)}${team}</div>`;
   }
   const v = threadsView(sc, TM || { goal: sc.goal, threads: [] });
-  return `<div class="o2">${sourceChip(sc.source, true)}${stallBanner(sc)}${v.goal}${v.running}${v.progress}${v.reel}<section class="o2-threads"><h3 class="o2-h">${ui("threads")}</h3>${v.threads}</section>${team}</div>`;
+  const threads = v.threads ? `<section class="o2-threads"><h3 class="o2-h">${ui("threads")}</h3>${v.threads}</section>` : "";
+  return `<div class="o2">${sourceChip(sc.source, true)}${stallBanner(sc)}${v.goal}${v.running}${sc.workstreams.length ? v.progress : ""}${v.reel}${threads}${team}</div>`;
 }
 
 /* ---------- render ---------- */
@@ -985,6 +994,7 @@ function render(el, view) {
   if (!sc) return;
   const v = view === "cards" ? "cards" : "overview";
   const active = document.activeElement;
+  const focused = active && el.contains(active) ? active : null;
   const typing =
     active && active.classList && active.classList.contains("o2-msin") && el.contains(active)
       ? { start: active.selectionStart, end: active.selectionEnd }
@@ -994,12 +1004,22 @@ function render(el, view) {
   paintSprites(el);
   requestAnimationFrame(() => snapBees(el));
   bind(el);
+  const manage = el.querySelector("#manage-workers");
+  if (manage) manage.setAttribute("aria-expanded", String(!!$("#worker-drawer")?.open));
   if (typing) {
     const inp = el.querySelector(".o2-msin");
     if (inp) {
       inp.focus({ preventScroll: true });
       inp.setSelectionRange(typing.start, typing.end);
     }
+  } else if (focused) {
+    // A disclosure re-renders the cards. Find that same control by its
+    // stable task/member key so keyboard navigation can continue there.
+    const key = ["data-o2", "data-o2t", "data-o2who", "data-open-member", "id"].find((attr) =>
+      focused.hasAttribute(attr),
+    );
+    if (key)
+      el.querySelector(`[${key}="${CSS.escape(focused.getAttribute(key))}"]`)?.focus({ preventScroll: true });
   }
 }
 
@@ -1320,9 +1340,9 @@ function toModel(snap) {
     return !!(m && (m.roleWorker || m.narrator)) || /^(?:narrator|monitor)(?:-\d+)?$/.test(n);
   };
   const isMonitor = (a) => byName.get(a)?.role === "monitor" || /^monitor(-\d+)?$/.test(a);
-  const leadM = snap.members.find((m) => m.role === "coordinator");
+  const leadM = coordinator(snap.members);
   const L = leadM ? leadM.name : "coordinator";
-  const key = (n) => (n === L ? "coordinator" : n);
+  const key = (n) => slot(n, L);
   Hive.leadName = L;
   const idx = syncMsgIndex(snap, L, isRole, isMonitor, key);
   P = idx.P;
@@ -1347,11 +1367,13 @@ function toModel(snap) {
               goal: t.goal || "",
               workstreams: t.tasks
                 .filter((n) => typeof n === "string")
-                .map((n) => (n === L ? "coordinator" : n)),
+                .map(key),
             })),
         }
       : {});
-  const team = snap.members.filter((m) => !m.roleWorker && !m.narrator);
+  const team = snap.members.filter(
+    (m) => !m.roleWorker && !m.narrator && (m.role !== "coordinator" || m === leadM),
+  );
   const cleanPath = (str) =>
     String(str || "").replace(
       /(?:~\/\.gemini\/[\w.-]+\/brain|\/(?:usr\/local\/google\/home|google\/src\/cloud))\/[^\s`'")]+/g,
@@ -1429,7 +1451,7 @@ function toModel(snap) {
       };
     });
   (Array.isArray(snap.systemAttention) ? snap.systemAttention : []).forEach((s) => {
-    if (s && s.member && !isRole(s.member))
+    if (s && s.member && !isRole(s.member) && key(s.member) !== "~relay")
       attention.push({
         id: String(s.id || `sys-${s.member}-${s.kind}`),
         sys: true,
@@ -1464,7 +1486,7 @@ function toModel(snap) {
     });
     if (vj.now && typeof vj.now === "object")
       Object.entries(vj.now).forEach(([n, v]) => {
-        if (typeof v === "string") members[n === L ? "coordinator" : n] = v.slice(0, 48);
+        if (typeof v === "string") members[key(n)] = v.slice(0, 48);
       });
     Hive.viewCopy = { items, members, lead: members.coordinator ? { doing: members.coordinator } : {} };
   })();
@@ -1492,7 +1514,7 @@ function toModel(snap) {
     !attention.some((a) => a.sys) &&
     !!lastP &&
     lastP.a === "coordinator" &&
-    /^(@[A-Za-z0-9_-]+[\s,:–—-]*)*(?:\*\*|\*|`|_)?\[done\]/i.test(lastP.x);
+    donePost(lastP.x);
   const needsYou = new Set(closed ? [] : askByFrom.keys());
   const members = {};
   team.forEach((m) => {
@@ -1543,7 +1565,7 @@ function toModel(snap) {
             (q.via_channel || []).some((t) => key(t) === n) ||
             (q.all && !isRole(q.agent))
           ) {
-            return { s: q.seq, a: key(q.agent), x: stripLead(cleanText(q.text)) };
+            return { s: q.seq, a: q.agent, x: stripLead(cleanText(q.text)) };
           }
         }
         return null;
@@ -1579,6 +1601,7 @@ function toModel(snap) {
     const issue = !m.killed ? issueByFrom.get(n) || null : null;
     members[n] = {
       rawName: m.name,
+      runStatus: m.status,
       role: m.role,
       title:
         n === "coordinator"
@@ -1635,7 +1658,7 @@ function toModel(snap) {
   // once the coordinator closes the swarm with [done]), is done;
   // parked after an interim post is in review; waiting on a peer is blocked;
   // only a worker that has not started yet is up next.
-  const isDonePost = (lp) => !!(lp && /^(@[A-Za-z0-9_-]+[\s,:–—-]*)*(?:\*\*|\*|`|_)?\[done\]/i.test(lp.x));
+  const isDonePost = (lp) => !!(lp && donePost(lp.x));
   const finished = closed;
   const STATES = ["queued", "active", "blocked", "review", "done", "failed"];
   const parseProg = (w) => {
@@ -1667,7 +1690,9 @@ function toModel(snap) {
       return {
         id: w.id || "w" + i,
         title: String(w.title).slice(0, 120),
-        owners: (Array.isArray(w.owners) ? w.owners : []).filter((o) => byName.has(o) && !isRole(o)).map(key),
+        owners: (Array.isArray(w.owners) ? w.owners : [])
+          .filter((o) => byName.has(o) && !isRole(o) && (byName.get(o).role !== "coordinator" || o === L))
+          .map(key),
         state: rawState === "failed" ? "blocked" : rawState,
         rawState,
         progress: parseProg(w),
@@ -1822,7 +1847,7 @@ function toModel(snap) {
           }
         : { label: finished ? "Done" : "In progress", index: 1, total: 1 },
     done,
-    total: workstreams.length || 1,
+    total: workstreams.length,
     as_of: head,
     board_head: head,
     now: nowIso,
@@ -1835,13 +1860,14 @@ function toModel(snap) {
       snap.builtinOverview === true &&
       !finished &&
       !narratorView &&
+      !(plan && !hasLiveWorkers) &&
       !attention.length &&
       !stall &&
       (idx.lastByAgent.size === 0 || (idx.lastByAgent.size === 1 && idx.lastByAgent.has("coordinator"))),
     workerStarted: team.some((m) => m.role !== "coordinator" && m.steps),
     latest: lastP
-      ? { agent: lastP.a, seq: lastP.s, time: lastP.t, text: lastP.x }
-      : { agent: "coordinator", seq: 0, time: nowIso, text: "" },
+      ? { agent: address(lastP.a), seq: lastP.s, time: lastP.t, text: lastP.x }
+      : { agent: L, seq: 0, time: nowIso, text: "" },
     attention,
     workstreams,
     members,
@@ -2164,20 +2190,21 @@ function hiveDraw() {
   const allDone = hs.done ? cells.reduce((a, c) => a + c.done, 0) : sc.done,
     allTot = hs.done ? cells.reduce((a, c) => a + c.total, 0) : sc.total;
   const you = hs.st.coordinator && hs.st.coordinator.st === "needs";
+  const hubStatus = you ? ui("needs") : !allTot ? (sc.finished ? ui("done") : "No tasks") : `${allDone} of ${allTot} done`;
   cell(
     ox,
     oy,
     allTot ? allDone / allTot : 0,
     mode === "tiny" ? "hub" : "",
-    `Coordinator · ${allDone} of ${allTot} done${you ? " · " + ui("needs") : ""}`,
+    `Coordinator · @${sc.members.coordinator.rawName} · ${hubStatus}`,
     -1,
   );
   if (mode === "full") {
     pos.coordinator = { x: ox, y: oy - R * 0.12, size: "q" };
-    textSvg += `<text class="hv-t" x="${ox}" y="${(oy + R * 0.44).toFixed(1)}">Coordinator</text><text class="hv-n${you ? " warn" : ""}" x="${ox}" y="${(oy + R * 0.44 + 15).toFixed(1)}">${you ? ui("needs") : `${allDone} of ${allTot} done`}</text>`;
+    textSvg += `<text class="hv-t" x="${ox}" y="${(oy + R * 0.44).toFixed(1)}">Coordinator</text><text class="hv-n${you ? " warn" : ""}" x="${ox}" y="${(oy + R * 0.44 + 15).toFixed(1)}">${esc(hubStatus)}</text>`;
   } else if (mode === "mid") {
     pos.coordinator = { x: ox, y: oy - 6, size: "m" };
-    textSvg += `<text class="hv-n sm${you ? " warn" : ""}" x="${ox}" y="${(oy + R * 0.62).toFixed(1)}">${you ? ui("needs") : `${allDone}/${allTot}`}</text>`;
+    textSvg += `<text class="hv-n sm${you ? " warn" : ""}" x="${ox}" y="${(oy + R * 0.62).toFixed(1)}">${you || !allTot ? esc(hubStatus) : `${allDone}/${allTot}`}</text>`;
   } else pos.coordinator = { x: ox, y: oy, size: R >= 26 ? "m" : "xs" };
   cells.forEach((c, k) => {
     const [q, r] = slots[k],
@@ -2414,8 +2441,8 @@ function hiveDraw() {
   // Bees keep their element from one draw to the next, so they fly to a new cell.
   const label = (s) =>
     ({
-      working: s.who ? `Working for @${s.who}` : "Working",
-      wait: `Waiting on @${s.who}`,
+      working: s.who ? `Working for @${address(s.who)}` : "Working",
+      wait: waitOn(s.who),
       needs: ui("needs"),
       issue: "Stuck",
       done: "Done",
@@ -2454,7 +2481,7 @@ function hiveDraw() {
     const [w, h] = { q: [66, 54], m: [44, 36], xs: [22, 18] }[size];
     b.style.transform = `translate(${Math.round(pos[n].x - w / 2)}px,${Math.round(pos[n].y - h / 2)}px)`;
     const what = label(s);
-    const tip = `@${n}${x.title && !queen ? " · " + x.title : ""}${what ? " · " + what : ""}`;
+    const tip = `@${x.rawName || n}${x.title && (!queen || x.rawName !== n) ? " · " + x.title : ""}${what ? " · " + what : ""}`;
     b.title = tip;
     b.setAttribute("aria-label", tip);
   });
@@ -2580,7 +2607,7 @@ function hiveMap(snap, el, opts) {
             .elementsFromPoint(e.clientX, e.clientY)
             .find((x) => x.classList && x.classList.contains("hv-cell")));
       if (b && !c) {
-        if (hooks().member) hooks().member(b.dataset.n);
+        if (hooks().member) hooks().member(address(b.dataset.n));
         return;
       }
       if (c && hv.dataset.size === "tiny") {
@@ -2702,16 +2729,16 @@ Object.assign(Hive, {
   },
   // Agent color shared with the Board avatars, so a name has one color everywhere.
   colorOf(n) {
-    return tcol(n === (Hive.leadName || "coordinator") ? "coordinator" : n);
+    return tcol(slot(n));
   },
   // Board avatar: the member's bee on its tile color (the coordinator wears the crown).
   avatarHtml(name) {
-    const n = name === (Hive.leadName || "coordinator") ? "coordinator" : String(name || "?");
+    const n = slot(String(name || "?"));
     return `<span class="msg-av bee" style="${hexBG(n)}" aria-hidden="true"><img src="${beeImg(n)}" alt="" width="22" height="18"></span>`;
   },
   // The member's still bee as an image URL, for the mention graph's nodes.
   beeSrc(name) {
-    return beeImg(name === (Hive.leadName || "coordinator") ? "coordinator" : String(name || "?"));
+    return beeImg(slot(String(name || "?")));
   },
   // Draw the hive map into `el`; `opts.seq` steps back to that board post (null: live).
   map(snap, el, opts) {

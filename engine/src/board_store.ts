@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -313,9 +314,20 @@ export function saveMembersDoc(dir: string, d: MembersDoc) {
     feed_size: lstatSync(join(dir, "board.jsonl"), { throwIfNoEntry: false })?.size ?? 0,
   });
 }
+// Only the fixed external coordinator address can be reused. Pin an MCP
+// connection to its original appointment, including reads under the roster
+// lock. A slow call from a retired process must not mutate the new lead.
+const appointment = new AsyncLocalStorage<{ dir: string; agent: string; id: string }>();
+export function withAppointment<T>(dir: string, agent: string, id: string, fn: () => T): T {
+  return appointment.run({ dir, agent, id }, fn);
+}
+
 export function readMembersDoc(dir: string): MembersDoc {
   for (let attempt = 0; attempt < 4; attempt++) {
     const d = readDoc<MembersDoc & { revision?: string; feed_size?: number }>(dir, "members.json");
+    const binding = appointment.getStore();
+    if (binding && (binding.dir !== dir || d.members[binding.agent]?.conversation_id !== binding.id))
+      throw Error("External coordinator appointment has expired");
     let runtime: PrivateRuntime | undefined;
     if (d.revision) {
       const side = readJson<Sidecar>(join(dir, ".runtime.json"));

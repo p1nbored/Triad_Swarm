@@ -1,5 +1,7 @@
 import { ENGINE_VERSION, loadConfig } from "./config";
 import { toolsFor, nativeCall } from "./protocol";
+import { readMembersDoc } from "./board_store";
+import { externalLead } from "./lead";
 interface JsonRpcRequest {
   jsonrpc?: string;
   id?: string | number | null;
@@ -7,7 +9,6 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const TOOLS = toolsFor();
 export interface SwarmMcpServerOptions {
   swarmDir: string;
   agent: string;
@@ -15,6 +16,7 @@ export interface SwarmMcpServerOptions {
 }
 
 export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<number> {
+  if (opts.agent === "coordinator") throw Error("The host cannot use the worker MCP transport");
   const cfg = loadConfig();
   async function handleFrame(body: string, framed: boolean) {
     function send(payload: Record<string, unknown>) {
@@ -62,7 +64,8 @@ export async function runSwarmMcpStdio(opts: SwarmMcpServerOptions): Promise<num
       }
 
       if (method === "tools/list") {
-        send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+        const lead = externalLead(readMembersDoc(opts.swarmDir));
+        send({ jsonrpc: "2.0", id, result: { tools: toolsFor(false, lead === opts.agent) } });
         return;
       }
 

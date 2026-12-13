@@ -3,7 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { extractRefs, reconcileControls, wireMessage } from "../../engine/src/board_store";
 import { computeMemberBoardView, projectMessages } from "../../engine/src/channels";
 import { observer } from "../../engine/src/monitor";
-import type { BoardMessage, MembersDoc, MemberRecord } from "../../engine/src/types";
+import { safeEvent } from "../../engine/src/privacy";
+import type { BoardMessage, MembersDoc, MemberRecord, TranscriptEvent } from "../../engine/src/types";
 import type { SwarmFrame } from "./types";
 
 const ANCHOR = 64;
@@ -347,6 +348,40 @@ export function readTranscriptCached<T>(
   return NO_TRANSCRIPT;
 }
 
+// The open member drawer polls from the end of the last page. Keep only its
+// verified byte cursor and count of valid events. Unlike the activity summary,
+// the drawer cannot infer event offsets from step_index (forks, malformed rows).
+const drawerCursors = new Map<string, FileStat & Cursor & { total: number }>();
+export function readTranscriptPage(path: string, since: number, limit?: number) {
+  const s = statOf(path);
+  const hit = drawerCursors.get(path);
+  if (s.size < 0) {
+    drawerCursors.delete(path);
+    return { events: [], offset: 0, total: 0 };
+  }
+  const prev = hit && since >= hit.total ? hit : undefined;
+  if (prev && statKey(prev) === statKey(s)) return { events: [], offset: prev.total, total: prev.total };
+  const append = prev && s.size > prev.size && s.ino === prev.ino ? readAppendedTail(path, prev) : null;
+  const chunk = append ?? readAppendedTail(path);
+  if (!chunk) throw Error("Transcript unavailable");
+  const { completeBuf, ...cursor } = chunk;
+  const base = append ? prev!.total : 0;
+  const rows: TranscriptEvent[] = [];
+  for (const line of linesOf(completeBuf)) {
+    try {
+      rows.push(safeEvent(JSON.parse(line)));
+    } catch {
+      // Match the engine reader: malformed lines do not occupy a cursor.
+    }
+  }
+  const total = base + rows.length;
+  if (cursor.remBuf.length <= 65536) touch(drawerCursors, path, { ...cursor, total }, 64);
+  else drawerCursors.delete(path);
+  const offset = since < 0 ? Math.max(0, total + since) : Math.min(total, since);
+  const start = offset - base;
+  return { events: rows.slice(start, limit === undefined ? undefined : start + limit), total, offset };
+}
+
 export function postedFrames(doc: MembersDoc, rows: BoardMessage[], frames = new Map<string, SwarmFrame>()) {
   for (const p of rows) {
     const m = doc.members[p.agent];
@@ -444,6 +479,7 @@ function indexMessages(out: DerivedBoard, doc: MembersDoc, rows: BoardMessage[],
     out.latest.set(p.agent, p.seq);
     const direct = new Set([...p.mentions, ...(p.via_channel ?? [])]);
     for (const n of direct) out.latest.set("to:" + n, p.seq);
+    if (p.all && !isObserver(p.agent)) out.latest.set("to:all", p.seq);
     const member = out.members.get(p.agent);
     if (member) {
       member.posts++;
@@ -528,9 +564,20 @@ export function unreadFor(board: DerivedBoard, name: string, member: MemberRecor
   return { count, first: seqs[i] };
 }
 
-export function pinnedMessages(board: DerivedBoard, offset: number, frames: SwarmFrame[]) {
+export function pinnedMessages(board: DerivedBoard, offset: number, frames: SwarmFrame[], attention?: unknown) {
   if (!offset) return [];
   const seqs = frames.map((f) => f.seq);
+  // The narrator can change links without posting. Keep omitted attention
+  // citations and Board actions available for the overview and Hive cards.
+  const cite = (seq: unknown) => {
+    if (typeof seq === "string" && /^\d+$/.test(seq)) seq = Number(seq);
+    if (typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0) seqs.push(seq);
+  };
+  if (Array.isArray(attention)) for (const item of attention) {
+    if (Array.isArray(item?.refs)) for (const ref of item.refs) cite(ref?.seq);
+    if (Array.isArray(item?.actions))
+      for (const action of item.actions) if (action?.type === "board_post") cite(action.target);
+  }
   const key = JSON.stringify([offset, seqs]);
   if (board.pinned?.key === key) return board.pinned.rows;
   const pins = new Set([...board.pins, ...board.latest.values(), ...seqs]);

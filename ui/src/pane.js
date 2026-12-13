@@ -1,3 +1,4 @@
+import { coordinator, donePost } from "./swarm_model";
 import { Hive } from "./overview";
 import { esc, plural } from "./utils";
 import { ICON } from "./icons";
@@ -45,6 +46,8 @@ export function createPane(bridge, workers) {
     clampsDirty: false, // deferred "Show more" overflow check while hidden
     graphCache: null,
     graphHasPulse: false,
+    captionHtml: "",
+    scrollByTab: new Map(),
     // Lazy Raw tab payload fetched from the raw projection.
     loadedRaw: null,
     loadedRawKey: "",
@@ -103,6 +106,10 @@ export function createPane(bridge, workers) {
   // The App bridge writes the host's tokens onto :root. Mark the root light/dark
   // from --background's luminance so native controls and status hues follow.
   function syncScheme() {
+    // applyDocumentTheme synchronizes the host's explicit scheme. Inferring
+    // it again from a transparent or wide-gamut surface can invert it.
+    const scheme = document.documentElement.style.colorScheme;
+    if (scheme === "light" || scheme === "dark") return;
     const probe = document.createElement("span");
     probe.style.cssText = "position:absolute;visibility:hidden;color:var(--background, #f7f7f8)";
     document.documentElement.appendChild(probe);
@@ -404,7 +411,8 @@ export function createPane(bridge, workers) {
     wasHidden = false;
     if (!r.unchanged) {
       if (state.firstLoad) {
-        const tab = initial.tab ?? r.initial_tab;
+        const requested = initial.tab ?? r.initial_tab;
+        const tab = requested === "board" ? "feed" : requested;
         const idx = initial.replay ?? r.initial_replay;
         if (Number.isInteger(idx)) replay.idx = Math.max(0, idx);
         if (TABS.includes(tab)) selectTab(tab, false, true);
@@ -607,7 +615,8 @@ export function createPane(bridge, workers) {
     return (
       !r?.stale &&
       r.before === anchor.before &&
-      state.rosterKey === anchor.rosterKey &&
+      r.roster_key === anchor.rosterKey &&
+      state.msgRewriteRev === anchor.revision &&
       state.messagesOffset === anchor.before &&
       state.snap?.messages?.[0]?.seq === anchor.beforeSeq &&
       Array.isArray(r?.messages) &&
@@ -746,6 +755,7 @@ export function createPane(bridge, workers) {
     const anchor = {
       swarm: state.swarm,
       rosterKey: state.rosterKey,
+      revision: state.msgRewriteRev,
       before: state.messagesOffset,
       beforeSeq: s.messages[0].seq,
     };
@@ -909,6 +919,7 @@ export function createPane(bridge, workers) {
       }
     }
     state.snap = snap;
+    Hive.leadName = coordinator(snap.members)?.name || "coordinator";
     rebuildMemberIndex(snap.members || []);
     syncMessageIndex(snap.messages || [], rosterChanged);
     if (isDelta && state.messagesOffset > 0 && Array.isArray(rawSnap.pinnedMessages)) {
@@ -956,10 +967,12 @@ export function createPane(bridge, workers) {
   Hive.hooks = {
     members: () => selectTab("members", false, true),
     member(name) {
-      const m = memberOf(name === "coordinator" ? Hive.leadName || name : name);
+      const m = memberOf(name);
       if (!m) return;
-      if (m.role === "coordinator") return filterBoard(m.name);
-      selectTab("members", false, true);
+      if (m.name === "coordinator") return filterBoard(m.name);
+      // The transcript is a modal inspection. Keep the originating tab,
+      // Hive selection and replay cursor available when it is dismissed.
+      if (state.tab === "graph" && replay.playing) replayToggle();
       workers.open(m.name);
     },
   };
@@ -973,7 +986,7 @@ export function createPane(bridge, workers) {
     // Role workers (narrator, monitor, ...) are observers, not part of the
     // task-worker team: they are left out of the counts (and the graph).
     const team = s.members.filter((m) => !isRoleWorker(m));
-    const visibleTeam = team.filter((m) => !m.killed);
+    const visibleTeam = team.filter((m) => !m.killed && (m.role !== "coordinator" || m.name === Hive.leadName));
     $("swarm-title").textContent = s.title || "Untitled swarm";
     $("swarm-title").title = `${s.title || "Untitled swarm"}\nswarm ${s.id}\n${s.dir || ""}`;
     if ($("swarm-meta").innerHTML !== "") $("swarm-meta").innerHTML = "";
@@ -1213,6 +1226,7 @@ export function createPane(bridge, workers) {
     const head = `<header class="msg-head">
             <span class="msg-who">
               <span class="msg-author" ${onRoster ? "" : 'title="Not on the roster"'}>@${esc(m.agent)}</span>
+              ${m.agent === "coordinator" && Hive.leadName !== "coordinator" ? '<span class="msg-note">Relay</span>' : ""}
               ${channelChipHtml(m)}
               ${recipientsHtml(m)}
               ${!onRoster ? '<span class="msg-note">not on roster</span>' : ""}
@@ -1347,12 +1361,15 @@ export function createPane(bridge, workers) {
       }
     };
 
+    // MCP roster keys include the message count and change on every append.
+    // A verified delta leaves the prefix intact. Full replacements already
+    // invalidate msgRewriteRev, so mounted rows can survive live updates.
     const baseKey = [
       filterKey,
       limit,
       meSig,
-      state.rosterKey,
       rosterSig,
+      Hive.leadName,
       channelsSig,
       state.msgRewriteRev,
       state.messagesOffset,
@@ -1542,6 +1559,7 @@ export function createPane(bridge, workers) {
   // GIF export so both stay in sync.
   function createGraphAccumulator(s, all, { expandAll, hideInactive, width }) {
     const roster = s.members || [];
+    const lead = coordinator(roster)?.name || "coordinator";
     const memberNames = new Set(roster.map((m) => m.name));
     const outsiders = [...new Set(all.map((m) => m.agent))].filter(
       (n) => !memberNames.has(n) && !isRoleWorker(n, roster),
@@ -1551,13 +1569,14 @@ export function createPane(bridge, workers) {
     const allNodes = [
       ...roster
         .filter((m) => !isRoleWorker(m, roster))
-        .map((m) => ({ id: m.name, row: m.role === "coordinator" ? 0 : 1, m })),
+        .map((m) => ({ id: m.name, row: m.name === lead ? 0 : 1, m }))
+        .sort((a, b) => a.row - b.row),
       ...outsiders.map((n) => ({ id: n, row: 2, m: null })),
     ];
     const isKilled = (n) => Boolean(n.m?.killed || n.m?.status === "killed");
 
     // While replaying, members light up the first time they post or are called on.
-    const active = new Set(["coordinator"]);
+    const active = new Set([lead]);
     const edges = new Map(); // "from>to" -> {direct, viaAll}
     const unaddressed = new Map(); // poster -> posts calling on nobody
     const broadcasts = new Map(); // poster -> @all posts (badged when not expanded)
@@ -1780,7 +1799,7 @@ export function createPane(bridge, workers) {
       const bcast = expandAll ? 0 : broadcasts.get(n.id) || 0;
       const bw = 30 + 6 * String(bcast).length; // "@all N" pill at 9px semibold
       const tip = n.m
-        ? `${n.id} · ${n.m.role}${n.m.model ? " · " + n.m.model : ""} · ${statusLabel(status)} · ${n.m.steps || 0} steps · ${n.m.posts} posts · ${n.m.unread} unread${ring ? ` · ${ring} unaddressed` : ""}${broadcasts.get(n.id) ? ` · ${broadcasts.get(n.id)} @all` : ""}${n.m.activity && status === "working" ? `\n${n.m.activity}` : ""}${n.m.owner ? `\non ${n.m.owner.label}` : ""}${n.m.conversation_id && n.m.local !== false && canOpenConversation() ? "\nClick to open conversation" : ""}`
+        ? `${n.id} · ${roleOf(n.m)}${n.m.model ? " · " + n.m.model : ""} · ${statusLabel(status)} · ${n.m.steps || 0} steps · ${n.m.posts} posts · ${n.m.unread} unread${ring ? ` · ${ring} unaddressed` : ""}${broadcasts.get(n.id) ? ` · ${broadcasts.get(n.id)} @all` : ""}${n.m.activity && status === "working" ? `\n${n.m.activity}` : ""}${n.m.owner ? `\non ${n.m.owner.label}` : ""}${n.m.conversation_id && n.m.local !== false && canOpenConversation() ? "\nClick to open conversation" : ""}`
         : `${n.id} (not on the roster)`;
       const cls = [
         "node",
@@ -1792,7 +1811,7 @@ export function createPane(bridge, workers) {
         .filter(Boolean)
         .join(" ");
       nodesSvg +=
-        `<g class="${cls}" data-member="${esc(n.m?.name || "")}">` +
+        `<g class="${cls}" data-member="${esc(n.m?.name || "")}"${n.m ? ' role="button" tabindex="0"' : ""}>` +
         `<title>${esc(tip)}</title>` +
         (ring
           ? `<rect class="ring" x="${p.x - p.w / 2 - 4}" y="${p.y - p.h / 2 - 4}" width="${p.w + 8}" height="${p.h + 8}" rx="${p.h / 2 + 4}"/>`
@@ -1811,7 +1830,9 @@ export function createPane(bridge, workers) {
           : "") +
         `</g>`;
     }
+    const focused = document.activeElement?.closest("#graph .node")?.dataset.member;
     svg.innerHTML = `<defs>${defs}</defs>${edgesSvg}${nodesSvg}${countsSvg}${dots}`;
+    if (focused) svg.querySelector(`[data-member="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
     // SVG animations inserted via innerHTML start on the document clock (long past),
     // so trigger the travelling dots explicitly.
     svg.querySelectorAll(".dot-anim").forEach((a) => a.beginElement?.());
@@ -1859,11 +1880,11 @@ export function createPane(bridge, workers) {
     const cap = $("replay-caption");
     if (!current) {
       cap.classList.add("hidden");
-      cap.innerHTML = "";
+      cap.innerHTML = state.captionHtml = "";
       return;
     }
     cap.classList.remove("hidden");
-    cap.innerHTML = `<div class="msg-head">
+    const caption = `<div class="msg-head">
           <span class="msg-who">
             <span class="msg-author">${esc(current.agent)}</span>
             ${recipientsHtml(current)}
@@ -1871,6 +1892,8 @@ export function createPane(bridge, workers) {
           <span class="ts" title="${esc(`#${current.seq} · ${fmtFull(msgMs(current))}`)}">${esc(fmtClock(msgMs(current)))}</span>
         </div>
         <div class="msg-body md open">${md(current.text)}</div>`;
+    // Preserve reading position inside a long paused post across live polls.
+    if (caption !== state.captionHtml) cap.innerHTML = state.captionHtml = caption;
     sizeReplayCaption();
   }
 
@@ -2681,6 +2704,7 @@ export function createPane(bridge, workers) {
   const ROLE_WORKER_RE = /^(?:narrator|monitor)(?:-\d+)?$/;
   const roleOf = (m) => {
     if (!m || typeof m !== "object") return "";
+    if (m.name === "coordinator" && Hive.leadName !== "coordinator") return "relay";
     if (m.role && m.role !== "worker") return m.role;
     const match = String(m.name ?? "").match(/^(narrator|monitor)(?:-\d+)?$/);
     return match ? match[1] : m.role || "";
@@ -2923,7 +2947,7 @@ export function createPane(bridge, workers) {
   const rawOn = () => !!state.snap?.rawTab;
   const coordinatorConv = () => {
     const s = state.snap;
-    return s?.members.find((m) => m.role === "coordinator")?.conversation_id || s?.id || "";
+    return coordinator(s?.members || [])?.conversation_id || s?.id || "";
   };
 
   function autoSelectTab() {
@@ -2999,7 +3023,7 @@ export function createPane(bridge, workers) {
         s.narratorState === "paused"
           ? [
               `paused: ${n.reason === "quota" ? "quota" : "error"}`,
-              `The narrator's last step failed: ${n.detail}`,
+              n.detail ? `The narrator's last step failed: ${n.detail}` : "The narrator's last step failed",
             ]
           : STATE_BADGE[s.narratorState] || ["", ""];
       const read = Math.max(v?.as_of_seq || 0, n.last_read_seq || 0);
@@ -3009,7 +3033,7 @@ export function createPane(bridge, workers) {
         !!v && s.narratorState !== "working" && (lag >= STALE_LAG || (lag > 0 && idle > STALE_IDLE_MS));
       const updated = ago(s.view?.jsonMtime);
       status =
-        `<span class="ov-who" title="${esc(`${n.name} · ${n.conversation_id}`)}">◉ ${esc(n.name)}</span>` +
+        `<span class="ov-who" title="${esc([n.name, n.conversation_id].filter(Boolean).join(" · "))}">◉ ${esc(n.name)}</span>` +
         (label
           ? `<span class="badge ${esc(s.narratorState)}" data-testid="swarm-overview-badge" title="${esc(tip)}">${esc(label)}</span>`
           : "") +
@@ -3066,11 +3090,11 @@ export function createPane(bridge, workers) {
     // Tab badge: only the coordinator stopping for the user needs them: its turn
     // ended on a reply with no worker still at work, or it failed or ran out of
     // quota. Workers' asks go to the coordinator.
-    const coord = (s.members || []).find((m) => m.role === "coordinator" && !m.killed);
+    const coord = coordinator(s.members || []);
     const msgs = s.messages || [];
     const lastMsg = msgs[msgs.length - 1];
     const swarmDone =
-      !!coord && lastMsg?.agent === coord.name && /^\[done\]/i.test(String(lastMsg.text || "").trim());
+      !!coord && lastMsg?.agent === coord.name && donePost(String(lastMsg.text || ""));
     const coordSys = coord ? sys.filter((it) => it.member === coord.name).length : 0;
     const want = swarmDone
       ? 0
@@ -3538,6 +3562,8 @@ export function createPane(bridge, workers) {
   // byUser: an explicit choice, which stops the Overview/Board auto-pick.
   function selectTab(tab, focus = false, byUser = false) {
     if (byUser) state.tabChosen = true;
+    const switching = state.view === "board" && state.snap && state.tab !== tab;
+    if (switching) state.scrollByTab.set(state.tab, window.scrollY);
     document.querySelectorAll(".tab").forEach((x) => {
       const on = x.dataset.tab === tab;
       x.classList.toggle("active", on);
@@ -3553,6 +3579,9 @@ export function createPane(bridge, workers) {
     if (state.snap && tab === "overview") renderOverview();
     if (state.snap && tab === "members") renderMembers();
     if (state.snap && tab === "raw") renderRaw();
+    // All panels scroll the document. A long Board must not open Overview
+    // below its goal or hide the replay bar at the top of Graph.
+    if (switching) window.scrollTo({ top: state.scrollByTab.get(tab) || 0 });
     if (state.snap && tab === "feed") flushFeedLayout();
     syncWatchdog();
     updateJump();
@@ -3704,6 +3733,12 @@ export function createPane(bridge, workers) {
     $("board").style.setProperty("--header-h", `${document.querySelector(".header").offsetHeight}px`);
   }).observe(document.querySelector(".header"));
   new ResizeObserver(keepPinned).observe($("feed"));
+  // A late font swap can change wrapping without changing the clamped row's
+  // outer height. In that case a ResizeObserver alone misses the overflow.
+  document.fonts?.addEventListener("loadingdone", () => {
+    state.clampsDirty = true;
+    if (feedShown()) flushFeedLayout();
+  });
   document.querySelectorAll(".gview-btn").forEach((b) =>
     b.addEventListener("click", () => {
       state.graphView = b.dataset.gview;
@@ -3713,6 +3748,13 @@ export function createPane(bridge, workers) {
   $("graph").addEventListener("click", (e) => {
     const g = e.target.closest(".node");
     if (g?.dataset.member) Hive.hooks.member(g.dataset.member);
+  });
+  $("graph").addEventListener("keydown", (e) => {
+    const member = e.target.closest(".node")?.dataset.member;
+    if (member && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      Hive.hooks.member(member);
+    }
   });
   $("replay-caption").addEventListener("click", (e) => {
     const seqRef = e.target.closest("[data-seq-ref], [data-ov-seq]");
@@ -3759,6 +3801,7 @@ export function createPane(bridge, workers) {
     if (e.target === $("gif-modal")) closeGifModal();
   });
   document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || $("worker-drawer").open) return;
     if (e.key === "Escape" && $("gif-modal") && !$("gif-modal").classList.contains("hidden")) {
       e.preventDefault();
       closeGifModal();

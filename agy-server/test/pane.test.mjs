@@ -2,24 +2,35 @@ import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { encode, quantize } from "../../ui/src/gif_encoder.js";
 
-// The default browser fixture also works offline. Require both actual webfonts
-// (and a working browser) with SWARM_PANE_REQUIRE_FONTS=1 on a connected builder.
+// A browser visible in a worker sandbox can still fail during macOS app
+// registration. Even a preflight launch can show the user a crash dialog.
+// CHROME_BIN is shared by many tools and is not consent to start a browser.
+function paneBrowser(env) {
+  if (env.SWARM_PANE_BROWSER !== "1" && env.SWARM_PANE_REQUIRE_FONTS !== "1") return;
+  assert.ok(env.CHROME_BIN?.trim(), "Set CHROME_BIN to run the browser fixture");
+  return env.CHROME_BIN;
+}
 const requireFonts = process.env.SWARM_PANE_REQUIRE_FONTS === "1";
-const chrome =
-  process.env.CHROME_BIN ||
-  [
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-  ].find(existsSync);
+
+test("only explicit pane browser checks can launch a browser", () => {
+  const binary = { CHROME_BIN: "/custom path/chrome" };
+  assert.equal(paneBrowser({}), undefined);
+  assert.equal(paneBrowser(binary), undefined);
+  assert.equal(paneBrowser({ ...binary, SWARM_PANE_BROWSER: "0" }), undefined);
+  for (const optIn of ["SWARM_PANE_BROWSER", "SWARM_PANE_REQUIRE_FONTS"]) {
+    assert.throws(() => paneBrowser({ [optIn]: "1" }), /CHROME_BIN/);
+    assert.equal(paneBrowser({ ...binary, [optIn]: "1" }), binary.CHROME_BIN);
+  }
+});
+
 const resource = readFileSync(new URL("../../ui/dist/board.html", import.meta.url), "utf8");
 const models = JSON.parse(readFileSync(new URL("../../models.json", import.meta.url))).models;
 
@@ -734,9 +745,9 @@ test("DevTools pipe waits for the pane and requires a clean browser exit", async
 
 test(
   "MCP host and native interactions in headless Chromium",
-  { skip: !chrome && !requireFonts && "Set CHROME_BIN to run" },
   async (t) => {
-    assert.ok(chrome, "Set CHROME_BIN to verify Google Fonts");
+    const chrome = paneBrowser(process.env);
+    if (!chrome) return t.skip("Opt in with SWARM_PANE_BROWSER=1 and CHROME_BIN");
     const dir = mkdtempSync(join(fileURLToPath(new URL("../../ui/node_modules/", import.meta.url)), "pane-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const page = join(dir, "host.html");
@@ -746,7 +757,7 @@ test(
   <script>${fixture}\n${verifyWebFonts}\n(${host})(${JSON.stringify(models)})</script></body>`,
     );
     const env = { ...process.env, HOME: dir, TMPDIR: dir + "/", XDG_CACHE_HOME: dir, XDG_CONFIG_HOME: dir };
-    const flags = (profile) => [
+    const flags = [
       "--headless",
       "--disable-gpu",
       "--disable-background-networking",
@@ -754,31 +765,13 @@ test(
       "--no-first-run",
       "--disable-crash-reporter",
       "--hide-scrollbars",
-      "--user-data-dir=" + join(dir, profile),
+      "--user-data-dir=" + join(dir, "profile"),
       "--disk-cache-dir=" + join(dir, "cache"),
       "--force-prefers-reduced-motion",
     ];
-    // A desktop installation is sometimes visible inside a build sandbox that cannot start it.
-    // Explicit CHROME_BIN and all fixture failures are strict.
-    if (!process.env.CHROME_BIN && !requireFonts) {
-      try {
-        execFileSync(chrome, [...flags("preflight"), "--dump-dom", "about:blank"], {
-          env,
-          timeout: 20000,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-      } catch (e) {
-        if (e.signal !== "SIGABRT" && e.signal !== "SIGTRAP") throw e;
-        return t.skip(
-          "Chromium could not open about:blank (" +
-            e.signal +
-            "). Set CHROME_BIN in a browser-enabled environment.",
-        );
-      }
-    }
     const output = await runPaneBrowser(
       chrome,
-      [...flags("profile"), "--remote-debugging-pipe", "about:blank"],
+      [...flags, "--remote-debugging-pipe", "about:blank"],
       env,
       pathToFileURL(page).href,
     );
@@ -1399,9 +1392,29 @@ test("mock pane bridge isolates generations and merges delta rows before the nex
   fire(3000);
 });
 
-test("built App initializes over postMessage and accepts a scoped tool result", async () => {
+function mockTabs(context, dom) {
+  // Wire actual SDK notifications to tab selection. Feed remains a supported
+  // deep link, while the public label and new opener argument are Board.
+  const tabs = ["overview", "feed", "members", "graph", "raw"].map((name) => {
+    const tab = dom("tabbtn-" + name);
+    tab.dataset.tab = name;
+    return tab;
+  });
+  context.document.querySelectorAll = (selector) => {
+    if (selector === ".tab") return tabs;
+    if (selector === ".tab-body") return tabs.map((tab) => dom("tab-" + tab.dataset.tab));
+    return [];
+  };
+  return tabs;
+}
+
+test("built App honors four-tab navigation and scoped tool results over postMessage", async () => {
   const { context, win, dom, warnings } = renderModules();
   const { snapshot } = fixture(models);
+  const tabs = mockTabs(context, dom);
+  const selected = () =>
+    tabs.filter((t) => t.getAttribute("aria-selected") === "true").map((t) => t.dataset.tab);
+  snapshot.raw_tab = false;
   const sent = [],
     listeners = [];
   const host = { postMessage: (msg) => sent.push(msg) };
@@ -1467,9 +1480,17 @@ test("built App initializes over postMessage and accepts a scoped tool result", 
   dispatch({ id: req.id, result: { content: [], structuredContent: { ...snapshot, initial_tab: "feed" } } });
   await flush();
   assert.match(dom("feed").innerHTML, /<article /, JSON.stringify(warnings));
+  assert.deepEqual(selected(), ["feed"]);
+  assert.deepEqual(
+    tabs.filter((t) => !t.classList.contains("hidden")).map((t) => t.dataset.tab),
+    ["overview", "feed", "members", "graph"],
+  );
+  assert.match(resource, /data-testid="swarm-tab-feed">Board</);
+  assert.equal(dom("tab-count-feed").textContent, "7");
+  assert.equal(dom("tab-count-members").textContent, "3");
   dispatch({
     method: "ui/notifications/tool-input",
-    params: { arguments: { swarm_dir: "/next", tab: "feed" } },
+    params: { arguments: { swarm_dir: "/next", tab: "board" } },
   });
   await flush();
   const next = sent.filter((m) => m.method === "tools/call").at(-1);
@@ -1488,6 +1509,7 @@ test("built App initializes over postMessage and accepts a scoped tool result", 
   });
   await flush();
   assert.equal(dom("swarm-title").textContent, "Next");
+  assert.deepEqual(selected(), ["feed"]);
   dispatch({
     method: "ui/notifications/tool-result",
     params: {
@@ -1502,6 +1524,12 @@ test("built App initializes over postMessage and accepts a scoped tool result", 
   });
   await flush();
   assert.equal(dom("swarm-title").textContent, "Tool result");
+  dispatch({
+    method: "ui/notifications/tool-result",
+    params: { content: [], structuredContent: snapshot },
+  });
+  await flush();
+  assert.equal(dom("swarm-title").textContent, "Tool result", "ignore a stale result from another run");
   assert.deepEqual(warnings, []);
 });
 
@@ -1739,4 +1767,126 @@ test("oversized Raw presents a handled error, disables copy, and leaves the pane
   assert.equal(dom("raw-copy").disabled, true);
   pane.start({ tab: "feed" }, projectSnapshot(snapshot));
   assert.match(dom("feed").innerHTML, /strong>Hello/);
+});
+
+test("live delta with a rotated key reuses mounted rows and preserves a pending history request", async () => {
+  const { createPane, projectSnapshot, dom, warnings, timers } = renderModules();
+  const { snapshot, post } = fixture(models);
+  const requests = [];
+  const start = { ...snapshot, messages_offset: 1, total_messages: 4, roster_key: "4.a" };
+  const next = {
+    ...snapshot,
+    messages_offset: 4,
+    total_messages: 5,
+    head_seq: 8,
+    etag: "e2",
+    roster_key: "5.b",
+    is_delta: true,
+    messages: [post(8, "appended")],
+  };
+  let resolve;
+  const pane = createPane(
+    {
+      snapshot: async () => projectSnapshot(next),
+      history: (q) => {
+        requests.push(q);
+        return new Promise((r) => {
+          resolve = r;
+        });
+      },
+    },
+    { reset() {}, update() {}, tick() {} },
+  );
+  pane.start({ tab: "board" }, projectSnapshot(start));
+  const feed = dom("feed");
+  let appends = 0;
+  const append = feed.insertAdjacentHTML.bind(feed);
+  feed.insertAdjacentHTML = (where, html) => {
+    if (where === "beforeend") appends++;
+    append(where, html);
+  };
+  feed.listeners.click({
+    target: {
+      closest(s) {
+        return s === "[data-load-earlier]" ? {} : null;
+      },
+    },
+  });
+  const timer = [...timers].find(([, t]) => t.ms === 1500);
+  await timer[1].fn();
+  assert.equal(appends, 1);
+  assert.match(feed.innerHTML, /appended/);
+  resolve({ before: 1, offset: 0, roster_key: "4.a", messages: [post(1, "earlier")] });
+  await new Promise((done) => setImmediate(done));
+  assert.equal(requests.length, 1);
+  assert.match(feed.innerHTML, /earlier/);
+  assert.equal(feed.innerHTML.match(/<article /g).length, 5);
+  assert.deepEqual(warnings, []);
+});
+
+test("Graph transcript leaves playback paused and keeps the selected tab and old scroll offsets", async () => {
+  const { createPane, projectSnapshot, dom, warnings, timers, win, context, Hive } = renderModules();
+  const { snapshot, post } = fixture(models);
+  mockTabs(context, dom);
+  win.scrollTo = ({ top }) => {
+    win.scrollY = top;
+  };
+  Hive.map = () => {};
+  const open = [];
+  const pane = createPane(
+    {
+      snapshot: async () =>
+        projectSnapshot({
+          ...snapshot,
+          etag: "v2",
+          roster_key: "4.c",
+          messages_offset: 3,
+          total_messages: 4,
+          head_seq: 8,
+          is_delta: true,
+          messages: [post(8, "More")],
+        }),
+    },
+    {
+      reset() {},
+      update() {},
+      tick() {},
+      open(name) {
+        open.push(name);
+      },
+    },
+  );
+  pane.start({ tab: "board" }, projectSnapshot(snapshot));
+  win.scrollY = 850;
+  dom("f-autoscroll").checked = false;
+  dom("tabbtn-graph").listeners.click();
+  assert.equal(win.scrollY, 0);
+  dom("replay-back").listeners.click();
+  const cap = dom("replay-caption");
+  assert.match(cap.innerHTML, /long line/);
+  let changes = 0;
+  let html = cap.innerHTML;
+  Object.defineProperty(cap, "innerHTML", {
+    get: () => html,
+    set: (v) => {
+      html = v;
+      changes++;
+    },
+  });
+  const timer = [...timers].find(([, t]) => t.ms === 1500);
+  await timer[1].fn();
+  assert.equal(changes, 0);
+  dom("replay-play").listeners.click();
+  assert.equal(dom("replay-play").dataset.icon, "pause");
+  dom("graph").listeners.keydown({
+    key: "Enter",
+    target: { closest: () => ({ dataset: { member: "dev" } }) },
+    preventDefault() {},
+  });
+  assert.equal(dom("replay-play").dataset.icon, "play");
+  assert.equal(dom("tabbtn-graph").getAttribute("aria-selected"), "true");
+  assert.deepEqual(open, ["dev"]);
+  dom("tabbtn-feed").listeners.click();
+  assert.equal(win.scrollY, 850);
+  assert.deepEqual(warnings, []);
 });

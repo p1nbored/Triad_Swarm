@@ -213,19 +213,19 @@
   </section>
 
   <dialog id="worker-drawer" aria-labelledby="worker-title">
-    <header><h2 id="worker-title">External workers</h2>
+    <header><h2 id="worker-title">External agents</h2>
       <button id="worker-close" type="button" class="icon-btn" aria-label="Close">✕</button>
     </header>
     <div id="worker-run">
-      <select id="worker-select" aria-label="Select external worker"></select>
+      <select id="worker-select" aria-label="Select external agent"></select>
       <section id="worker-detail">
         <p id="worker-meta"></p>
         <button type="button" id="worker-filter" class="link-btn">Filter on Board</button>
         <p id="log-status" role="status"></p>
         <div id="worker-log" tabindex="0" aria-label="Transcript"></div>
         <fieldset id="worker-change">
-          <select id="switch-model" aria-label="Worker model"></select>
-          <select id="switch-effort" aria-label="Worker effort"></select>
+          <select id="switch-model" aria-label="Agent model"></select>
+          <select id="switch-effort" aria-label="Agent effort"></select>
           <button id="worker-switch" type="button" class="ghost-btn sm">Switch model</button>
         </fieldset>
         <fieldset>
@@ -233,15 +233,21 @@
           <span id="worker-stop">
             <button id="worker-kill" type="button" class="ghost-btn sm">Kill</button>
             <span id="kill-confirm" hidden>
+              <span id="retire-note" hidden>Return coordination to @coordinator? Retiring this agent deletes its isolated checkout.</span>
               <button id="kill-cancel" class="ghost-btn sm" type="button">Cancel</button>
               <button id="kill-yes" class="ghost-btn sm" type="button">Confirm Kill</button>
             </span>
           </span>
         </fieldset>
       </section>
-      <details id="worker-add"><summary>Add worker</summary>
+      <details id="worker-add"><summary>Add agent</summary>
         <form id="worker-form">
           <fieldset>
+            <label>Role<select id="add-role" aria-describedby="role-note">
+              <option value="worker">Worker</option>
+              <option id="coordinator-option" value="coordinator">Coordinator</option>
+            </select></label>
+            <p id="role-note" hidden></p>
             <label>Name<input id="add-name" required autocomplete="off"></label>
             <label>Brief<textarea id="add-brief" rows="3" required></textarea></label>
             <label>Model<select id="add-model" required></select></label>
@@ -250,9 +256,9 @@
             <label>Workspace mode<select id="add-workspace">
               <option value="inherit">Inherit</option><option value="share">Share</option><option value="branch">Isolated branch</option>
             </select></label>
-            <label>Copies<input id="add-n" type="number" min="1" placeholder="1"></label>
-            <label>Tasks, one per copy<textarea id="add-tasks" rows="2"></textarea></label>
-            <button class="ghost-btn" type="submit">Add worker</button>
+            <label id="copies-field">Copies<input id="add-n" type="number" min="1" placeholder="1"></label>
+            <label id="tasks-field">Tasks, one per copy<textarea id="add-tasks" rows="2"></textarea></label>
+            <button id="add-submit" class="ghost-btn" type="submit">Add worker</button>
           </fieldset>
         </form>
       </details>

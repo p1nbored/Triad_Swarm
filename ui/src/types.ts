@@ -2,7 +2,7 @@
 import type { BoardMessage as StoredMessage, ChannelInfo, OverviewDoc, Runtime, TranscriptEvent } from "../../engine/src/types";
 
 export type { ChannelInfo, OverviewDoc, Runtime, TranscriptEvent };
-export type TabId = "overview" | "feed" | "members" | "graph" | "raw";
+export type TabId = "overview" | "board" | "feed" | "members" | "graph" | "raw";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type WorkspaceMode = "inherit" | "share" | "branch";
 export type BoardMessage = StoredMessage & { time?: string; via_channel?: string[] };
@@ -153,7 +153,7 @@ export interface SwarmPollSnapshot extends SwarmPollMeta {
   view?: SwarmView | null;
   frames?: SwarmFrame[];
   system_attention: SystemAttention[];
-  narrator?: { name: string; state: string; reason?: string; detail?: string; last_read_seq?: number; transcript_mtime?: number } | null;
+  narrator?: { name: string; state: string; reason?: string; detail?: string; last_read_seq?: number; transcript_mtime?: number; conversation_id?: string } | null;
   source?: { state: string; label?: string; owners?: { label: string }[]; error?: string };
 }
 export type SwarmHistory = { swarm_id: string | null; roster_key: string } & (
@@ -169,7 +169,7 @@ export type PollResponse = SwarmPollSnapshot | SwarmUnchanged | SwarmHistory | S
 export type ManageRequest = SwarmTarget & (
   | { action: "doctor"; probe: false }
   | { action: "kill"; name: string }
-  | ({ action: "add"; name: string; brief: string; workspace_mode?: WorkspaceMode; n?: number; tasks?: string[]; fork?: string }
+  | ({ action: "add"; role?: "worker" | "coordinator"; name: string; brief: string; workspace_mode?: WorkspaceMode; n?: number; tasks?: string[]; fork?: string }
     | { action: "model"; name: string }) & { model?: string; effort?: Effort; reasoning_effort?: Effort }
 );
 export interface DoctorResponse {

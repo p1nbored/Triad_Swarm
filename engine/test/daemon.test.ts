@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { BoardStore, mutateMembersDoc, readMembersDoc, readTranscript } from "../src/board_store";
+import { appendTranscript, BoardStore, mutateMembersDoc, readMembersDoc, readTranscript } from "../src/board_store";
 import { atomicWriteJson, isPidAlive, sleep } from "../src/fsx";
 import { closeSwarm } from "../src/swarm_ops";
 import { bin, sandbox } from "./fixture";
@@ -96,6 +96,8 @@ async function rig(
     settingSources: string;
     permissionMode: string;
     permissionApproved: boolean | null;
+    rolePrompt?: string;
+    promptSnapshot?: boolean;
     permissionMessage?: string;
     permissionInput?: unknown;
     config: { mcp_servers?: { swarm_board: { args: string[] } } };
@@ -337,7 +339,8 @@ test("runtime limit holds a queued worker, idle exit stops workers and post --wa
 
 test("MCP supports framed UTF-8 and newline JSON-RPC and publishes exactly four tools", async (t) => {
   const r = await rig(t);
-  const args = ["mcp-worker", "--swarm-dir", r.dir, "--agent", "coordinator"];
+  r.manage({ action: "add", name: "framed", brief: "Test framing" });
+  const args = ["mcp-worker", "--swarm-dir", r.dir, "--agent", "framed"];
   for (const framed of [false, true]) {
     const msgs = [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
@@ -878,4 +881,62 @@ test("uncommitted claim recovers at restart and delivers once", async (t) => {
   assert.equal(m.claimed_seq, undefined);
   assert.equal(r.calls("resume").length, 1);
   assert.match(r.calls("resume")[0].prompt, /interrupted/);
+});
+
+test("the named coordinator wakes on worker reports and hands results back across Codex and Claude", async (t) => {
+  const r = await rig(t);
+  r.manageCli({ action: "add", role: "coordinator", model: "astra-xhigh", brief: "Lead" });
+  await r.waiting("lead");
+  const first = r.rpc().find((row) => row.method === "thread/start");
+  assert.match(first.params.developerInstructions, /You are the external coordinator/);
+  assert.equal(r.calls("lead")[0].effort, "xhigh");
+  r.plan("dev", { post: "@lead [done] worker result" });
+  r.plan("lead", { post: "@coordinator [done] integrated" });
+  r.manageCli({ action: "add", name: "dev", model: "opus", brief: "Verify" });
+  await r.waiting("dev");
+  await r.waiting("lead", 2);
+  assert.equal(r.calls("lead")[1].method, "thread/resume");
+  assert.match(r.calls("lead")[1].prompt, /worker result/);
+  assert.equal(r.board.readAll().at(-1)?.agent, "lead");
+  assert.equal(r.roster().coordinator.last_nudged_seq, r.board.headSeq());
+  r.plan("lead", { post: "@coordinator ready on Claude" });
+  r.manageCli({ action: "model", name: "lead", model: "sonnet-high" });
+  const switched = await r.waiting("lead", 3);
+  assert.equal(switched.role, "coordinator");
+  assert.equal(switched.provider, "claude");
+  assert.match(r.calls("lead")[2].rolePrompt!, /You are the external coordinator/);
+  assert.match(r.calls("dev")[0].rolePrompt!, /Post @lead \[done\]/);
+  assert.equal(r.calls("dev")[0].promptSnapshot, false);
+  assert.match(r.board.readAll().at(-1)?.text ?? "", /ready on Claude/);
+  r.manageCli({ action: "kill", name: "lead" });
+  assert(!r.roster().dev.killed);
+  r.plan("dev", { post: "@coordinator [done] handback" });
+  r.cli("post", "--agent", "coordinator", "--text", "@dev report", "--wake");
+  await r.waiting("dev", 2);
+  assert.match(r.calls("dev")[1].rolePrompt!, /Post @coordinator \[done\]/);
+  assert.equal(r.calls("lead").length, 3);
+
+  // A fresh appointment may reuse the address, never its previous private history.
+  appendTranscript(r.dir, "lead", { kind: "text", text: "Old appointment only" });
+  const old = r.calls("lead")[0].config.mcp_servers!.swarm_board.args;
+  assert.equal(old[old.indexOf("--appointment") + 1], switched.conversation_id);
+  r.plan("lead", {});
+  r.manageCli({ action: "add", role: "coordinator", model: "opus", brief: "New appointment" });
+  const next = await r.waiting("lead");
+  assert.notEqual(next.conversation_id, switched.conversation_id);
+  assert(!r.calls("lead")[3].resumed);
+  r.manageCli({ action: "model", name: "lead", model: "astra-high" });
+  await r.waiting("lead", 2);
+  assert.match(r.calls("lead")[4].prompt, /New appointment/);
+  assert.doesNotMatch(r.calls("lead")[4].prompt, /Old appointment only/);
+  const request = {
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "swarm", arguments: { action: "title", title: "Stale process" } },
+  };
+  const stale = execFileSync(process.execPath, old, {
+    input: JSON.stringify(request) + "\n", env: r.env, encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(JSON.parse(stale).result.isError, true);
+  assert.match(stale, /expired/);
+  assert.notEqual(readMembersDoc(r.dir).title, "Stale process");
 });

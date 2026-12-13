@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWriteJson } from "./fsx";
+import { atomicWriteJson, withFileLock } from "./fsx";
+import { canCoordinate } from "./lead";
 import { readMembersDoc } from "./board_store";
 
 export interface Plan {
@@ -31,7 +32,6 @@ export function validatePlan(v: unknown): Plan {
     Array.isArray(p.tasks) ||
     !Object.entries(p.tasks).every(([name, s]) => /^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) && nonempty(s)) ||
     !Array.isArray(p.threads) ||
-    p.threads.length < 1 ||
     p.threads.length > 6
   )
     throw Error("Invalid plan");
@@ -59,18 +59,21 @@ export function validatePlan(v: unknown): Plan {
   return p;
 }
 export function writePlan(dir: string, v: unknown, agent: string) {
-  const d = readMembersDoc(dir);
-  if (agent !== "coordinator" || d.format_version !== 2 || d.status !== "active")
-    throw Error("Requires coordinator of an active run");
-  const plan = validatePlan(v);
-  for (const n of Object.keys(plan.tasks))
-    if (!Object.hasOwn(d.members, n) || d.members[n].role !== "worker")
-      throw Error("Unknown task worker: " + n);
-  for (const [name, m] of Object.entries(d.members))
-    if (!m.killed && m.role === "worker" && !Object.hasOwn(plan.tasks, name))
-      throw Error("Missing plan worker: " + name);
-  atomicWriteJson(join(dir, "plan.json"), plan);
-  return { status: "planned" };
+  // Serialize authorization and task coverage with retirement and roster changes.
+  return withFileLock(join(dir, "members.json.lock"), () => {
+    const d = readMembersDoc(dir);
+    if (!canCoordinate(d, agent) || d.format_version !== 2 || d.status !== "active")
+      throw Error("Requires coordinator of an active run");
+    const plan = validatePlan(v);
+    for (const n of Object.keys(plan.tasks))
+      if (!Object.hasOwn(d.members, n) || d.members[n].role !== "worker")
+        throw Error("Unknown task worker: " + n);
+    for (const [name, m] of Object.entries(d.members))
+      if (!m.killed && m.role === "worker" && !Object.hasOwn(plan.tasks, name))
+        throw Error("Missing plan worker: " + name);
+    atomicWriteJson(join(dir, "plan.json"), plan);
+    return { status: "planned" };
+  });
 }
 export function readSmall(dir: string, name: string) {
   const file = join(dir, name);

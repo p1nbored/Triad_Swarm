@@ -1,3 +1,5 @@
+import { readMembersDoc, withAppointment } from "./board_store";
+import { EXTERNAL_COORDINATOR } from "./lead";
 import { watchBoard } from "./watch";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -20,6 +22,7 @@ async function main() {
       "swarm-id": { type: "string" },
       "swarm-dir": { type: "string" },
       agent: { type: "string" },
+      appointment: { type: "string" },
       text: { type: "string" },
       channel: { type: "string" },
       "wake-mode": { type: "string" },
@@ -74,15 +77,26 @@ async function main() {
       return runDaemon(cfg, swarmDir);
     case "ensure-daemon":
       return ensure();
-    case "mcp-worker":
-      await runSwarmMcpStdio({
-        swarmDir,
-        agent: required("agent"),
-        onWakeNeeded: async () => {
-          await ensure();
-        },
-      });
+    case "mcp-worker": {
+      const agent = required("agent");
+      const serve = () =>
+        runSwarmMcpStdio({
+          swarmDir,
+          agent,
+          onWakeNeeded: async () => {
+            await ensure();
+          },
+        });
+      // An older run can already have an ordinary worker named "lead".
+      const member = agent === EXTERNAL_COORDINATOR ? readMembersDoc(swarmDir).members[agent] : undefined;
+      if (agent === EXTERNAL_COORDINATOR && !member) throw Error("Unknown member @lead");
+      if (v.appointment !== undefined || member?.role === "coordinator") {
+        const id = v.appointment ?? member?.conversation_id;
+        if (!id || !member) throw Error("Missing coordinator appointment");
+        await withAppointment(swarmDir, agent, id, serve);
+      } else await serve();
       return;
+    }
     case "close":
       return closeSwarm({ swarmDir });
     case "post": {
@@ -115,8 +129,11 @@ async function main() {
       return writePlan(swarmDir, payload(), required("agent"));
     case "call": {
       const { name, args } = payload();
+      // The host bridge omits --agent. Honor explicit CLI identities and
+      // apply the same run-bound permissions as their worker MCP transport.
+      const agent = v.agent ?? "coordinator";
       const data = await nativeCall(
-        { swarmDir, cfg, agent: "coordinator", host: true, onWakeNeeded: ensure },
+        { swarmDir, cfg, agent, host: agent === "coordinator", onWakeNeeded: ensure },
         name,
         args,
       );

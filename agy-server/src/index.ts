@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { withFileLock } from "../../engine/src/fsx";
-import { models, toolsFor, validateTool, type Field } from "../../engine/src/protocol";
+import { ADD_ROLES, models, toolsFor, validateTool, type Field } from "../../engine/src/protocol";
 import { ENGINE_VERSION, loadConfig, EFFORT_LEVELS } from "../../engine/src/config";
 import { engine, initialize } from "./engine_bridge";
 import {
@@ -79,12 +79,26 @@ async function invoke(name: string, input: Record<string, unknown>, fromApp = fa
       );
     if (action === "models") return result(models(loadConfig(join(paths.pluginRoot, "engine")), !!args.all));
     if (action === "new") {
+      if (paths.shared && !workspace_dir) throw Error("Multiple runs. Specify workspace_dir for a new run.");
       const run = initialize(paths, discover(paths, ctx).workspace, args.title as string | undefined);
       remember(paths, run.swarm_dir);
       return result({ ...run, watcher_script: paths.watcher_script });
     }
-    if (action === "status" && !discover(paths, ctx).selected)
-      return result({ status: "no swarm yet; add a worker to start one" });
+    if (action === "status") {
+      const { selected, workspace, ambiguous } = discover(paths, ctx);
+      if (!selected) {
+        // The next title/add may omit its target. Keep the chosen project
+        // on this transport even before its first swarm exists.
+        if (workspace_dir) {
+          if (paths.bound && !paths.conversation) paths.shared = true;
+          paths.bound = undefined;
+          paths.workspace = workspace;
+        }
+        return result({
+          status: ambiguous ? "Multiple runs. Specify swarm_dir." : "no swarm yet; add a worker to start one",
+        });
+      }
+    }
   }
   const dir = locate(
     ctx,
@@ -96,18 +110,17 @@ async function invoke(name: string, input: Record<string, unknown>, fromApp = fa
   return result(data as object | string);
 }
 function toZod(f: Field): z.ZodTypeAny {
-  const field = f.enum
-    ? z.enum(f.enum as [string, ...string[]])
-    : f.type === "integer"
-      ? z
-          .number()
-          .int()
-          .min(f.minimum ?? 0)
-      : f.type === "array"
-        ? z.array(toZod(f.items!))
-        : f.type === "boolean"
-          ? z.boolean()
-          : z.string();
+  let field: z.ZodTypeAny;
+  if (f.enum) field = z.enum(f.enum as [string, ...string[]]);
+  else if (f.type === "integer") field = z.number().int().min(f.minimum ?? 0);
+  else if (f.type === "array") field = z.array(toZod(f.items!));
+  else if (f.type === "boolean") field = z.boolean();
+  else if (f.type === "object") {
+    // Nested plan objects require all their fields. The task map has worker names as keys.
+    field = f.additionalProperties
+      ? z.record(toZod(f.additionalProperties))
+      : z.object(Object.fromEntries(Object.entries(f.properties!).map(([k, v]) => [k, toZod(v)]))).strict();
+  } else field = z.string();
   return f.description ? field.describe(f.description) : field;
 }
 // Preserve JSON schema defaults for discovery without inserting defaults that
@@ -145,17 +158,19 @@ server.registerTool(
     inputSchema: z
       .object({
         ...target,
-        tab: z.enum(["overview", "feed", "members", "graph", "raw"]).optional(),
+        tab: z.enum(["overview", "board", "feed", "members", "graph", "raw"]).optional(),
         replay: count.optional(),
       })
       .strict(),
     _meta: {
       ui: { resourceUri: uri, visibility: ["model", "app"] },
-      "com.google.antigravity/ui": { entrypoints: [{ type: "aux_pane", title: "Swarm" }] },
+      "com.google.antigravity/ui": {
+        entrypoints: [{ type: "aux_pane", title: "Swarm", hideFloatingComposer: true }],
+      },
     },
   },
   (args) => {
-    const data = poll(paths, { ...args, tail: 200 });
+    const data = poll(paths, { ...args, tail: 200 }, { opener: true });
     if (
       data.swarm_id &&
       "swarm_dir" in data &&
@@ -163,18 +178,20 @@ server.registerTool(
       (args.workspace_dir || args.swarm_dir || args.swarm_id)
     )
       remember(paths, data.swarm_dir);
-    return result({ ...data, initial_tab: args.tab, initial_replay: args.replay }, "Swarm pane");
+    const initial_tab = args.tab === "board" ? "feed" : args.tab;
+    return result({ ...data, initial_tab, initial_replay: args.replay }, "Swarm pane");
   },
 );
 server.registerTool(
   "app_manage_swarm",
   {
     description:
-      "Add an external worker, change a waiting worker's model, retire a worker, or check subscriptions without inference.",
+      "Add a worker or the named coordinator, change a waiting member's model, retire a member, or check subscriptions without inference.",
     inputSchema: z
       .object({
         ...target,
         action: z.enum(["add", "model", "kill", "doctor"]),
+        role: z.enum(ADD_ROLES).optional(),
         name: opt,
         model: opt,
         effort: z.enum(EFFORT_LEVELS).optional(),
@@ -190,8 +207,12 @@ server.registerTool(
     _meta: app,
   },
   ({ workspace_mode, ...args }) => {
-    if (args.action !== "doctor" && !args.name) throw Error("Select a worker");
-    return invoke("swarm", { ...args, ...(workspace_mode ? { workspace: workspace_mode } : {}) }, true);
+    const { swarm_id, ...input } = args;
+    const request = { ...input, ...(workspace_mode ? { workspace: workspace_mode } : {}) };
+    validateTool("swarm", request, true);
+    if (request.action !== "doctor" && request.role !== "coordinator" && !request.name)
+      throw Error("Select a member");
+    return invoke("swarm", { ...request, swarm_id }, true);
   },
 );
 server.registerTool(

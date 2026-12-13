@@ -1,11 +1,13 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { readFrame } from "./reel";
 import { createPane } from "./pane.js";
-import { projectHistory, projectSnapshot } from "./swarm_model";
+import { openerTarget, projectHistory, projectSnapshot } from "./swarm_model";
 import { WorkerPanel } from "./render_members";
 import type { PaneTools, PaneRequest, PollRequest, SwarmPollSnapshot, SwarmTarget } from "./types";
 
-const app = new App({ name: "Triad Swarm", version: "1.0.0" }, {}, { autoResize: false });
+// The aux pane fills its container. Inline hosts need SDK size changes or
+// the entire board is confined to the initial 150px iframe.
+const app = new App({ name: "Triad Swarm", version: "1.0.0" }, {});
 let request: PaneRequest = {};
 let target: SwarmTarget = {};
 let ready = false;
@@ -56,6 +58,8 @@ const pane = createPane(bridge, workers);
 const colorTokens: Record<string, string> = {
   "--background": "--color-background-primary",
   "--card": "--color-background-secondary",
+  "--secondary": "--color-background-tertiary",
+  "--muted": "--color-background-secondary",
   "--foreground": "--color-text-primary",
   "--secondary-foreground": "--color-text-secondary",
   "--muted-foreground": "--color-text-secondary",
@@ -63,20 +67,21 @@ const colorTokens: Record<string, string> = {
   "--border": "--color-border-tertiary",
   "--card-border": "--color-border-secondary",
   "--primary": "--color-text-info",
+  "--primary-foreground": "--color-text-inverse",
   "--error": "--color-text-danger",
   "--font-family": "--font-sans",
   "--editor-font-family": "--font-mono",
 };
-function applyTheme() {
-  const ctx = app.getHostContext();
+function applyTheme(ctx: NonNullable<ReturnType<typeof app.getHostContext>>) {
+  // A host can change only the scheme, leaving its old palette in the SDK's
+  // merged context. Do not reapply that palette on a resize notification.
+  if (!ctx.theme && !ctx.styles) return;
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   const vars: Record<string, string | undefined> = ctx?.styles?.variables ?? {};
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   const style = document.documentElement.style;
   for (const [token, key] of Object.entries(colorTokens)) {
-    const value =
-      vars[token] ?? vars[key] ?? (token === "--background" && ctx?.theme === "dark" ? "#1d1f21" : "");
-    style.setProperty(token, value);
+    style.setProperty(token, vars[token] ?? vars[key] ?? "");
   }
 }
 
@@ -89,16 +94,18 @@ function start() {
 // The SDK may dispatch the opener's input/result before connect() resolves.
 app.ontoolinput = ({ arguments: args }) => {
   request = (args ?? {}) as PaneRequest;
-  const { workspace_dir, swarm_dir, swarm_id } = request;
-  target = { workspace_dir, swarm_dir, swarm_id };
+  target = openerTarget(request) ?? {};
   first = null;
   start();
 };
 app.ontoolresult = (result) => {
   const snapshot = result.structuredContent as unknown as SwarmPollSnapshot | undefined;
   if (result.isError || !snapshot || typeof snapshot.has_swarm !== "boolean") return;
+  const scope = openerTarget(request, snapshot);
+  if (!scope) return;
   try {
     first = projectSnapshot(snapshot);
+    target = scope;
     start();
   } catch {
     pane.disconnected();
@@ -108,7 +115,7 @@ app.onhostcontextchanged = applyTheme;
 app
   .connect()
   .then(() => {
-    applyTheme();
+    applyTheme(app.getHostContext() ?? {});
     ready = true;
     start();
   })

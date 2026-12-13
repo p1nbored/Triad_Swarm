@@ -21,6 +21,7 @@ import {
   truncate,
   withFileLock,
 } from "./fsx";
+import { APPOINTMENT_BOUNDARY } from "./lead";
 import { monitorDue, prepareTick } from "./monitor";
 import { safeEvent, redact } from "./privacy";
 import { cleanupRetired, inbox } from "./swarm_ops";
@@ -55,6 +56,22 @@ export async function ensureDaemon(cfg: EngineConfig, swarmDir: string) {
     await sleep(25);
   }
   throw error ?? new Error("Daemon did not start. See logs/daemon.log");
+}
+
+function recentHistory(dir: string, name: string) {
+  // The transcript remains available for inspection across appointments,
+  // but fallback prompts must start with this appointment's own context.
+  const events = readTranscript(dir, name, { sinceIndex: -16 });
+  let start = events.length;
+  while (start && events[start - 1].title !== APPOINTMENT_BOUNDARY) start--;
+  return tail(
+    events
+      .slice(start)
+      .filter((e) => e.kind !== "thinking" && e.kind !== "prompt")
+      .map((e) => e.kind + ": " + e.text)
+      .join("\n"),
+    6000,
+  );
 }
 
 function promptFor(
@@ -228,21 +245,13 @@ export async function runDaemon(cfg: EngineConfig, dir: string) {
 
       for (;;) {
         check();
-        const history =
-          resume || (!before.steps && !before.forked_from)
-            ? ""
-            : tail(
-                readTranscript(dir, name, { sinceIndex: -16 })
-                  .filter((e) => e.kind !== "thinking" && e.kind !== "prompt")
-                  .map((e) => e.kind + ": " + e.text)
-                  .join("\n"),
-                6000,
-              );
+        const history = resume || (!before.steps && !before.forked_from) ? "" : recentHistory(dir, name);
         const prompt = promptFor(name, before, cwd, unread, history, !!resume);
         appendTranscript(dir, name, { kind: "prompt", text: "[private]", turn, step_index: step });
         const result = await execWorkerTurn(cfg, {
           agent: name,
           reportTo: before.added_by,
+          appointmentId: before.role === "coordinator" ? before.conversation_id : undefined,
           isParked: () => !!f.parked,
           spec,
           swarmDir: dir,

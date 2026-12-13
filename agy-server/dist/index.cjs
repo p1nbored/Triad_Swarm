@@ -7395,10 +7395,10 @@ var util;
       return obj[e];
     });
   };
-  util2.objectKeys = typeof Object.keys === "function" ? (obj) => Object.keys(obj) : (object3) => {
+  util2.objectKeys = typeof Object.keys === "function" ? (obj) => Object.keys(obj) : (object4) => {
     const keys = [];
-    for (const key in object3) {
-      if (Object.prototype.hasOwnProperty.call(object3, key)) {
+    for (const key in object4) {
+      if (Object.prototype.hasOwnProperty.call(object4, key)) {
         keys.push(key);
       }
     }
@@ -11460,19 +11460,19 @@ function floatSafeRemainder2(val, step) {
   const stepInt = Number.parseInt(step.toFixed(decCount).replace(".", ""));
   return valInt % stepInt / 10 ** decCount;
 }
-function defineLazy(object3, key, getter) {
+function defineLazy(object4, key, getter) {
   const set = false;
-  Object.defineProperty(object3, key, {
+  Object.defineProperty(object4, key, {
     get() {
       if (!set) {
         const value = getter();
-        object3[key] = value;
+        object4[key] = value;
         return value;
       }
       throw new Error("cached value already set");
     },
     set(v) {
-      Object.defineProperty(object3, key, {
+      Object.defineProperty(object4, key, {
         value: v
         // configurable: true,
       });
@@ -18265,11 +18265,11 @@ function parseMapDef(def, refs) {
 
 // node_modules/zod-to-json-schema/dist/esm/parsers/nativeEnum.js
 function parseNativeEnumDef(def) {
-  const object3 = def.values;
+  const object4 = def.values;
   const actualKeys = Object.keys(def.values).filter((key) => {
-    return typeof object3[object3[key]] !== "number";
+    return typeof object4[object4[key]] !== "number";
   });
-  const actualValues = actualKeys.map((key) => object3[key]);
+  const actualValues = actualKeys.map((key) => object4[key]);
   const parsedTypes = Array.from(new Set(actualValues.map((values) => typeof values)));
   return {
     type: parsedTypes.length === 1 ? parsedTypes[0] === "string" ? "string" : "number" : ["string", "number"],
@@ -21731,6 +21731,7 @@ function assertAllowedArgs(cfg, runtime, args) {
 }
 
 // ../engine/src/board_store.ts
+var import_node_async_hooks = require("node:async_hooks");
 var import_node_fs3 = require("node:fs");
 var import_node_path3 = require("node:path");
 
@@ -22171,9 +22172,13 @@ function publicRoster(d) {
     )
   };
 }
+var appointment = new import_node_async_hooks.AsyncLocalStorage();
 function readMembersDoc(dir) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const d = readDoc(dir, "members.json");
+    const binding2 = appointment.getStore();
+    if (binding2 && (binding2.dir !== dir || d.members[binding2.agent]?.conversation_id !== binding2.id))
+      throw Error("External coordinator appointment has expired");
     let runtime;
     if (d.revision) {
       const side = readJson((0, import_node_path3.join)(dir, ".runtime.json"));
@@ -22219,35 +22224,58 @@ function reconcileControls(doc, rows) {
       if (Object.hasOwn(doc.members, n) && Object.hasOwn(c.next, n)) doc.members[n].channels = c.next[n];
   }
 }
-function transcriptFile(dir, member) {
-  if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(member)) throw new Error("Invalid transcript member");
-  const file = (0, import_node_path3.join)(dir, "transcripts", member + ".jsonl");
-  for (const target2 of [(0, import_node_path3.dirname)(file), file]) {
-    if ((0, import_node_fs3.lstatSync)(target2, { throwIfNoEntry: false })?.isSymbolicLink())
-      throw Error("Unexpected transcript symlink");
-  }
-  return file;
-}
-function readTranscript(dir, member, opts = {}) {
-  const file = transcriptFile(dir, member);
-  if (!(0, import_node_fs3.existsSync)(file)) return [];
-  if ((0, import_node_fs3.realpathSync)(file) !== file) throw Error("Unexpected transcript symlink");
-  const raw = (0, import_node_fs3.readFileSync)(file, "utf8");
-  const lines = raw.split("\n").slice(0, -1);
-  const index = opts.sinceIndex ?? 0;
-  const start = index < 0 ? Math.max(0, lines.length + index) : index;
-  return lines.slice(start, opts.limit === void 0 ? void 0 : Math.max(0, start) + opts.limit).flatMap((l) => {
-    try {
-      return [safeEvent(JSON.parse(l))];
-    } catch {
-      return [];
-    }
-  });
-}
+
+// ../engine/src/lead.ts
+var EXTERNAL_COORDINATOR = "lead";
 
 // ../engine/src/monitor.ts
 function observer(name) {
   return /^(monitor|narrator)(?:-\d+)?$/.exec(name)?.[1];
+}
+
+// ../engine/src/plan.ts
+var import_node_fs4 = require("node:fs");
+var import_node_path4 = require("node:path");
+var nonempty = (s) => typeof s === "string" && !!s.trim();
+function exact(v, keys) {
+  return !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+}
+function validatePlan(v) {
+  const p = v;
+  if (Buffer.byteLength(JSON.stringify(v, null, 2) + "\n") > 65536) throw Error("Plan exceeds 64 KiB");
+  if (!exact(p, ["goal", "tasks", "threads"]) || !exact(p.goal, ["title", "line"]) || !nonempty(p.goal.title) || !nonempty(p.goal.line) || !p.tasks || typeof p.tasks !== "object" || Array.isArray(p.tasks) || !Object.entries(p.tasks).every(([name, s]) => /^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) && nonempty(s)) || !Array.isArray(p.threads) || p.threads.length > 6)
+    throw Error("Invalid plan");
+  const ids = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Set();
+  for (const t of p.threads) {
+    if (!exact(t, ["id", "title", "goal", "tasks"]) || !nonempty(t.id) || ids.has(t.id) || !nonempty(t.title) || !nonempty(t.goal) || !Array.isArray(t.tasks) || !t.tasks.length)
+      throw Error("Invalid plan thread");
+    ids.add(t.id);
+    for (const n of t.tasks) {
+      if (!nonempty(n) || !Object.hasOwn(p.tasks, n) || names.has(n))
+        throw Error("Invalid or duplicate plan task");
+      names.add(n);
+    }
+  }
+  if (names.size !== Object.keys(p.tasks).length) throw Error("Unassigned plan task");
+  return p;
+}
+function readSmall(dir, name) {
+  const file = (0, import_node_path4.join)(dir, name);
+  try {
+    if ((0, import_node_fs4.realpathSync)(file) !== file) return null;
+    const s = (0, import_node_fs4.statSync)(file);
+    if (!s.isFile() || s.size > 65536) return null;
+    return { text: (0, import_node_fs4.readFileSync)(file, "utf8"), mtime: s.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+function readPlan(dir) {
+  try {
+    return validatePlan(JSON.parse(readSmall(dir, "plan.json")?.text ?? ""));
+  } catch {
+    return null;
+  }
 }
 
 // ../engine/src/protocol.ts
@@ -22258,6 +22286,37 @@ var choice = (values, description) => ({
   enum: values
 });
 var array2 = (items, description) => ({ type: "array", items, description });
+var object3 = (properties, description) => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+  description
+});
+var plan = object3(
+  {
+    goal: object3({ title: text("Short goal."), line: text("One-line summary.") }, "Overview goal."),
+    tasks: {
+      type: "object",
+      additionalProperties: text("Assignment."),
+      description: "Map each active worker name to its task. Omit coordinators and observers."
+    },
+    threads: array2(
+      object3(
+        {
+          id: text("Unique thread ID."),
+          title: text("Thread title."),
+          goal: text("Thread goal."),
+          tasks: array2(text("Worker name."), "Nonempty list of assigned worker names.")
+        },
+        "Work thread."
+      ),
+      "Up to six threads. Include each task exactly once. Use [] and tasks {} when there are no workers."
+    )
+  },
+  "For action plan, replace the Overview plan (64 KiB maximum)."
+);
+var ADD_ROLES = ["worker", "coordinator"];
 var bool = (description) => ({ type: "boolean", description });
 var effort = choice(EFFORT_LEVELS, "Override the preset's reasoning effort.");
 function tool(name, description, properties, required2 = [], readOnlyHint = false) {
@@ -22270,14 +22329,17 @@ function tool(name, description, properties, required2 = [], readOnlyHint = fals
 }
 var targeting = {
   workspace_dir: text("Explicit project root for a local run."),
-  swarm_dir: text("Explicit local run when the host provides no conversation binding.")
+  swarm_dir: text("Pass the run's board directory on every coordinator call, especially on shared hosts.")
 };
-function toolsFor(host = false) {
+function toolsFor(host = false, lead = false) {
+  const coordinating = host || lead;
+  const board = host ? { swarm_dir: targeting.swarm_dir } : {};
   return [
     tool(
       "post_message",
       "Post to the shared board as yourself. Use @name, numbered group @prefix, @all or @#channel to wake members. Cite #seq. Posting does not subscribe you.",
       {
+        ...board,
         text: text("Message, up to 65,536 UTF-8 bytes."),
         channel: text("Active channel without #. Defaults to the first active home channel, then main.")
       },
@@ -22287,6 +22349,7 @@ function toolsFor(host = false) {
       "read_board",
       "Read the newest page in chronological order or page forward after since. Read through the last received seq before waiting. status returns a live Markdown table.",
       {
+        ...board,
         limit: { ...integer2("Page size.", 1), default: 20 },
         since: integer2("Exclusive sequence number. Use 0 to start at the beginning."),
         seqs: array2(
@@ -22303,6 +22366,7 @@ function toolsFor(host = false) {
       "swarm_wait",
       "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll. Send any post_message in the same turn before waiting. Ending a turn that answers the user already parks you without swarm_wait.",
       {
+        ...board,
         since: integer2("Highest sequence actually read."),
         mentions_only: {
           ...bool("Wake on mentions only. Use false to wake on any visible post."),
@@ -22314,7 +22378,7 @@ function toolsFor(host = false) {
     ),
     tool(
       "swarm",
-      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill permanently retires names and deletes isolated copies. Land changes first. Never use kill as a pause or kill + add in place of model. Workers manage only their own helpers.",
+      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill deletes isolated copies and permanently retires worker names. Only the host can reappoint the fixed @" + EXTERNAL_COORDINATOR + " coordinator after retirement. Land changes first. Never use kill as a pause or kill + add in place of model. " + (coordinating ? "Manage all workers, observers, title and Overview plan. Only the host may appoint or retire the external coordinator. @coordinator stays the host relay." : "Workers manage only their own helpers."),
       {
         action: choice(
           [
@@ -22324,11 +22388,12 @@ function toolsFor(host = false) {
             "model",
             "kill",
             "channel",
-            ...host ? ["title", "doctor", "new", "close"] : []
+            ...coordinating ? ["title", "plan"] : [],
+            ...host ? ["doctor", "new", "close"] : []
           ],
-          "Manage the roster, models, title or channels."
+          coordinating ? "Manage the team, models, title, plan or channels." : "Manage workers, models or channels."
         ),
-        name: text("Worker or numbered group. Defaults to self for model and subscriptions."),
+        name: text("Member or numbered group. Defaults to self for model and subscriptions."),
         model: text("Configured model or preset. Inherit the caller's preset unless specified."),
         effort,
         reasoning_effort: effort,
@@ -22336,7 +22401,7 @@ function toolsFor(host = false) {
         n: integer2("Copies named name-1 \u2026 name-n. If tasks supplied, counts must agree.", 1),
         tasks: array2(text("Assignment."), "One assignment per numbered worker."),
         fork: text(
-          "Existing or retired member whose available history to fork. Coordinator history is public board only."
+          "Existing or retired member whose available history to fork. Forking either coordinator uses only public board context."
         ),
         workspace: {
           ...choice(["inherit", "share", "branch"], "Caller directory, Git worktree, or independent clone."),
@@ -22350,8 +22415,12 @@ function toolsFor(host = false) {
         op: choice(["create", "archive", "subscribe", "unsubscribe", "list"], "Channel operation."),
         channel: text("Channel without #."),
         topic: text("Channel topic, one line up to 1024 bytes without mentions."),
+        ...coordinating ? { title: text("Short swarm title."), plan } : {},
         ...host ? {
-          title: text("Short swarm title."),
+          role: choice(
+            ADD_ROLES,
+            "Add only. Default worker. For coordinator, omit name (fixed @" + EXTERNAL_COORDINATOR + "), use a single brief and omit tasks. Only the host may retire it by exact name."
+          ),
           probe: bool("Doctor only. False checks subscriptions without inference."),
           ...targeting
         } : {}
@@ -22364,12 +22433,27 @@ function fieldValid(f, v) {
   if (f.enum) return typeof v === "string" && f.enum.includes(v);
   if (f.type === "integer") return Number.isSafeInteger(v) && Number(v) >= (f.minimum ?? 0);
   if (f.type === "array") return Array.isArray(v) && v.every((item) => fieldValid(f.items, item));
+  if (f.type === "object") {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    if (f.required?.some((k) => !Object.hasOwn(v, k))) return false;
+    return Object.entries(v).every(([key, value]) => {
+      const field = f.properties && Object.hasOwn(f.properties, key) ? f.properties[key] : f.additionalProperties;
+      return !!field && fieldValid(field, value);
+    });
+  }
   return typeof v === f.type;
 }
-function validateTool(name, args, host = false) {
-  const tool2 = toolsFor(host).find((x) => x.name === name);
+function validateTool(name, args, host = false, lead = false) {
+  const tool2 = toolsFor(host, lead).find((x) => x.name === name);
   if (!tool2) throw Error("Unknown tool " + name);
   const { properties, required: required2 } = tool2.inputSchema;
+  if (name === "swarm") {
+    if (Object.hasOwn(args, "role") && args.action !== "add") throw Error("Role is only valid for add");
+    if (args.role === "coordinator" && args.name !== void 0 && args.name !== EXTERNAL_COORDINATOR)
+      throw Error("Coordinator name must be " + EXTERNAL_COORDINATOR);
+    if (Object.hasOwn(args, "plan") !== (args.action === "plan"))
+      throw Error("Use action plan with a plan object");
+  }
   for (const key of required2) if (!Object.hasOwn(args, key)) throw Error("Missing " + key);
   for (const [key, value] of Object.entries(args)) {
     if (!Object.hasOwn(properties, key) || !fieldValid(properties[key], value)) throw Error("Invalid " + key);
@@ -22393,16 +22477,16 @@ function models(cfg, all = false) {
 
 // src/engine_bridge.ts
 var import_node_child_process = require("node:child_process");
-var import_node_fs4 = require("node:fs");
+var import_node_fs5 = require("node:fs");
 var import_node_os = require("node:os");
-var import_node_path4 = require("node:path");
+var import_node_path5 = require("node:path");
 var import_node_util = require("node:util");
 function options(paths2) {
-  const path = [process.env.PATH, (0, import_node_path4.join)((0, import_node_os.homedir)(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(
-    import_node_path4.delimiter
+  const path = [process.env.PATH, (0, import_node_path5.join)((0, import_node_os.homedir)(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(
+    import_node_path5.delimiter
   );
   return {
-    env: { ...process.env, PATH: path, SWARM_ENGINE_ROOT: (0, import_node_path4.resolve)(paths2.pluginRoot, "engine") },
+    env: { ...process.env, PATH: path, SWARM_ENGINE_ROOT: (0, import_node_path5.resolve)(paths2.pluginRoot, "engine") },
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024
   };
@@ -22413,11 +22497,11 @@ function initialize(paths2, workspace, title) {
   return JSON.parse((0, import_node_child_process.execFileSync)(paths2.engineBinPath, args, options(paths2)));
 }
 async function engine(paths2, args, payload) {
-  const tmp = payload && (0, import_node_fs4.mkdtempSync)((0, import_node_path4.join)((0, import_node_os.tmpdir)(), "swarm-payload-"));
+  const tmp = payload && (0, import_node_fs5.mkdtempSync)((0, import_node_path5.join)((0, import_node_os.tmpdir)(), "swarm-payload-"));
   try {
     if (tmp) {
-      const file = (0, import_node_path4.join)(tmp, "payload.json");
-      (0, import_node_fs4.writeFileSync)(file, JSON.stringify(payload), { mode: 384 });
+      const file = (0, import_node_path5.join)(tmp, "payload.json");
+      (0, import_node_fs5.writeFileSync)(file, JSON.stringify(payload), { mode: 384 });
       args.push("--payload-file", file);
     }
     const result2 = await (0, import_node_util.promisify)(import_node_child_process.execFile)(paths2.engineBinPath, args, options(paths2));
@@ -22427,7 +22511,7 @@ async function engine(paths2, args, payload) {
     if (args[0] === "doctor" && failure.stdout?.trim()) return JSON.parse(failure.stdout);
     throw new Error(failure.stderr?.trim() || failure.message);
   } finally {
-    if (tmp) (0, import_node_fs4.rmSync)(tmp, { recursive: true, force: true });
+    if (tmp) (0, import_node_fs5.rmSync)(tmp, { recursive: true, force: true });
   }
 }
 
@@ -22436,51 +22520,6 @@ var import_node_fs7 = require("node:fs");
 var import_node_crypto2 = require("node:crypto");
 var import_node_os2 = require("node:os");
 var import_node_path6 = require("node:path");
-
-// ../engine/src/plan.ts
-var import_node_fs5 = require("node:fs");
-var import_node_path5 = require("node:path");
-var nonempty = (s) => typeof s === "string" && !!s.trim();
-function exact(v, keys) {
-  return !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
-}
-function validatePlan(v) {
-  const p = v;
-  if (Buffer.byteLength(JSON.stringify(v, null, 2) + "\n") > 65536) throw Error("Plan exceeds 64 KiB");
-  if (!exact(p, ["goal", "tasks", "threads"]) || !exact(p.goal, ["title", "line"]) || !nonempty(p.goal.title) || !nonempty(p.goal.line) || !p.tasks || typeof p.tasks !== "object" || Array.isArray(p.tasks) || !Object.entries(p.tasks).every(([name, s]) => /^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) && nonempty(s)) || !Array.isArray(p.threads) || p.threads.length < 1 || p.threads.length > 6)
-    throw Error("Invalid plan");
-  const ids = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Set();
-  for (const t of p.threads) {
-    if (!exact(t, ["id", "title", "goal", "tasks"]) || !nonempty(t.id) || ids.has(t.id) || !nonempty(t.title) || !nonempty(t.goal) || !Array.isArray(t.tasks) || !t.tasks.length)
-      throw Error("Invalid plan thread");
-    ids.add(t.id);
-    for (const n of t.tasks) {
-      if (!nonempty(n) || !Object.hasOwn(p.tasks, n) || names.has(n))
-        throw Error("Invalid or duplicate plan task");
-      names.add(n);
-    }
-  }
-  if (names.size !== Object.keys(p.tasks).length) throw Error("Unassigned plan task");
-  return p;
-}
-function readSmall(dir, name) {
-  const file = (0, import_node_path5.join)(dir, name);
-  try {
-    if ((0, import_node_fs5.realpathSync)(file) !== file) return null;
-    const s = (0, import_node_fs5.statSync)(file);
-    if (!s.isFile() || s.size > 65536) return null;
-    return { text: (0, import_node_fs5.readFileSync)(file, "utf8"), mtime: s.mtimeMs };
-  } catch {
-    return null;
-  }
-}
-function readPlan(dir) {
-  try {
-    return validatePlan(JSON.parse(readSmall(dir, "plan.json")?.text ?? ""));
-  } catch {
-    return null;
-  }
-}
 
 // src/board_cache.ts
 var import_node_fs6 = require("node:fs");
@@ -22763,6 +22802,35 @@ function readTranscriptCached(path, summarizeLines, { retainTail = true, maxTail
   transcripts.delete(path);
   return NO_TRANSCRIPT;
 }
+var drawerCursors = /* @__PURE__ */ new Map();
+function readTranscriptPage(path, since, limit) {
+  const s = statOf(path);
+  const hit = drawerCursors.get(path);
+  if (s.size < 0) {
+    drawerCursors.delete(path);
+    return { events: [], offset: 0, total: 0 };
+  }
+  const prev = hit && since >= hit.total ? hit : void 0;
+  if (prev && statKey(prev) === statKey(s)) return { events: [], offset: prev.total, total: prev.total };
+  const append = prev && s.size > prev.size && s.ino === prev.ino ? readAppendedTail(path, prev) : null;
+  const chunk = append ?? readAppendedTail(path);
+  if (!chunk) throw Error("Transcript unavailable");
+  const { completeBuf, ...cursor } = chunk;
+  const base = append ? prev.total : 0;
+  const rows = [];
+  for (const line of linesOf(completeBuf)) {
+    try {
+      rows.push(safeEvent(JSON.parse(line)));
+    } catch {
+    }
+  }
+  const total = base + rows.length;
+  if (cursor.remBuf.length <= 65536) touch(drawerCursors, path, { ...cursor, total }, 64);
+  else drawerCursors.delete(path);
+  const offset = since < 0 ? Math.max(0, total + since) : Math.min(total, since);
+  const start = offset - base;
+  return { events: rows.slice(start, limit === void 0 ? void 0 : start + limit), total, offset };
+}
 function postedFrames(doc, rows, frames = /* @__PURE__ */ new Map()) {
   for (const p of rows) {
     const m = doc.members[p.agent];
@@ -22839,6 +22907,7 @@ function indexMessages(out, doc, rows, replayVisibility) {
     out.latest.set(p.agent, p.seq);
     const direct = /* @__PURE__ */ new Set([...p.mentions, ...p.via_channel ?? []]);
     for (const n of direct) out.latest.set("to:" + n, p.seq);
+    if (p.all && !isObserver(p.agent)) out.latest.set("to:all", p.seq);
     const member = out.members.get(p.agent);
     if (member) {
       member.posts++;
@@ -22919,9 +22988,19 @@ function unreadFor(board, name, member) {
   while (i < seqs.length && read.has(seqs[i])) i++;
   return { count: count2, first: seqs[i] };
 }
-function pinnedMessages(board, offset, frames) {
+function pinnedMessages(board, offset, frames, attention) {
   if (!offset) return [];
   const seqs = frames.map((f) => f.seq);
+  const cite = (seq) => {
+    if (typeof seq === "string" && /^\d+$/.test(seq)) seq = Number(seq);
+    if (typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0) seqs.push(seq);
+  };
+  if (Array.isArray(attention)) for (const item of attention) {
+    if (Array.isArray(item?.refs)) for (const ref of item.refs) cite(ref?.seq);
+    if (Array.isArray(item?.actions)) {
+      for (const action of item.actions) if (action?.type === "board_post") cite(action.target);
+    }
+  }
   const key = JSON.stringify([offset, seqs]);
   if (board.pinned?.key === key) return board.pinned.rows;
   const pins = /* @__PURE__ */ new Set([...board.pins, ...board.latest.values(), ...seqs]);
@@ -22958,6 +23037,8 @@ function resolveServerPaths(argv) {
   return {
     conversation: env.SWARM_CONVERSATION_ID || env.ANTIGRAVITY_CONVERSATION_ID || "",
     bound: void 0,
+    workspace: void 0,
+    shared: false,
     pluginRoot,
     dataDir,
     uiHtmlPath: path(env.SWARM_UI_HTML, (0, import_node_path6.join)(pluginRoot, "ui/dist/board.html")),
@@ -23023,20 +23104,23 @@ function remember(paths2, dir) {
   if (paths2.conversation) {
     const file = binding(paths2);
     withFileLock(file + ".lock", () => atomicWriteJson(file, { dir: entry.swarm_dir }));
+  } else if (paths2.bound && paths2.bound !== entry.swarm_dir) {
+    paths2.shared = true;
   }
   paths2.bound = entry.swarm_dir;
+  paths2.workspace = void 0;
 }
 function discover(paths2, args) {
-  const bound = paths2.conversation ? readJson(binding(paths2))?.dir : paths2.bound;
+  const bound = paths2.conversation ? readJson(binding(paths2))?.dir : paths2.shared || args.workspace_dir || args.swarm_dir ? void 0 : paths2.bound;
   const explicit = args.swarm_dir ? summary((0, import_node_path6.resolve)(args.swarm_dir)) : void 0;
   const local = bound && (0, import_node_fs7.existsSync)(bound) ? summary(bound) : void 0;
-  const workspace = args.workspace_dir ? (0, import_node_fs7.realpathSync)(args.workspace_dir) : explicit?.workspace ?? local?.workspace ?? (0, import_node_fs7.realpathSync)(process.cwd());
+  const workspace = args.workspace_dir ? (0, import_node_fs7.realpathSync)(args.workspace_dir) : explicit?.workspace ?? local?.workspace ?? paths2.workspace ?? (0, import_node_fs7.realpathSync)(process.cwd());
   if (explicit && explicit.workspace !== workspace) throw Error("Swarm belongs to another workspace");
   if (paths2.conversation && local && (workspace !== local.workspace || explicit && explicit.swarm_dir !== local.swarm_dir || args.swarm_id && local.swarm_id !== args.swarm_id))
     throw Error("Run outside conversation");
   let selected = explicit ?? (local?.workspace === workspace && (!args.swarm_id || local.swarm_id === args.swarm_id) ? local : void 0);
-  let ambiguous = false;
-  if (!selected && (args.workspace_dir || args.swarm_id) && !paths2.conversation) {
+  let ambiguous = paths2.shared && !args.workspace_dir && !args.swarm_dir && !args.swarm_id;
+  if (!selected && !ambiguous && (args.workspace_dir || args.swarm_id || paths2.workspace) && !paths2.conversation) {
     const parent = (0, import_node_path6.join)(workspace, ".swarm");
     const runs = [];
     if ((0, import_node_fs7.existsSync)(parent) && (0, import_node_fs7.realpathSync)(parent) === parent)
@@ -23051,7 +23135,8 @@ function discover(paths2, args) {
     if (!ambiguous) selected = runs[0];
   }
   if (args.swarm_id && selected?.swarm_id !== args.swarm_id) throw Error("Unknown swarm");
-  return { workspace, selected, ambiguous };
+  const isBound = !!selected && (!!explicit || selected.swarm_dir === (paths2.conversation ? bound : paths2.bound));
+  return { workspace, selected, ambiguous, isBound };
 }
 function catalog(paths2) {
   const cfg = loadConfig((0, import_node_path6.join)(paths2.pluginRoot, "engine"));
@@ -23064,29 +23149,31 @@ var lastGood = /* @__PURE__ */ new Map();
 function viewAt(dir) {
   const json = readSmall(dir, "view.json");
   const html = readSmall(dir, "view.html");
-  if (!json && !html && !(0, import_node_fs7.existsSync)((0, import_node_path6.join)(dir, "view.json"))) {
-    lastGood.delete(dir);
-    return null;
-  }
   let error2;
-  if (json) {
+  if (!json && !(0, import_node_fs7.existsSync)((0, import_node_path6.join)(dir, "view.json"))) {
+    lastGood.delete(dir);
+    if (!html && !(0, import_node_fs7.existsSync)((0, import_node_path6.join)(dir, "view.html"))) return null;
+  } else if (json) {
     try {
       const v = JSON.parse(json.text);
       if (!v || typeof v !== "object" || Array.isArray(v) || v.version !== 1) throw Error("Invalid view");
       if (lastGood.size >= 64 && !lastGood.has(dir)) lastGood.delete(lastGood.keys().next().value);
-      lastGood.set(dir, v);
+      lastGood.set(dir, { json: v, mtime: json.mtime });
     } catch {
-      error2 = "Invalid view.json";
+      error2 = "invalid";
     }
-  } else if ((0, import_node_fs7.existsSync)((0, import_node_path6.join)(dir, "view.json"))) error2 = "View unavailable or over 64 KiB";
+  } else error2 = "too_large";
+  const good = lastGood.get(dir);
+  const template = html?.text.trim() ? html.text : void 0;
   return {
     exists: true,
     dir,
-    json: lastGood.get(dir) ?? null,
-    json_mtime: json?.mtime,
+    json: good?.json ?? null,
+    json_mtime: good?.mtime,
     json_error: error2,
-    html: html?.text,
-    html_key: html ? hash(html.text) : void 0
+    html: template,
+    html_error: template ? void 0 : html ? "empty" : (0, import_node_fs7.existsSync)((0, import_node_path6.join)(dir, "view.html")) ? "too_large" : void 0,
+    html_key: template ? hash(template) : void 0
   };
 }
 function legacy(dir) {
@@ -23112,40 +23199,54 @@ function framesOf(posted, view, overview) {
   }
   return [...frames.values()].slice(-24);
 }
-function latestStep(lines, _total, _mtime, _partial, provisional) {
+function latestStep(lines, total, _mtime, _partial, provisional) {
   const end = lines.length - Number(provisional);
   for (let i = end - 1; i >= Math.max(0, end - 64); i--) {
     try {
-      return safeEvent(JSON.parse(lines[i]));
+      const last = safeEvent(JSON.parse(lines[i]));
+      let replied = last.kind === "text";
+      if (last.kind === "system" && last.text === "Turn completed" && i > 0) {
+        try {
+          const prior = safeEvent(JSON.parse(lines[i - 1]));
+          replied = prior.turn === last.turn && prior.kind === "text";
+        } catch {
+        }
+      }
+      return { last, replied, steps: total - Number(provisional) };
     } catch {
     }
   }
   return null;
+}
+function transcriptPath(dir, name) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name)) throw Error("Invalid transcript member");
+  const file = (0, import_node_path6.join)(dir, "transcripts", name + ".jsonl");
+  for (const target2 of [(0, import_node_path6.dirname)(file), file])
+    if ((0, import_node_fs7.lstatSync)(target2, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw Error("Unexpected transcript symlink");
+  return file;
 }
 function memberProjection(dir, d, board, now) {
   const system_attention = [];
   const members = Object.entries(d.members).map(([name, m]) => {
     const { posts, last } = board.members.get(name);
     const observerRole = observer(name) ?? (["monitor", "narrator"].includes(m.role) ? m.role : void 0);
-    if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name)) throw Error("Invalid transcript member");
-    const file = (0, import_node_path6.join)(dir, "transcripts", name + ".jsonl");
-    for (const target2 of [(0, import_node_path6.dirname)(file), file])
-      if ((0, import_node_fs7.lstatSync)(target2, { throwIfNoEntry: false })?.isSymbolicLink())
-        throw Error("Unexpected transcript symlink");
+    const file = transcriptPath(dir, name);
     const tr = readTranscriptCached(file, latestStep, { retainTail: !m.killed && m.status !== "killed" });
-    const step = tr.summary;
+    const step = tr.summary?.last;
     const mtime = step && "mtime" in tr ? tr.mtime : void 0;
     const when = mtime || Date.parse(m.updated_at);
     const background = !!step?.background;
-    const status = background && !m.killed ? "working" : m.status;
+    const killed = !!m.killed || m.status === "killed";
+    const status = killed ? "killed" : background ? "working" : m.status;
     const failed = step?.type === "ERROR_MESSAGE" || step?.status === "ERROR" && now - when >= 6e4;
-    const detail = redact(String(m.error || (failed ? step?.text : "") || ""));
+    const detail = redact(String(m.error || (failed ? step?.text || "Step failed" : "")));
     const failure = detail ? {
       kind: /RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit/i.test(detail) || m.quota_paused_at !== void 0 ? "quota" : "error",
       text: detail
     } : null;
     const stuck = status === "working" && !background && !!mtime && now - when > 6e5;
-    if (!observerRole && !m.killed && (failure || stuck)) {
+    if (!observerRole && !killed && (failure || stuck)) {
       const kind = failure?.kind ?? "stuck";
       system_attention.push({
         id: "sys-" + name + "-" + kind,
@@ -23160,12 +23261,12 @@ function memberProjection(dir, d, board, now) {
     return {
       name,
       role: m.role === "helper" ? "worker" : m.role,
-      model: m.model,
+      model: m.model ?? "",
       model_alias: m.model_alias,
       provider: m.provider,
       runtime: m.provider,
       reasoning_effort: m.reasoning_effort,
-      killed: m.killed,
+      killed,
       role_worker: !!observerRole,
       narrator: observerRole === "narrator",
       added_by: m.added_by,
@@ -23186,20 +23287,24 @@ function memberProjection(dir, d, board, now) {
       last_post_seq: last?.seq,
       last_post_ts: last?.ts,
       can_switch_model: d.format_version === 2 && d.status === "active" && status === "waiting" && !m.killed && !m.active_pid && m.claimed_seq === void 0 && ["claude", "codex"].includes(m.provider),
-      activity: redact(m.activity),
+      activity: m.activity === "[private]" && step?.kind === "thinking" ? "Thinking" : redact(m.activity),
       activity_kind: step?.kind,
-      steps: m.steps,
+      steps: d.format_version === 2 ? m.steps : m.steps || tr.summary?.steps || 0,
       transcript_mtime: mtime,
       failure,
       conversation_id: m.conversation_id,
-      replied: step?.kind === "text" && status !== "working",
+      replied: !!tr.summary?.replied && status === "waiting",
       local: true
     };
   });
+  members.sort(
+    (a, b) => Number(b.role === "coordinator") - Number(a.role === "coordinator") || a.name.localeCompare(b.name)
+  );
   return { members, system_attention };
 }
 var flag = (name) => !["false", "0"].includes(process.env[name] ?? "");
 var POLL_BYTES = 35e5;
+var OPENER_BYTES = 1024 * 1024 - 4096;
 var wireSize = (value) => Buffer.byteLength(JSON.stringify(value));
 function bounded(value, label = "Snapshot") {
   if (wireSize(value) > POLL_BYTES) throw Error(label + " exceeds MCP transport size limit");
@@ -23222,15 +23327,15 @@ function sanitize(v) {
     ) ? void 0 : typeof value === "string" ? redact(value) : value
   );
 }
-function poll(paths2, args) {
-  const { selected, workspace } = discover(paths2, args);
+function poll(paths2, args, { opener = false } = {}) {
+  const { selected, workspace, isBound } = discover(paths2, args);
   const dir = selected?.swarm_dir;
   const doc = dir ? pollRoster(dir) : null;
   const file = dir ? readBoardCached(new BoardStore(dir).file, { completeOnly: true }) : null;
   const derived = dir && doc && file ? computeDerivedBoard(dir, file, doc) : null;
   const rows = file?.msgs ?? [];
   const board = derived?.messages ?? [];
-  const raw_tab = flag("SWARM_RAW_TAB"), graph_tab = flag("SWARM_GRAPH_TAB"), builtin_overview = flag("SWARM_OVERVIEW");
+  const raw_tab = ["1", "true"].includes(process.env.SWARM_RAW_TAB ?? ""), graph_tab = flag("SWARM_GRAPH_TAB"), builtin_overview = flag("SWARM_OVERVIEW");
   const view = dir ? viewAt(dir) : null;
   const swarm_id = selected?.swarm_id ?? null;
   if (args.mode === "raw") {
@@ -23248,7 +23353,7 @@ function poll(paths2, args) {
     );
   }
   const { members, system_attention } = dir && doc && derived ? memberProjection(dir, doc, derived, Date.now()) : { members: [], system_attention: [] };
-  const viewer = paths2.conversation && dir && readJson(binding(paths2))?.dir === dir ? "coordinator" : null;
+  const viewer = (isBound || opener) && doc?.members.coordinator ? "coordinator" : null;
   const member = doc && viewer ? doc.members[viewer] : void 0;
   const visibility = derived && viewer && member ? unreadFor(derived, viewer, member) : void 0;
   const key = (count2) => count2 + "." + hash([derived?.rosterToken, viewer, count2, derived?.lastControl]);
@@ -23274,13 +23379,13 @@ function poll(paths2, args) {
     page.messages = board.slice(page.offset, before);
     return bounded(page, "History");
   }
-  const plan = dir && builtin_overview ? readPlan(dir) : null;
-  const overview = dir && !plan && !view?.json ? legacy(dir) : null;
+  const plan2 = dir && builtin_overview ? readPlan(dir) : null;
+  const overview = dir && !plan2 && !view?.json ? legacy(dir) : null;
   const frames = derived ? framesOf(derived.posted, view, overview) : [];
   const catalogData = catalog(paths2);
   const daemon_alive = doc?.format_version === 2 && isPidAlive(doc.daemon_pid);
   const read_only = doc?.format_version !== 2 || doc.status !== "active";
-  const view_key = hash([view, plan, overview, frames]);
+  const view_key = hash([view, plan2, overview, frames]);
   const etag = hash([
     workspace,
     swarm_id,
@@ -23313,7 +23418,17 @@ function poll(paths2, args) {
   const delta = known >= 0 && matches(args.roster_key, known) && (known === 0 ? 0 : rows[known - 1]?.seq) === args.since_seq;
   const tail = Math.max(0, board.length - Math.max(1, args.tail ?? 200));
   const offset = delta ? known : tail;
-  const narrator = members.filter((m) => m.narrator).at(-1);
+  const rank = (m) => Number(/-(\d+)$/.exec(m.name)?.[1] ?? 1);
+  const narrator = members.filter((m) => m.narrator).sort((a, b) => Number(a.killed) - Number(b.killed) || rank(b) - rank(a))[0];
+  const narratorInfo = narrator && {
+    name: narrator.name,
+    conversation_id: narrator.conversation_id,
+    state: narrator.killed ? "killed" : narrator.failure ? "paused" : narrator.status,
+    reason: narrator.failure?.kind,
+    detail: narrator.failure?.text,
+    last_read_seq: narrator.last_read_seq,
+    transcript_mtime: narrator.transcript_mtime
+  };
   const snapshot = {
     ...meta,
     ...catalogData,
@@ -23338,41 +23453,39 @@ function poll(paths2, args) {
     builtin_overview,
     graph_tab,
     raw_tab,
-    plan,
+    plan: plan2,
     overview,
     view,
     frames,
     system_attention,
-    narrator: narrator ? {
-      name: narrator.name,
-      state: narrator.killed ? "killed" : narrator.failure ? "paused" : narrator.status,
-      last_read_seq: narrator.last_read_seq,
-      transcript_mtime: narrator.transcript_mtime
-    } : null
+    narrator: narratorInfo ?? null
   };
-  const budget = POLL_BYTES - wireSize(snapshot) - 32;
+  const header = wireSize(snapshot) + 32;
+  const capacity = opener ? Math.min(POLL_BYTES, Math.max(OPENER_BYTES, header + (board.length ? wireSize(board.at(-1)) + 1 : 0))) : POLL_BYTES;
+  const budget = capacity - header;
   const start = tailStart(board, offset, board.length, budget);
   if (delta && start !== known) snapshot.is_delta = false;
   snapshot.messages_offset = snapshot.is_delta ? known : Math.max(start, tail);
   if (offset < board.length && snapshot.messages_offset === board.length)
     throw Error("Newest row exceeds MCP transport size limit");
   snapshot.messages = board.slice(snapshot.messages_offset);
-  const pins = derived ? pinnedMessages(derived, snapshot.messages_offset, frames) : [];
-  const room = POLL_BYTES - wireSize(snapshot);
+  const pins = derived ? pinnedMessages(derived, snapshot.messages_offset, frames, view?.json?.attention) : [];
+  const room = capacity - wireSize(snapshot);
   snapshot.pinned_messages = pins.slice(tailStart(pins, 0, pins.length, room));
   return bounded(snapshot);
 }
 function transcript(dir, member, since = 0, limit) {
-  if (!Object.hasOwn(readMembersDoc(dir).members, member)) throw Error("Unknown transcript member");
-  const events = readTranscript(dir, member), total = events.length;
-  const offset = since < 0 ? Math.max(0, total + since) : Math.min(total, since);
-  return {
-    ok: true,
-    member,
-    total,
-    offset,
-    events: events.slice(offset, limit === void 0 ? void 0 : offset + limit)
-  };
+  if (!Object.hasOwn(pollRoster(dir).members, member)) throw Error("Unknown transcript member");
+  const { events, total, offset } = readTranscriptPage(transcriptPath(dir, member), since, limit);
+  const page = { ok: true, member, total, offset, events: [] };
+  let budget = POLL_BYTES - wireSize(page);
+  for (const event of events) {
+    budget -= wireSize(event) + 1;
+    if (budget < 0) break;
+    page.events.push(event);
+  }
+  if (events.length && !page.events.length) throw Error("Transcript event exceeds MCP transport size limit");
+  return page;
 }
 var MEDIA_CHUNK_BYTES = 1572864;
 function loadSafeMedia(s, path, offset, maxBytes = MEDIA_CHUNK_BYTES) {
@@ -23497,12 +23610,24 @@ async function invoke(name, input, fromApp = false) {
       );
     if (action === "models") return result(models(loadConfig((0, import_node_path7.join)(paths.pluginRoot, "engine")), !!args.all));
     if (action === "new") {
+      if (paths.shared && !workspace_dir) throw Error("Multiple runs. Specify workspace_dir for a new run.");
       const run = initialize(paths, discover(paths, ctx).workspace, args.title);
       remember(paths, run.swarm_dir);
       return result({ ...run, watcher_script: paths.watcher_script });
     }
-    if (action === "status" && !discover(paths, ctx).selected)
-      return result({ status: "no swarm yet; add a worker to start one" });
+    if (action === "status") {
+      const { selected, workspace, ambiguous } = discover(paths, ctx);
+      if (!selected) {
+        if (workspace_dir) {
+          if (paths.bound && !paths.conversation) paths.shared = true;
+          paths.bound = void 0;
+          paths.workspace = workspace;
+        }
+        return result({
+          status: ambiguous ? "Multiple runs. Specify swarm_dir." : "no swarm yet; add a worker to start one"
+        });
+      }
+    }
   }
   const dir = locate(
     ctx,
@@ -23514,7 +23639,14 @@ async function invoke(name, input, fromApp = false) {
   return result(data);
 }
 function toZod(f) {
-  const field = f.enum ? external_exports.enum(f.enum) : f.type === "integer" ? external_exports.number().int().min(f.minimum ?? 0) : f.type === "array" ? external_exports.array(toZod(f.items)) : f.type === "boolean" ? external_exports.boolean() : external_exports.string();
+  let field;
+  if (f.enum) field = external_exports.enum(f.enum);
+  else if (f.type === "integer") field = external_exports.number().int().min(f.minimum ?? 0);
+  else if (f.type === "array") field = external_exports.array(toZod(f.items));
+  else if (f.type === "boolean") field = external_exports.boolean();
+  else if (f.type === "object") {
+    field = f.additionalProperties ? external_exports.record(toZod(f.additionalProperties)) : external_exports.object(Object.fromEntries(Object.entries(f.properties).map(([k, v]) => [k, toZod(v)]))).strict();
+  } else field = external_exports.string();
   return f.description ? field.describe(f.description) : field;
 }
 for (const spec of toolsFor(true)) {
@@ -23548,28 +23680,32 @@ server.registerTool(
     description: "Open the Swarm auxiliary pane for this conversation.",
     inputSchema: external_exports.object({
       ...target,
-      tab: external_exports.enum(["overview", "feed", "members", "graph", "raw"]).optional(),
+      tab: external_exports.enum(["overview", "board", "feed", "members", "graph", "raw"]).optional(),
       replay: count.optional()
     }).strict(),
     _meta: {
       ui: { resourceUri: uri, visibility: ["model", "app"] },
-      "com.google.antigravity/ui": { entrypoints: [{ type: "aux_pane", title: "Swarm" }] }
+      "com.google.antigravity/ui": {
+        entrypoints: [{ type: "aux_pane", title: "Swarm", hideFloatingComposer: true }]
+      }
     }
   },
   (args) => {
-    const data = poll(paths, { ...args, tail: 200 });
+    const data = poll(paths, { ...args, tail: 200 }, { opener: true });
     if (data.swarm_id && "swarm_dir" in data && data.swarm_dir && (args.workspace_dir || args.swarm_dir || args.swarm_id))
       remember(paths, data.swarm_dir);
-    return result({ ...data, initial_tab: args.tab, initial_replay: args.replay }, "Swarm pane");
+    const initial_tab = args.tab === "board" ? "feed" : args.tab;
+    return result({ ...data, initial_tab, initial_replay: args.replay }, "Swarm pane");
   }
 );
 server.registerTool(
   "app_manage_swarm",
   {
-    description: "Add an external worker, change a waiting worker's model, retire a worker, or check subscriptions without inference.",
+    description: "Add a worker or the named coordinator, change a waiting member's model, retire a member, or check subscriptions without inference.",
     inputSchema: external_exports.object({
       ...target,
       action: external_exports.enum(["add", "model", "kill", "doctor"]),
+      role: external_exports.enum(ADD_ROLES).optional(),
       name: opt,
       model: opt,
       effort: external_exports.enum(EFFORT_LEVELS).optional(),
@@ -23584,8 +23720,12 @@ server.registerTool(
     _meta: app
   },
   ({ workspace_mode, ...args }) => {
-    if (args.action !== "doctor" && !args.name) throw Error("Select a worker");
-    return invoke("swarm", { ...args, ...workspace_mode ? { workspace: workspace_mode } : {} }, true);
+    const { swarm_id, ...input } = args;
+    const request = { ...input, ...workspace_mode ? { workspace: workspace_mode } : {} };
+    validateTool("swarm", request, true);
+    if (request.action !== "doctor" && request.role !== "coordinator" && !request.name)
+      throw Error("Select a member");
+    return invoke("swarm", { ...request, swarm_id }, true);
   }
 );
 server.registerTool(

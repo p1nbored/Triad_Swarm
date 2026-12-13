@@ -26,7 +26,7 @@ const uri = "ui://triad-swarm/board.html";
 const mock = join(root, "engine/test/fixtures/worker.cjs");
 const watcher = join(root, "skills/triad/scripts/watch_board.mjs");
 
-async function fixture(t) {
+async function fixture(t, env = {}) {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "swarm-host-")));
   const workspace = join(tmp, "repo");
   const data = join(tmp, "data");
@@ -50,8 +50,10 @@ async function fixture(t) {
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
+        cwd: tmp,
         args: [join(root, "agy-server/dist/index.cjs"), "--plugin-root=" + root, "--data-dir=" + data],
         env: {
+          ...env,
           PATH: process.env.PATH,
           SWARM_CONVERSATION_ID: conversation,
           TMPDIR: tmp,
@@ -101,7 +103,7 @@ test("nine tools expose the native pane entrypoints and exact visibility", async
   const pane = tools.find((t) => t.name === "swarm_pane");
   assert.equal(pane._meta.ui.resourceUri, uri);
   assert.deepEqual(pane._meta["com.google.antigravity/ui"].entrypoints, [
-    { type: "aux_pane", title: "Swarm" },
+    { type: "aux_pane", title: "Swarm", hideFloatingComposer: true },
   ]);
   assert.equal(pane.inputSchema.required?.length ?? 0, 0);
   const schema = (name) => tools.find((t) => t.name === name).inputSchema;
@@ -112,7 +114,20 @@ test("nine tools expose the native pane entrypoints and exact visibility", async
     "seqs",
     "since",
     "status",
+    "swarm_dir",
   ]);
+  for (const name of ["read_board", "post_message", "swarm_wait"]) {
+    assert.equal(schema(name).properties.swarm_dir.type, "string");
+    assert(!schema(name).required?.includes("swarm_dir"));
+  }
+  for (const name of ["swarm", "app_manage_swarm"])
+    assert.deepEqual(schema(name).properties.role.enum, ["worker", "coordinator"]);
+  const swarm = schema("swarm").properties;
+  assert(swarm.action.enum.includes("plan"));
+  assert.equal(swarm.plan.type, "object");
+  assert.deepEqual(swarm.plan.required, ["goal", "tasks", "threads"]);
+  assert.equal(swarm.plan.properties.tasks.additionalProperties.type, "string");
+  assert.deepEqual(swarm.plan.properties.threads.items.required, ["id", "title", "goal", "tasks"]);
   assert.deepEqual(schema("app_manage_swarm").properties.action.enum, ["add", "model", "kill", "doctor"]);
   for (const [name, args] of [
     ["swarm_wait", {}],
@@ -143,6 +158,20 @@ test("resource serves the built single-file Swarm app", async (t) => {
   });
   assert.equal(res.text, readFileSync(join(root, "ui/dist/board.html"), "utf8"));
   assert.match(res.text, /<title>Swarm<\/title>/);
+});
+
+test("auxiliary pane opens with empty arguments, Overview and Graph enabled and Raw opt-in", async (t) => {
+  const { call, client } = await fixture(t);
+  const pane = await call("swarm_pane");
+  assert.equal(pane.has_swarm, false);
+  assert.equal(pane.builtin_overview, true);
+  assert.equal(pane.graph_tab, true);
+  assert.equal(pane.raw_tab, false);
+  const raw = await client.callTool({ name: "app_poll_swarm", arguments: { mode: "raw" } });
+  assert(raw.isError);
+  assert.match(raw.content[0].text, /Raw tab disabled/);
+  const enabled = await fixture(t, { SWARM_RAW_TAB: "1" });
+  assert.equal((await enabled.call("swarm_pane")).raw_tab, true);
 });
 
 test("models and OAuth doctor work before init and empty pane/poll are usable", async (t) => {
@@ -178,7 +207,70 @@ test("explicit selection stays local to one transport or trusted conversation", 
   assert(
     (await reader.callTool({ name: "app_poll_swarm", arguments: { swarm_dir: run.swarm_dir } })).isError,
   );
+  assert(
+    (await reader.callTool({ name: "post_message", arguments: { swarm_dir: run.swarm_dir, text: "wrong" } })).isError,
+  );
   assert.equal((await poll(other, { workspace_dir: workspace })).has_swarm, false);
+  const ambiguous = await other.callTool({ name: "swarm", arguments: { action: "status", workspace_dir: workspace } });
+  assert.match(ambiguous.structuredContent.status, /Multiple runs.*swarm_dir/);
+  assert((await other.callTool({ name: "swarm", arguments: { action: "title", title: "Wrong run" } })).isError);
+  const opened = await other.callTool({ name: "swarm_pane", arguments: { swarm_dir: run.swarm_dir, tab: "board" } });
+  assert.equal(opened.structuredContent.initial_tab, "feed");
+  assert.equal(opened.structuredContent.member, "coordinator");
+  const tick = await poll(other, { etag: opened.structuredContent.etag });
+  assert(tick.not_modified);
+  assert.equal(tick.swarm_id, run.swarm_id);
+  assert.equal(tick.member, "coordinator");
+  assert.equal((await call("swarm_pane", { tab: "feed" })).initial_tab, "feed");
+});
+
+test("multiplexed host routes interleaved calls by board and never falls back to the last selection", async (t) => {
+  const { workspace, call, client } = await fixture(t);
+  const create = (title) => call("swarm", { action: "new", workspace_dir: workspace, title });
+  const a = await create("A");
+  await call("post_message", { text: "first" });
+  const b = await create("B");
+  const left = { swarm_dir: a.swarm_dir }, right = { swarm_dir: b.swarm_dir };
+  const [x, y] = await Promise.all([
+    call("post_message", { ...left, text: "second" }),
+    call("post_message", { ...right, text: "other" }),
+  ]);
+  assert.equal(x.seq, 2);
+  assert.equal(y.seq, 1);
+  assert.match(await call("swarm_wait", { ...left, since: 2 }), /Waiting/);
+  assert.equal((await call("swarm", { action: "status", ...right })).members[0].state, "working");
+  assert.equal((await call("swarm", { action: "status", ...left })).members[0].state, "waiting");
+  assert.equal((await call("swarm_pane", right)).swarm_id, b.swarm_id);
+  const initial = await call("swarm_pane", left);
+  await call("swarm_pane", right);
+  assert((await call("app_poll_swarm", { ...left, etag: initial.etag })).not_modified);
+  for (const name of ["swarm_pane", "app_poll_swarm"]) assert(!(await call(name)).has_swarm);
+  for (const [name, args] of [
+    ["post_message", { text: "unrouted" }],
+    ["read_board", { since: 0 }],
+    ["swarm_wait", { since: 2 }],
+    ["swarm", { action: "close" }],
+  ]) {
+    const error = await client.callTool({ name, arguments: args });
+    assert(error.isError);
+    assert.match(error.content[0].text, /Specify swarm_dir/);
+  }
+  assert.deepEqual((await call("read_board", left)).messages.map((m) => m.text), ["first", "second"]);
+  assert.deepEqual((await call("read_board", right)).messages.map((m) => m.text), ["other"]);
+});
+
+test("status on an empty project binds the first implicit creation and updates an already-open pane", async (t) => {
+  const { workspace, call, tmp } = await fixture(t);
+  assert.match((await call("swarm", { action: "status", workspace_dir: workspace })).status, /no swarm/);
+  const first = await call("swarm_pane");
+  assert.equal(first.workspace, workspace);
+  assert(!first.has_swarm);
+  await call("swarm", { action: "title", title: "Started after open" });
+  const tick = await call("app_poll_swarm", { etag: first.etag });
+  assert(tick.has_swarm);
+  assert.equal(tick.members_state.title, "Started after open");
+  assert.equal(tick.swarm_dir, join(workspace, ".swarm", tick.swarm_id));
+  assert(!fs.existsSync(join(tmp, ".swarm")));
 });
 test("native paging, filtered read, status, blocked wait, tail delta, history and rewrite guards", async (t) => {
   const { call, workspace, client } = await fixture(t);
@@ -203,6 +295,8 @@ test("native paging, filtered read, status, blocked wait, tail delta, history an
   const delta = await call("app_poll_swarm", req);
   assert(delta.is_delta);
   assert.equal(delta.messages[0].seq, 2);
+  assert.equal(delta.member, "coordinator");
+  assert.equal(delta.first_unread_seq, 2);
   assert.equal(delta.members_state.members[0].unread_count, 1);
   assert.match(await call("swarm_wait", { since: 2 }), /New board messages/);
   assert.match(await call("read_board", { status: true }), /parked on/);
@@ -257,7 +351,7 @@ test("reserved main mentions in public assignments fail before provisioning any 
 });
 
 test("subscription rejection leaves the claim unread until a new mention retries the entire delta", async (t) => {
-  const { call, workspace, tmp } = await fixture(t);
+  const { call, workspace, tmp } = await fixture(t, { SWARM_RAW_TAB: "1" });
   const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
   const runtime = () => JSON.parse(readFileSync(join(swarm_dir, ".runtime.json"))).current.members.alice;
   const roster = () => JSON.parse(readFileSync(join(swarm_dir, "members.json"))).members.alice;
@@ -307,8 +401,156 @@ test("subscription rejection leaves the claim unread until a new mention retries
   ]);
 });
 
+test("host appoints the fixed coordinator and accepts validated plans on the selected board", async (t) => {
+  const { call, client, workspace, tmp } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
+  const plan = { goal: { title: "Release", line: "Verify scope" }, tasks: {}, threads: [] };
+  const added = await call("swarm", {
+    action: "add", role: "coordinator", brief: "Lead the team", model: "astra-xhigh", swarm_dir,
+  });
+  const lead = added.name;
+  assert.equal(lead, "lead");
+  assert.equal(added.role, "coordinator");
+  assert.equal((await call("swarm", { action: "status", swarm_dir })).external_coordinator, lead);
+  assert.deepEqual(await call("swarm", { action: "plan", plan, swarm_dir }), { status: "planned" });
+  assert.deepEqual((await call("app_poll_swarm", { swarm_dir })).plan, plan);
+
+  // Both raw CLI and worker stdio should resolve the actual caller, with no host-only arguments.
+  const bin = join(root, "engine/bin/swarm-engine");
+  const payload = join(tmp, "lead-plan.json");
+  const revised = { ...plan, goal: { title: "Review", line: "Prioritize tests" } };
+  writeFileSync(payload, JSON.stringify(revised));
+  const cli = (agent) => execFileSync(bin, [
+    "plan", "--swarm-dir", swarm_dir, "--agent", agent, "--payload-file", payload,
+  ], { encoding: "utf8", stdio: "pipe" });
+  assert.deepEqual(JSON.parse(cli(lead)), { status: "planned" });
+  assert.deepEqual((await call("app_poll_swarm", { swarm_dir })).plan, revised);
+  const messages = [
+    { method: "tools/list" },
+    ...[{ action: "title", title: "Chosen by lead" }, { action: "plan", plan }, { action: "close" }]
+      .map((args) => ({ method: "tools/call", params: { name: "swarm", arguments: args } })),
+  ];
+  const input = messages.map((m, id) => JSON.stringify({ jsonrpc: "2.0", id, ...m }) + "\n").join("");
+  const stdio = (agent) => execFileSync(bin, [
+    "mcp-worker", "--swarm-dir", swarm_dir, "--agent", agent,
+  ], { input, encoding: "utf8", stdio: "pipe" });
+  assert.throws(() => stdio("coordinator"), /host/);
+  const [list, titled, planned, closed] = stdio(lead).trim().split("\n").map((r) => JSON.parse(r).result);
+  const props = list.tools.find((tool) => tool.name === "swarm").inputSchema.properties;
+  assert(props.plan && props.title && !props.role && !props.swarm_dir);
+  assert.equal(titled.structuredContent.status, "titled");
+  assert.equal(planned.structuredContent.status, "planned");
+  assert(closed.isError);
+  const pane = await call("app_poll_swarm", { swarm_dir });
+  assert.equal(pane.member, "coordinator");
+  assert.equal(pane.members_state.title, "Chosen by lead");
+  assert.deepEqual(pane.plan, plan);
+
+  const second = await call("swarm", { action: "new", workspace_dir: workspace });
+  for (const args of [
+    { action: "plan", plan },
+    { action: "plan", plan: { ...plan, extra: true }, swarm_dir },
+    { action: "plan", plan: { ...plan, goal: { ...plan.goal, title: 1 } }, swarm_dir },
+    { action: "add", name: "wrong", role: "coordinator", brief: "Lead", swarm_dir: second.swarm_dir },
+  ])
+    assert((await client.callTool({ name: "swarm", arguments: args })).isError);
+  await call("swarm", { action: "plan", plan: revised, swarm_dir: second.swarm_dir });
+  assert.deepEqual((await call("app_poll_swarm", { swarm_dir: second.swarm_dir })).plan, revised);
+  assert.deepEqual((await call("app_poll_swarm", { swarm_dir })).plan, plan);
+  await call("swarm", { action: "kill", name: lead, swarm_dir });
+  assert.throws(() => cli(lead), /coordinator/);
+});
+
+test("an open worker MCP connection cannot act as a replacement coordinator", async (t) => {
+  const { call, workspace, tmp } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace, title: "Original" });
+  const request = { action: "add", role: "coordinator", brief: "Lead", model: "astra-xhigh", swarm_dir };
+  const first = await call("swarm", request);
+  const stale = new Client({ name: "old-coordinator", version: "1" });
+  await stale.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [join(root, "engine/bin/swarm-engine"), "mcp-worker", "--swarm-dir", swarm_dir, "--agent", first.name],
+    cwd: tmp,
+    env: {
+      PATH: process.env.PATH, TMPDIR: tmp, SWARM_CODEX_BIN: mock, SWARM_CLAUDE_BIN: mock, SWARM_TEST_CONTROL: tmp,
+    },
+  }));
+  try {
+    const { tools } = await stale.listTools();
+    assert(tools.find((x) => x.name === "swarm").inputSchema.properties.plan);
+    await call("swarm", { action: "kill", name: first.name, swarm_dir });
+    const current = await call("app_manage_swarm", { ...request, name: first.name });
+    assert.equal(current.name, first.name);
+    assert.notEqual(current.conversation_id, first.conversation_id);
+    await assert.rejects(stale.listTools(), /expired/);
+    for (const [name, args] of [
+      ["post_message", { text: "Stale post" }],
+      ["swarm", { action: "title", title: "Stale title" }],
+      ["swarm", { action: "plan", plan: { goal: { title: "Stale", line: "Bad" }, tasks: {}, threads: [] } }],
+    ]) {
+      const denied = await stale.callTool({ name, arguments: args });
+      assert(denied.isError);
+      assert.match(denied.content[0].text, /expired/);
+    }
+    const snap = await call("app_poll_swarm", { swarm_dir });
+    assert.equal(snap.members_state.title, "Original");
+    assert.equal(snap.plan, null);
+    assert(!snap.messages.some((m) => m.text === "Stale post"));
+  } finally {
+    await stale.close();
+  }
+});
+
+test("pane appoints, switches and retires an external coordinator while the host stays the viewer", async (t) => {
+  const { call, client, workspace } = await fixture(t);
+  const { swarm_dir, swarm_id } = await call("swarm", { action: "new", workspace_dir: workspace });
+  const target = { swarm_dir, swarm_id };
+  const add = { ...target, action: "add", role: "coordinator", brief: "Coordinate", model: "astra-xhigh" };
+  for (const args of [
+    { ...add, role: "admin" },
+    { ...add, name: "custom" },
+    { ...add, name: "dev", action: "model" },
+    { ...target, action: "doctor", role: "worker" },
+  ])
+    assert((await client.callTool({ name: "app_manage_swarm", arguments: args })).isError);
+  const { name } = await call("app_manage_swarm", add);
+  assert.equal(name, "lead");
+  assert((await client.callTool({ name: "app_manage_swarm", arguments: { ...add, name } })).isError);
+  const leadRow = async () => {
+    const pane = await call("app_poll_swarm", target);
+    assert.equal(pane.member, "coordinator");
+    assert.equal(pane.members_state.members.find((m) => m.name === "coordinator").provider, "antigravity");
+    return pane.members_state.members.find((m) => m.name === name);
+  };
+  let member = await leadRow();
+  for (let i = 0; i < 100 && !(member.steps && member.can_switch_model); i++) {
+    await delay(80);
+    member = await leadRow();
+  }
+  assert(member.can_switch_model && member.steps);
+  assert.equal(member.role, "coordinator");
+  assert.equal(member.provider, "codex");
+  assert.equal(member.model, "gpt-6.3-astra-xhigh");
+  await call("app_manage_swarm", { ...target, action: "model", name, model: "opus-high" });
+  const switched = await leadRow();
+  assert.equal(switched.role, "coordinator");
+  assert.equal(switched.provider, "claude");
+  assert.equal(switched.model_alias, "opus-high");
+  await call("app_manage_swarm", { ...target, action: "kill", name });
+  assert((await leadRow()).killed);
+  assert.equal((await call("swarm", { action: "status", swarm_dir })).external_coordinator, null);
+  await call("app_manage_swarm", { ...target, action: "add", role: "worker", name: "dev", brief: "Verify" });
+  const plan = {
+    goal: { title: "Release", line: "Verify scope" },
+    tasks: { dev: "Verify" },
+    threads: [{ id: "t", title: "Review", goal: "Verify", tasks: ["dev"] }],
+  };
+  await call("swarm", { action: "plan", swarm_dir, plan });
+  assert.deepEqual((await call("app_poll_swarm", target)).plan, plan);
+});
+
 test("CLI worker add, live transcript, channel subscriptions, hot-swap, kill and close", async (t) => {
-  const { call, workspace } = await fixture(t);
+  const { call, workspace } = await fixture(t, { SWARM_RAW_TAB: "1" });
   await call("swarm", { action: "new", workspace_dir: workspace });
   const add = await call("swarm", {
     action: "add",
@@ -405,7 +647,7 @@ test("watcher checks historical channel membership and ignores self, settled and
   assert.equal(run().status, "swarm_closed");
 });
 test("oversized boards page by UTF-8 wire size across snapshots, deltas and history without closing stdio", async (t) => {
-  const { call, client, workspace } = await fixture(t);
+  const { call, client, workspace } = await fixture(t, { SWARM_RAW_TAB: "1" });
   const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
   await call("swarm", { action: "channel", op: "create", channel: "ops" });
   await call("post_message", { text: "first" });
@@ -423,12 +665,24 @@ test("oversized boards page by UTF-8 wire size across snapshots, deltas and hist
     }),
   );
   writeFileSync(file, readFileSync(file, "utf8") + rows.join("\n") + "\n");
+  const opener = await client.callTool({ name: "swarm_pane", arguments: { tab: "graph", replay: 0 } });
+  assert(Buffer.byteLength(JSON.stringify(opener)) < 1024 * 1024);
+  const first = opener.structuredContent;
+  assert.equal(first.initial_tab, "graph");
+  assert.equal(first.initial_replay, 0);
+  assert.equal(first.messages.at(-1).seq, 168);
+  const prior = await call("app_poll_swarm", {
+    mode: "history", before: first.messages_offset, before_seq: first.messages[0].seq,
+    roster_key: first.roster_key, limit: 1,
+  });
+  assert.equal(prior.messages[0].seq, first.messages[0].seq - 1);
   const poll = async (args) => {
     const page = await call("app_poll_swarm", args);
     assert(Buffer.byteLength(JSON.stringify(page)) <= 3_500_000);
     return page;
   };
   const full = await poll({});
+  assert(first.messages_offset > full.messages_offset);
   const delta = await poll({ known: 3, since_seq: 3, roster_key: small.roster_key });
   assert.equal(delta.is_delta, false);
   assert.equal(delta.messages_offset, full.messages_offset);
@@ -518,7 +772,7 @@ test("registered 8 MiB frame pages over stdio and rechecks registration and imag
 });
 
 test("legacy read-only fallback, registered image boundaries and transcript privacy", async (t) => {
-  const { call, workspace, tmp, client } = await fixture(t);
+  const { call, workspace, tmp, client } = await fixture(t, { SWARM_RAW_TAB: "1" });
   const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
   const roster = join(swarm_dir, "members.json");
   await call("swarm", { action: "channel", op: "create", channel: "archive" });
@@ -614,6 +868,91 @@ test("legacy read-only fallback, registered image boundaries and transcript priv
   writeFileSync(view, "{");
   assert.equal((await call("app_poll_swarm")).view.json.headline, "Watching");
 });
+test("live plan, older posts, narrator replacement and attention links survive tail and view updates", async (t) => {
+  const { call, workspace, tmp } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
+  const file = join(swarm_dir, "members.json");
+  const d = JSON.parse(readFileSync(file));
+  d.members = {
+    reader: { role: "worker", model: "astra", status: "waiting" },
+    "narrator-10": { role: "narrator", status: "waiting", conversation_id: "active" },
+    coordinator: d.members.coordinator,
+    "narrator-11": { role: "narrator", killed: true, conversation_id: "retired" },
+    "narrator-2": { role: "narrator", status: "waiting" },
+  };
+  writeFileSync(file, JSON.stringify(d));
+  writeFileSync(join(swarm_dir, "transcripts/narrator-10.jsonl"), '{"kind":"error","text":"429 api_key=secret"}\n');
+  writeFileSync(join(swarm_dir, "transcripts/reader.jsonl"),
+    '{"kind":"text","text":"final","turn":1}\n{"kind":"system","text":"Turn completed","turn":1}\n');
+  const row = (seq, body) => boardRow(seq, body, "coordinator");
+  writeFileSync(join(swarm_dir, "board.jsonl"), boardRow(1, "first") + row(2, "@all ready") +
+    row(3, "question") + row(4, "jump") + Array.from({ length: 202 }, (_, i) => row(i + 5, "next")).join(""));
+  const first = await call("app_poll_swarm", { tail: 1 });
+  assert.equal(first.members_state.members[0].name, "coordinator");
+  assert.equal(first.members_state.members.find((m) => m.name === "reader").replied, true);
+  assert.equal(first.narrator.name, "narrator-10");
+  assert.equal(first.narrator.conversation_id, "active");
+  assert.equal(first.narrator.state, "paused");
+  assert.equal(first.narrator.reason, "quota");
+  assert.match(first.narrator.detail, /redacted/);
+  assert.equal(first.system_attention.length, 0);
+  assert.deepEqual(first.pinned_messages.map((p) => p.seq), [1, 2]);
+  const status = await call("swarm", { action: "status" });
+  assert.equal(status.members.find((m) => m.name === "reader").last_post_seq, 1);
+  const plan = {
+    goal: { title: "Test a live board", line: "Summarize findings" },
+    tasks: { reader: "Read the updates" },
+    threads: [{ id: "t-read", title: "Read", goal: "Read", tasks: ["reader"] }],
+  };
+  const payload = join(tmp, "payload.json");
+  writeFileSync(payload, JSON.stringify(plan));
+  execFileSync(join(root, "engine/bin/swarm-engine"), [
+    "plan", "--agent", "coordinator", "--swarm-dir", swarm_dir, "--payload-file", payload,
+  ]);
+  const view = join(swarm_dir, "view.json");
+  const html = join(swarm_dir, "view.html");
+  writeFileSync(view, JSON.stringify({
+    version: 1, attention: [{ refs: [{ seq: 3 }], actions: [{ type: "board_post", target: "4" }] }],
+  }));
+  writeFileSync(html, " ");
+  const tick = await call("app_poll_swarm", {
+    etag: first.etag, known: first.total_messages, since_seq: first.head_seq, roster_key: first.roster_key,
+  });
+  assert.equal(tick.is_delta, true);
+  assert.deepEqual(tick.messages, []);
+  assert.deepEqual(tick.plan, plan);
+  assert(tick.pinned_messages.some((p) => p.seq === 3));
+  assert(tick.pinned_messages.some((p) => p.seq === 4));
+  assert.equal(tick.view.html_error, "empty");
+  writeFileSync(view, "{");
+  const torn = await call("app_poll_swarm", { etag: tick.etag });
+  assert.equal(torn.view.json_error, "invalid");
+  assert.deepEqual(torn.view.json, tick.view.json);
+  assert.equal(torn.view.json_mtime, tick.view.json_mtime);
+  for (const path of [view, html]) writeFileSync(path, "x".repeat(65537));
+  const big = await call("app_poll_swarm", { etag: torn.etag });
+  assert.equal(big.view.json_error, "too_large");
+  assert.equal(big.view.html_error, "too_large");
+  rmSync(view);
+  const cleared = await call("app_poll_swarm", { etag: big.etag });
+  assert.equal(cleared.view.json, null);
+});
+
+test("transcript byte paging resumes precisely across multi-byte events", async (t) => {
+  const { call, workspace } = await fixture(t);
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
+  const path = join(swarm_dir, "transcripts/coordinator.jsonl");
+  writeFileSync(path, Array.from({ length: 200 }, (_, i) =>
+    JSON.stringify({ kind: "text", text: "字".repeat(8192), step_index: i }) + "\n").join(""));
+  const page = await call("app_get_transcript", { member: "coordinator", limit: 200 });
+  assert.equal(page.total, 200);
+  assert(page.events.length > 0 && page.events.length < 200);
+  assert(Buffer.byteLength(JSON.stringify(page)) <= 3_500_000);
+  const next = await call("app_get_transcript", { member: "coordinator", since_index: page.events.length });
+  assert.deepEqual(page.events.concat(next.events).map((e) => e.step_index), Array.from({ length: 200 }, (_, i) => i));
+  assert.equal((await call("app_get_transcript", { member: "coordinator", since_index: -1 })).offset, 199);
+});
+
 test("plugin, packages, MCP and UI ship as 1.0.0 with the configured entrypoints", async (t) => {
   const { client } = await fixture(t);
   const json = (path) => JSON.parse(readFileSync(join(root, path)));
@@ -634,7 +973,11 @@ test("plugin, packages, MCP and UI ship as 1.0.0 with the configured entrypoints
   assert.equal(triad_swarm.args[0], "${PLUGIN_ROOT}/agy-server/dist/index.cjs");
   assert.equal(triad_swarm.env.SWARM_UI_HTML, "${PLUGIN_ROOT}/ui/dist/board.html");
   assert.match(readFileSync(join(root, "rules/AGENTS.md"), "utf8"), /skills\/triad\/SKILL.md/);
-  assert.match(readFileSync(join(root, "skills/triad/SKILL.md"), "utf8"), /swarm_wait/);
+  const skill = readFileSync(join(root, "skills/triad/SKILL.md"), "utf8");
+  assert.match(skill, /swarm_wait/);
+  const asset = skill.match(/^  logo: (\S+)$/m)?.[1];
+  assert(asset && !asset.includes(".."));
+  assert.equal(readFileSync(join(root, "skills/triad", asset), "utf8"), logo);
 });
 
 test("transcript-derived alerts respect error settling, quota, stuck, daemon background and observers", async (t) => {
@@ -757,6 +1100,27 @@ test("stat hits avoid reads, appends read only anchors and suffix, rewrites and 
   writeFileSync(replacement, boardRow(1, "replaced"));
   fs.renameSync(replacement, file);
   assert(readBoardCached(file).epoch > complete.epoch);
+});
+
+test("drawer reads only verified suffixes, skips malformed rows and resets after replacement", (t) => {
+  const { tmp, reads, readTranscriptPage } = cacheFixture(t);
+  const file = join(tmp, "drawer.jsonl");
+  const row = (n) => JSON.stringify({ kind: "text", text: String(n) }) + "\n";
+  writeFileSync(file, Array.from({ length: 1200 }, (_, i) => row(i)).join("") + "bad\n");
+  assert.equal(readTranscriptPage(file, 0, 200).total, 1200);
+  reads.length = 0;
+  assert.deepEqual(readTranscriptPage(file, 1200), { events: [], offset: 1200, total: 1200 });
+  assert.deepEqual(reads, []);
+  appendFileSync(file, row(1200).trimEnd());
+  assert.equal(readTranscriptPage(file, 1200).total, 1200);
+  appendFileSync(file, "\n");
+  const next = readTranscriptPage(file, 1200);
+  assert.deepEqual(next.events.map((e) => e.text), ["1200"]);
+  assert.equal(next.total, 1201);
+  assert.deepEqual(reads.map((r) => r.length), [64, 64, row(1200).length - 1, 64, 64, row(1200).length]);
+  writeFileSync(file, row(7));
+  assert.deepEqual(readTranscriptPage(file, 1201), { events: [], offset: 1, total: 1 });
+  assert.equal(readTranscriptPage(file, 0).events[0].text, "7");
 });
 
 test("indexed transcript widens its EOF window, keeps 1024 lines and appends from the last newline", (t) => {

@@ -25,6 +25,8 @@ test("worker instructions only route area work to an active home channel", (t) =
   assert.doesNotMatch(prompt(), /home channel/);
   assert.match(prompt(), /@mention is a wakeup doorbell, never a CC/);
   assert.match(prompt(), /index mod n == k/);
+  assert.match(prompt(), /browser crashes on startup.*stop relaunching/);
+  assert.match(prompt(), /restricted macOS worker.*Chrome or Chromium.*chrome-headless-shell/);
   assert.match(prompt(), /@coordinator \[done\]/);
 });
 
@@ -44,6 +46,9 @@ test("native worker schemas, chronological paging, selection precedence and bloc
     ["swarm_wait", { since: 2.5 }],
     ["read_board", { limit: 0 }],
     ["read_board", { since_seq: 0 }],
+    ["read_board", { swarm_dir: dir }],
+    ["post_message", { swarm_dir: dir, text: "wrong board" }],
+    ["swarm_wait", { swarm_dir: dir, since: 0 }],
     ["post_message", { text: "@<name> hi" }],
     ["swarm", { action: "title", title: "bad" }],
   ] as const)
@@ -83,6 +88,23 @@ test("native worker schemas, chronological paging, selection precedence and bloc
       }),
       /killed/,
     );
+});
+
+test("a coordinator closing post parks until the next mention, without masking outstanding work", (t) => {
+  const { dir, roster, manage } = sandbox(t);
+  const post = (agent: string, text: string) => boardPost({ agent, swarmDir: dir, text });
+  manage({ action: "add", name: "reader", brief: "Test" });
+  post("coordinator", "[done] @reader please confirm");
+  assert.equal(roster().coordinator.status, "working");
+  post("reader", "@coordinator blocked");
+  post("coordinator", "[done] premature");
+  assert.equal(roster().coordinator.status, "working");
+  boardRead({ swarmDir: dir, agent: "coordinator", sinceSeq: 0 });
+  const last = post("coordinator", "[done] completed");
+  assert.equal(roster().coordinator.status, "waiting");
+  assert.equal(roster().coordinator.wait_since_seq, last.message.seq);
+  post("reader", "@coordinator new feedback");
+  assert.equal(roster().coordinator.status, "working");
 });
 
 test("home, historical channel visibility, permissions, inherited helper subscriptions and channel counts", async (t) => {

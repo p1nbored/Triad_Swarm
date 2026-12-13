@@ -319,5 +319,6 @@ const snapAll = () => {
 };
 window.addEventListener("scroll", snapAll, { passive: true, capture: true });
 window.addEventListener("resize", snapAll);
+document.fonts?.addEventListener("loadingdone", snapAll);
 
 export { beeImg, tcol, hexBG, spriteTag, paintSprites, snapBees };

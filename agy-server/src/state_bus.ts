@@ -20,7 +20,6 @@ import {
   readMembersDoc,
   publicRoster,
   wireMessage,
-  readTranscript,
 } from "../../engine/src/board_store";
 import { effectiveChannels } from "../../engine/src/channels";
 import { atomicWriteJson, withFileLock, readJson, isPidAlive } from "../../engine/src/fsx";
@@ -35,6 +34,7 @@ import {
   postedFrames,
   readBoardCached,
   readTranscriptCached,
+  readTranscriptPage,
   unreadFor,
   type DerivedBoard,
 } from "./board_cache";
@@ -73,6 +73,8 @@ export function resolveServerPaths(argv: string[]) {
   return {
     conversation: env.SWARM_CONVERSATION_ID || env.ANTIGRAVITY_CONVERSATION_ID || "",
     bound: undefined as string | undefined,
+    workspace: undefined as string | undefined,
+    shared: false,
     pluginRoot,
     dataDir,
     uiHtmlPath: path(env.SWARM_UI_HTML, join(pluginRoot, "ui/dist/board.html")),
@@ -154,16 +156,23 @@ export function remember(paths: ServerPaths, dir: string) {
   if (paths.conversation) {
     const file = binding(paths);
     withFileLock(file + ".lock", () => atomicWriteJson(file, { dir: entry.swarm_dir }));
+  } else if (paths.bound && paths.bound !== entry.swarm_dir) {
+    // No trusted conversation ID. The host has reused this connection for
+    // distinct runs, so its last selection is no longer a safe default.
+    paths.shared = true;
   }
   paths.bound = entry.swarm_dir;
+  paths.workspace = undefined;
 }
 export function discover(paths: ServerPaths, args: Target) {
-  const bound = paths.conversation ? readJson<{ dir: string }>(binding(paths))?.dir : paths.bound;
+  const bound = paths.conversation
+    ? readJson<{ dir: string }>(binding(paths))?.dir
+    : paths.shared || args.workspace_dir || args.swarm_dir ? undefined : paths.bound;
   const explicit = args.swarm_dir ? summary(resolve(args.swarm_dir)) : undefined;
   const local = bound && existsSync(bound) ? summary(bound) : undefined;
   const workspace = args.workspace_dir
     ? realpathSync(args.workspace_dir)
-    : (explicit?.workspace ?? local?.workspace ?? realpathSync(process.cwd()));
+    : (explicit?.workspace ?? local?.workspace ?? paths.workspace ?? realpathSync(process.cwd()));
   if (explicit && explicit.workspace !== workspace) throw Error("Swarm belongs to another workspace");
   if (
     paths.conversation &&
@@ -178,8 +187,8 @@ export function discover(paths: ServerPaths, args: Target) {
     (local?.workspace === workspace && (!args.swarm_id || local.swarm_id === args.swarm_id)
       ? local
       : undefined);
-  let ambiguous = false;
-  if (!selected && (args.workspace_dir || args.swarm_id) && !paths.conversation) {
+  let ambiguous = paths.shared && !args.workspace_dir && !args.swarm_dir && !args.swarm_id;
+  if (!selected && !ambiguous && (args.workspace_dir || args.swarm_id || paths.workspace) && !paths.conversation) {
     const parent = join(workspace, ".swarm");
     const runs: SwarmSummaryEntry[] = [];
     if (existsSync(parent) && realpathSync(parent) === parent)
@@ -195,7 +204,8 @@ export function discover(paths: ServerPaths, args: Target) {
     if (!ambiguous) selected = runs[0];
   }
   if (args.swarm_id && selected?.swarm_id !== args.swarm_id) throw Error("Unknown swarm");
-  return { workspace, selected, ambiguous };
+  const isBound = !!selected && (!!explicit || selected.swarm_dir === (paths.conversation ? bound : paths.bound));
+  return { workspace, selected, ambiguous, isBound };
 }
 export function catalog(paths: ServerPaths) {
   const cfg = loadConfig(join(paths.pluginRoot, "engine"));
@@ -205,33 +215,35 @@ export function catalog(paths: ServerPaths) {
   };
 }
 
-const lastGood = new Map<string, Record<string, unknown>>();
+const lastGood = new Map<string, { json: Record<string, unknown>; mtime: number }>();
 function viewAt(dir: string): SwarmView | null {
   const json = readSmall(dir, "view.json");
   const html = readSmall(dir, "view.html");
-  if (!json && !html && !existsSync(join(dir, "view.json"))) {
-    lastGood.delete(dir);
-    return null;
-  }
   let error: string | undefined;
-  if (json) {
+  if (!json && !existsSync(join(dir, "view.json"))) {
+    lastGood.delete(dir);
+    if (!html && !existsSync(join(dir, "view.html"))) return null;
+  } else if (json) {
     try {
       const v = JSON.parse(json.text);
       if (!v || typeof v !== "object" || Array.isArray(v) || v.version !== 1) throw Error("Invalid view");
       if (lastGood.size >= 64 && !lastGood.has(dir)) lastGood.delete(lastGood.keys().next().value!);
-      lastGood.set(dir, v);
+      lastGood.set(dir, { json: v, mtime: json.mtime });
     } catch {
-      error = "Invalid view.json";
+      error = "invalid";
     }
-  } else if (existsSync(join(dir, "view.json"))) error = "View unavailable or over 64 KiB";
+  } else error = "too_large";
+  const good = lastGood.get(dir);
+  const template = html?.text.trim() ? html.text : undefined;
   return {
     exists: true,
     dir,
-    json: lastGood.get(dir) ?? null,
-    json_mtime: json?.mtime,
+    json: good?.json ?? null,
+    json_mtime: good?.mtime,
     json_error: error,
-    html: html?.text,
-    html_key: html ? hash(html.text) : undefined,
+    html: template,
+    html_error: template ? undefined : html ? "empty" : existsSync(join(dir, "view.html")) ? "too_large" : undefined,
+    html_key: template ? hash(template) : undefined,
   };
 }
 function legacy(dir: string) {
@@ -260,15 +272,27 @@ function framesOf(posted: SwarmFrame[], view: SwarmView | null, overview: Overvi
 // Match the engine's transcript and media readers: a row commits at its newline.
 function latestStep(
   lines: string[],
-  _total: number,
+  total: number,
   _mtime: number,
   _partial: boolean,
   provisional: boolean,
-): TranscriptEvent | null {
+) {
   const end = lines.length - Number(provisional);
   for (let i = end - 1; i >= Math.max(0, end - 64); i--) {
     try {
-      return safeEvent(JSON.parse(lines[i]));
+      const last = safeEvent(JSON.parse(lines[i]));
+      // A successful Triad turn can end in a bookkeeping record. Only a
+      // reply from the same turn counts. A swarm_wait park is not a reply.
+      let replied = last.kind === "text";
+      if (last.kind === "system" && last.text === "Turn completed" && i > 0) {
+        try {
+          const prior = safeEvent(JSON.parse(lines[i - 1]));
+          replied = prior.turn === last.turn && prior.kind === "text";
+        } catch {
+          // A malformed previous step cannot invalidate the completion.
+        }
+      }
+      return { last, replied, steps: total - Number(provisional) };
     } catch {
       // Skip malformed or torn events, as on the transcript endpoint.
     }
@@ -276,24 +300,29 @@ function latestStep(
   return null;
 }
 
+function transcriptPath(dir: string, name: string) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name)) throw Error("Invalid transcript member");
+  const file = join(dir, "transcripts", name + ".jsonl");
+  for (const target of [dirname(file), file])
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw Error("Unexpected transcript symlink");
+  return file;
+}
 function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: number) {
   const system_attention: SystemAttention[] = [];
   const members = Object.entries(d.members).map(([name, m]): MemberInfo => {
     const { posts, last } = board.members.get(name)!;
     const observerRole = observer(name) ?? (["monitor", "narrator"].includes(m.role) ? m.role : undefined);
-    if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name)) throw Error("Invalid transcript member");
-    const file = join(dir, "transcripts", name + ".jsonl");
-    for (const target of [dirname(file), file])
-      if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink())
-        throw Error("Unexpected transcript symlink");
+    const file = transcriptPath(dir, name);
     const tr = readTranscriptCached(file, latestStep, { retainTail: !m.killed && m.status !== "killed" });
-    const step = tr.summary;
+    const step = tr.summary?.last;
     const mtime = step && "mtime" in tr ? tr.mtime : undefined;
     const when = mtime || Date.parse(m.updated_at);
     const background = !!step?.background;
-    const status = background && !m.killed ? "working" : m.status;
+    const killed = !!m.killed || m.status === "killed";
+    const status = killed ? "killed" : background ? "working" : m.status;
     const failed = step?.type === "ERROR_MESSAGE" || (step?.status === "ERROR" && now - when >= 60000);
-    const detail = redact(String(m.error || (failed ? step?.text : "") || ""));
+    const detail = redact(String(m.error || (failed ? step?.text || "Step failed" : "")));
     const failure = detail
       ? {
           kind:
@@ -305,7 +334,7 @@ function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: 
         }
       : null;
     const stuck = status === "working" && !background && !!mtime && now - when > 600000;
-    if (!observerRole && !m.killed && (failure || stuck)) {
+    if (!observerRole && !killed && (failure || stuck)) {
       const kind = failure?.kind ?? "stuck";
       system_attention.push({
         id: "sys-" + name + "-" + kind,
@@ -322,12 +351,12 @@ function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: 
     return {
       name,
       role: m.role === "helper" ? "worker" : m.role,
-      model: m.model,
+      model: m.model ?? "",
       model_alias: m.model_alias,
       provider: m.provider,
       runtime: m.provider,
       reasoning_effort: m.reasoning_effort,
-      killed: m.killed,
+      killed,
       role_worker: !!observerRole,
       narrator: observerRole === "narrator",
       added_by: m.added_by,
@@ -355,16 +384,19 @@ function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: 
         !m.active_pid &&
         m.claimed_seq === undefined &&
         ["claude", "codex"].includes(m.provider),
-      activity: redact(m.activity),
+      activity: m.activity === "[private]" && step?.kind === "thinking" ? "Thinking" : redact(m.activity),
       activity_kind: step?.kind,
-      steps: m.steps,
+      steps: d.format_version === 2 ? m.steps : m.steps || tr.summary?.steps || 0,
       transcript_mtime: mtime,
       failure,
       conversation_id: m.conversation_id,
-      replied: step?.kind === "text" && status !== "working",
+      replied: !!tr.summary?.replied && status === "waiting",
       local: true,
     };
   });
+  members.sort((a, b) =>
+    Number(b.role === "coordinator") - Number(a.role === "coordinator") || a.name.localeCompare(b.name),
+  );
   return { members, system_attention };
 }
 
@@ -372,6 +404,9 @@ const flag = (name: string) => !["false", "0"].includes(process.env[name] ?? "")
 // Budget the actual UTF-8 JSON, including escaping, metadata and separators.
 // Leave room for the RPC envelope and hosts that duplicate structured content.
 const POLL_BYTES = 3_500_000;
+// Antigravity keeps up to 1 MiB on a trajectory step. Reserve space for the
+// tool result envelope. App-only history and live polls use the larger budget.
+const OPENER_BYTES = 1024 * 1024 - 4096;
 const wireSize = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 function bounded<T>(value: T, label = "Snapshot"): T {
   if (wireSize(value) > POLL_BYTES) throw Error(label + " exceeds MCP transport size limit");
@@ -397,15 +432,15 @@ function sanitize(v: unknown) {
         : value,
   );
 }
-export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
-  const { selected, workspace } = discover(paths, args);
+export function poll(paths: ServerPaths, args: PollRequest, { opener = false } = {}): PollResponse {
+  const { selected, workspace, isBound } = discover(paths, args);
   const dir = selected?.swarm_dir;
   const doc = dir ? pollRoster(dir) : null;
   const file = dir ? readBoardCached(new BoardStore(dir).file, { completeOnly: true }) : null;
   const derived = dir && doc && file ? computeDerivedBoard(dir, file, doc) : null;
   const rows = file?.msgs ?? [];
   const board = derived?.messages ?? [];
-  const raw_tab = flag("SWARM_RAW_TAB"),
+  const raw_tab = ["1", "true"].includes(process.env.SWARM_RAW_TAB ?? ""),
     graph_tab = flag("SWARM_GRAPH_TAB"),
     builtin_overview = flag("SWARM_OVERVIEW");
   const view = dir ? viewAt(dir) : null;
@@ -428,10 +463,10 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
   }
   const { members, system_attention } =
     dir && doc && derived ? memberProjection(dir, doc, derived, Date.now()) : { members: [], system_attention: [] };
-  const viewer =
-    paths.conversation && dir && readJson<{ dir: string }>(binding(paths))?.dir === dir
-      ? "coordinator"
-      : null;
+  // An explicit pane launch selects this run on success. Project the same
+  // coordinator cursor on its first frame as on subsequent polls, including
+  // hosts with a transport-local selection and no conversation environment.
+  const viewer = (isBound || opener) && doc?.members.coordinator ? "coordinator" : null;
   const member = doc && viewer ? doc.members[viewer] : undefined;
   const visibility = derived && viewer && member ? unreadFor(derived, viewer, member) : undefined;
   // The epoch binds offsets to one verified append chain. Controls invalidate older projections.
@@ -502,7 +537,19 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     (known === 0 ? 0 : rows[known - 1]?.seq) === args.since_seq;
   const tail = Math.max(0, board.length - Math.max(1, args.tail ?? 200));
   const offset = delta ? known : tail;
-  const narrator = members.filter((m) => m.narrator).at(-1);
+  const rank = (m: MemberInfo) => Number(/-(\d+)$/.exec(m.name)?.[1] ?? 1);
+  const narrator = members
+    .filter((m) => m.narrator)
+    .sort((a, b) => Number(a.killed) - Number(b.killed) || rank(b) - rank(a))[0];
+  const narratorInfo = narrator && {
+    name: narrator.name,
+    conversation_id: narrator.conversation_id,
+    state: narrator.killed ? "killed" : narrator.failure ? "paused" : narrator.status,
+    reason: narrator.failure?.kind,
+    detail: narrator.failure?.text,
+    last_read_seq: narrator.last_read_seq,
+    transcript_mtime: narrator.transcript_mtime,
+  };
   const snapshot: SwarmPollSnapshot = {
     ...meta,
     ...catalogData,
@@ -532,42 +579,43 @@ export function poll(paths: ServerPaths, args: PollRequest): PollResponse {
     view,
     frames,
     system_attention,
-    narrator: narrator
-      ? {
-          name: narrator.name,
-          state: narrator.killed ? "killed" : narrator.failure ? "paused" : narrator.status,
-          last_read_seq: narrator.last_read_seq,
-          transcript_mtime: narrator.transcript_mtime,
-        }
-      : null,
+    narrator: narratorInfo ?? null,
   };
   // A delta must represent the whole suffix after known. On overflow send
   // a fresh tail so clients never append a page across a gap.
-  const budget = POLL_BYTES - wireSize(snapshot) - 32;
+  const header = wireSize(snapshot) + 32;
+  // Always keep a join anchor. An exceptionally large roster + newest row
+  // can still require the host's input-only launch and app-only first poll.
+  const capacity = opener
+    ? Math.min(POLL_BYTES, Math.max(OPENER_BYTES, header + (board.length ? wireSize(board.at(-1)) + 1 : 0)))
+    : POLL_BYTES;
+  const budget = capacity - header;
   const start = tailStart(board, offset, board.length, budget);
   if (delta && start !== known) snapshot.is_delta = false;
   snapshot.messages_offset = snapshot.is_delta ? known : Math.max(start, tail);
   if (offset < board.length && snapshot.messages_offset === board.length)
     throw Error("Newest row exceeds MCP transport size limit");
   snapshot.messages = board.slice(snapshot.messages_offset);
-  const pins = derived ? pinnedMessages(derived, snapshot.messages_offset, frames) : [];
-  const room = POLL_BYTES - wireSize(snapshot);
+  const pins = derived
+    ? pinnedMessages(derived, snapshot.messages_offset, frames, view?.json?.attention)
+    : [];
+  const room = capacity - wireSize(snapshot);
   snapshot.pinned_messages = pins.slice(tailStart(pins, 0, pins.length, room));
   return bounded(snapshot);
 }
 
 export function transcript(dir: string, member: string, since = 0, limit?: number) {
-  if (!Object.hasOwn(readMembersDoc(dir).members, member)) throw Error("Unknown transcript member");
-  const events = readTranscript(dir, member),
-    total = events.length;
-  const offset = since < 0 ? Math.max(0, total + since) : Math.min(total, since);
-  return {
-    ok: true,
-    member,
-    total,
-    offset,
-    events: events.slice(offset, limit === undefined ? undefined : offset + limit),
-  };
+  if (!Object.hasOwn(pollRoster(dir).members, member)) throw Error("Unknown transcript member");
+  const { events, total, offset } = readTranscriptPage(transcriptPath(dir, member), since, limit);
+  const page = { ok: true, member, total, offset, events: [] as TranscriptEvent[] };
+  let budget = POLL_BYTES - wireSize(page);
+  for (const event of events) {
+    budget -= wireSize(event) + 1;
+    if (budget < 0) break;
+    page.events.push(event);
+  }
+  if (events.length && !page.events.length) throw Error("Transcript event exceeds MCP transport size limit");
+  return page;
 }
 const MEDIA_CHUNK_BYTES = 1_572_864;
 export function loadSafeMedia(

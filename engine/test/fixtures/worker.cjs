@@ -255,6 +255,10 @@ async function claudeSdk() {
   for await (const line of input) {
     const msg = JSON.parse(line);
     if (msg.type === "control_request") {
+      if (msg.request?.subtype === "initialize") {
+        call.rolePrompt = msg.request.appendSystemPrompt;
+        call.promptSnapshot = msg.request.systemPromptSnapshot;
+      }
       emit({
         type: "control_response",
         response: {

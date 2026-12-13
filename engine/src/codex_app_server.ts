@@ -1,4 +1,4 @@
-import { rolePrompt } from "./roles";
+import { rolePrompt, workerToolArgs } from "./roles";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { assertAllowedArgs, buildWorkerEnv, ENGINE_VERSION, type EngineConfig } from "./config";
@@ -89,7 +89,7 @@ export function buildCodexThreadRequest(cfg: EngineConfig, turn: Turn) {
       mcp_servers: {
         swarm_board: {
           command: process.execPath,
-          args: [cfg.cliBundle, "mcp-worker", "--swarm-dir", turn.swarmDir, "--agent", turn.agent],
+          args: workerToolArgs(cfg, turn),
           default_tools_approval_mode: "approve",
           tools: {
             post_message: { approval_mode: "approve" },

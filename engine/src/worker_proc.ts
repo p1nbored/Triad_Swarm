@@ -37,6 +37,7 @@ export interface Turn {
   swarmDir: string;
   readonly?: boolean;
   reportTo?: string;
+  appointmentId?: string;
   isParked?: () => boolean;
   resumeSessionId?: string | null;
   forkSessionId?: string | null;

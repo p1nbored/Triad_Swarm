@@ -8,6 +8,10 @@ import type {
   WorkspaceMode,
 } from "./types";
 import { esc } from "./utils";
+import { EXTERNAL_COORDINATOR } from "../../engine/src/lead";
+
+const reserved = (name: string) => name.replace(/-\d+$/, "") === EXTERNAL_COORDINATOR;
+const retired = (m: MemberInfo) => m.killed || m.status === "killed";
 
 type Call<K extends keyof PaneTools> = (args: PaneTools[K][0]) => Promise<PaneTools[K][1]>;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -19,7 +23,7 @@ function provider(m: MemberInfo) {
   const runtime = m.runtime || m.provider;
   return [
     runtime === "claude" ? "Claude Code" : runtime === "codex" ? "Codex CLI" : runtime,
-    m.model_display_name || m.model_alias || m.model,
+    m.role === "coordinator" ? m.model || m.model_alias : m.model_display_name || m.model_alias || m.model,
     m.reasoning_effort,
     m.workspace_mode,
     m.workspace,
@@ -39,6 +43,8 @@ export class WorkerPanel {
   private loading = false;
   private busy = false;
   private signature = "";
+  private draftName = "";
+  private awaitingAppointment = false;
 
   constructor(
     private manage: Call<"app_manage_swarm">,
@@ -52,6 +58,9 @@ export class WorkerPanel {
       void this.action({ action: "doctor", probe: false });
     };
     $("worker-close").onclick = () => this.dialog.close();
+    // Keep Escape and replay shortcuts local while inspecting a Hive bee.
+    // The browser still performs its default dialog dismissal.
+    this.dialog.addEventListener("keydown", (e) => e.stopPropagation());
     this.dialog.addEventListener("click", (e) => {
       if (e.target === this.dialog && e.clientX < this.dialog.getBoundingClientRect().left)
         this.dialog.close();
@@ -74,9 +83,10 @@ export class WorkerPanel {
     $("add-model").onchange = () => {
       $<HTMLSelectElement>("add-effort").value = "";
     };
+    $("add-role").onchange = () => this.syncRole();
     $("worker-switch").onclick = () => {
       const m = this.current();
-      if (!m?.can_switch_model || m.status !== "waiting") return;
+      if (!m?.can_switch_model || m.status !== "waiting" || retired(m) || !this.canManage(m)) return;
       void this.action({
         action: "model",
         name: m.name,
@@ -85,14 +95,14 @@ export class WorkerPanel {
       });
     };
     $("worker-kill").onclick = () => {
-      if (!this.writable) return;
+      if (!this.canRetire()) return;
       $("worker-kill").hidden = true;
       $("kill-confirm").hidden = false;
       $("kill-cancel").focus();
     };
     $("kill-cancel").onclick = () => this.disarm();
     $("kill-yes").onclick = () => {
-      if (this.selected && !$("kill-confirm").hidden)
+      if (this.canRetire() && !$("kill-confirm").hidden)
         void this.action({ action: "kill", name: this.selected });
     };
     $("worker-fork").onclick = () => {
@@ -104,12 +114,22 @@ export class WorkerPanel {
         $<HTMLSelectElement>("add-model").value = alias;
         $<HTMLSelectElement>("add-effort").value = this.current()?.reasoning_effort ?? "";
       }
-      $("add-name").focus();
+      $(value("add-role") === "coordinator" ? "add-brief" : "add-name").focus();
     };
     $<HTMLFormElement>("worker-form").onsubmit = (e) => {
       e.preventDefault();
       if (!this.writable) return;
-      const tasks = value("add-tasks")
+      const appoint = value("add-role") === "coordinator";
+      if (appoint && this.appointmentBlock()) {
+        this.syncRole();
+        return;
+      }
+      const name = appoint ? EXTERNAL_COORDINATOR : value("add-name");
+      if (!appoint && reserved(name)) {
+        $("worker-status").textContent = `@${EXTERNAL_COORDINATOR} is reserved for the coordinator.`;
+        return;
+      }
+      const tasks = appoint ? [] : value("add-tasks")
         .split("\n")
         .map((s) => s.trim())
         .filter(Boolean);
@@ -120,16 +140,66 @@ export class WorkerPanel {
       }
       void this.action({
         action: "add",
-        name: value("add-name"),
+        role: appoint ? "coordinator" : "worker",
+        name,
         brief: value("add-brief"),
         model: value("add-model"),
         workspace_mode: value("add-workspace") as WorkspaceMode,
-        n,
+        ...(appoint ? {} : { n }),
         ...(tasks.length ? { tasks } : {}),
         ...(value("add-fork") ? { fork: value("add-fork") } : {}),
         ...(value("add-effort") ? { effort: value("add-effort") as Effort } : {}),
       });
     };
+  }
+
+  private get host() {
+    // Unbound pane previews can have no cursor. The app transport runs as host.
+    return !this.snapshot?.member || this.snapshot.member === "coordinator";
+  }
+
+  private canManage(m: MemberInfo) {
+    return this.writable && (m.role !== "coordinator" || this.host);
+  }
+
+  private canRetire() {
+    const m = this.current();
+    return m && this.canManage(m) && !retired(m) && (m.role === "coordinator" || m.status !== "stopped");
+  }
+
+  private appointmentBlock() {
+    if (!this.host) return "Only the host can appoint a coordinator.";
+    if (this.awaitingAppointment) return "Refreshing the coordinator appointment…";
+    const members = this.list();
+    const lead = members.find((m) => m.role === "coordinator" && !retired(m));
+    if (lead) return `@${lead.name} is coordinating. Retire it to return control to the host.`;
+    if (members.some((m) => reserved(m.name) && m.role !== "coordinator"))
+      return `A worker already uses the @${EXTERNAL_COORDINATOR} name or group.`;
+    return "";
+  }
+
+  private syncRole() {
+    const appoint = value("add-role") === "coordinator";
+    const name = $<HTMLInputElement>("add-name");
+    if (appoint && !name.readOnly) this.draftName = name.value;
+    if (!appoint && name.readOnly) name.value = this.draftName;
+    if (appoint) name.value = EXTERNAL_COORDINATOR;
+    name.readOnly = appoint;
+    $("copies-field").hidden = $("tasks-field").hidden = appoint;
+    $<HTMLInputElement>("add-n").disabled = $<HTMLTextAreaElement>("add-tasks").disabled = appoint;
+    const block = this.appointmentBlock();
+    $<HTMLOptionElement>("coordinator-option").disabled = !!block;
+    $<HTMLButtonElement>("add-submit").disabled = appoint && !!block;
+    $("add-submit").textContent = appoint ? "Add coordinator" : "Add worker";
+    $("role-note").hidden = !block && !appoint;
+    $("role-note").textContent = block ||
+      `@${EXTERNAL_COORDINATOR} manages the team and plan. @coordinator stays your relay.`;
+  }
+
+  private resetForm() {
+    this.draftName = "";
+    $<HTMLFormElement>("worker-form").reset();
+    this.syncRole();
   }
 
   private invalidate() {
@@ -156,21 +226,23 @@ export class WorkerPanel {
   reset() {
     this.dialog.close();
     this.snapshot = undefined;
+    this.awaitingAppointment = false;
     this.selected = "";
     this.invalidate();
-    $<HTMLFormElement>("worker-form").reset();
+    this.resetForm();
     $<HTMLDetailsElement>("worker-add").open = false;
     for (const key of ["worker-select", "add-fork", "add-model", "switch-model", "worker-meta"])
       $(key).replaceChildren();
   }
   private list() {
-    return this.snapshot?.members_state?.members.filter((m) => m.role !== "coordinator") || [];
+    return this.snapshot?.members_state?.members.filter((m) => m.name !== "coordinator") || [];
   }
   private current() {
     return this.list().find((m) => m.name === this.selected);
   }
   update(snapshot: SwarmPollSnapshot) {
     this.snapshot = snapshot;
+    this.awaitingAppointment = false;
     if (this.dialog.open) {
       if (this.selected && !this.current()) {
         this.open();
@@ -186,6 +258,7 @@ export class WorkerPanel {
     this.render();
     $<HTMLDetailsElement>("worker-add").open = this.writable && !name;
     if (!this.dialog.open) this.dialog.showModal();
+    this.dialog.scrollTop = 0;
     $("manage-workers")?.setAttribute("aria-expanded", "true");
     this.tick();
   }
@@ -197,10 +270,12 @@ export class WorkerPanel {
   private render() {
     const m = this.current();
     const models = this.snapshot?.configured_models || [];
-    const names = this.list().map((m) => m.name);
+    const agents = this.list();
     const signature = JSON.stringify([
       this.writable,
-      names,
+      this.host,
+      agents.map((m) => [m.name, m.role, retired(m)]),
+      m?.conversation_id,
       models,
       m?.name,
       m?.status,
@@ -217,14 +292,18 @@ export class WorkerPanel {
     $("worker-add").hidden = inactive;
     if (inactive) $<HTMLDetailsElement>("worker-add").open = false;
     $("worker-fork").hidden = inactive;
-    $("worker-title").textContent = m ? "Transcript" : "External workers";
+    $("worker-title").textContent = m ? "Transcript" : "External agents";
     if (!this.snapshot) return;
-    const options = names.map((n) => option(n, "@" + n, n === this.selected)).join("");
-    $("worker-select").innerHTML = option("", "External workers") + options;
+    this.syncRole();
+    const options = agents.map((m) => {
+      const role = m.role === "coordinator" ? (retired(m) ? " · Retired coordinator" : " · Coordinator") : "";
+      return option(m.name, "@" + m.name + role, m.name === this.selected);
+    }).join("");
+    $("worker-select").innerHTML = option("", "External agents") + options;
     const fork = value("add-fork");
     const sources = this.snapshot.members_state?.members.map((m) => m.name) ?? [];
     $("add-fork").innerHTML =
-      option("", "New worker") + sources.map((n) => option(n, "Fork @" + n, n === fork)).join("");
+      option("", "New agent") + sources.map((n) => option(n, "Fork @" + n, n === fork)).join("");
     const choices = (alias?: string) =>
       models
         .map((x) =>
@@ -241,13 +320,17 @@ export class WorkerPanel {
     $("add-model").innerHTML = choices(value("add-model") || this.snapshot.default_model || "opus-high");
     $("add-effort").innerHTML = efforts(value("add-effort"));
     if (!m) return;
-    $("worker-meta").textContent = [m.status, provider(m)].join(" · ");
-    $("worker-change").hidden = inactive || !m.can_switch_model || m.status !== "waiting" || !!m.killed;
+    const lead = m.role === "coordinator";
+    $("worker-meta").textContent = [lead ? "Coordinator" : "", m.status, provider(m)].filter(Boolean).join(" · ");
+    $("worker-kill").textContent = lead ? "Retire coordinator" : "Kill";
+    $("kill-yes").textContent = lead ? "Confirm retirement" : "Confirm Kill";
+    $("retire-note").hidden = !lead;
+    $("worker-change").hidden = !this.canManage(m) || !m.can_switch_model || m.status !== "waiting" || !!retired(m);
     const alias = m.model_alias || models.find((x) => x.board_model === m.model)?.alias || m.model;
     $("switch-model").innerHTML =
       (models.some((x) => x.alias === alias) ? "" : option(alias, alias, true)) + choices(alias);
     $("switch-effort").innerHTML = efforts(m.reasoning_effort);
-    $("worker-stop").hidden = inactive || !!m.killed || ["killed", "stopped"].includes(m.status);
+    $("worker-stop").hidden = !this.canRetire();
   }
 
   private async action(args: ManageRequest) {
@@ -271,7 +354,14 @@ export class WorkerPanel {
       }
       if (result.ok === false || result.error) throw new Error(result.error || "Request rejected");
       $("worker-status").textContent = result.status || "Updated";
-      if (args.action === "add") $<HTMLFormElement>("worker-form").reset();
+      if (args.action === "add") {
+        // The action can finish before the first roster poll reports the new slot.
+        if (args.role === "coordinator") {
+          this.awaitingAppointment = true;
+          this.signature = "";
+        }
+        this.resetForm();
+      }
       this.onChange();
     } catch (e) {
       if (version !== this.version) return;

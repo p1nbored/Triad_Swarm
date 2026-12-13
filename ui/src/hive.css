@@ -276,6 +276,10 @@
 .pane .o2-mavd.needs_you, .pane .o2-mavd.waiting_on { background: var(--o2-warn); }
 .pane .o2-mcol { min-width: 0; }
 .pane .o2-mhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
+.pane .delegated .o2-mhead { flex-wrap: wrap; gap: 0 8px; }
+.pane .delegated .o2-mwho { flex-basis: max-content; }
+.pane .delegated .o2-mright { max-width: 100%; }
+.pane .delegated .o2-mts { overflow: hidden; text-overflow: ellipsis; }
 .pane .o2-mwho { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 .pane .o2-mauth { font-size: 13px; font-weight: 600; color: var(--o2-fg); white-space: nowrap; }
 .pane .o2-mstat { font-size: 12px; color: var(--o2-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

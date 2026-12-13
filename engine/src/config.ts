@@ -163,6 +163,15 @@ export function buildCleanEnv(cfg: EngineConfig): NodeJS.ProcessEnv {
 
 export function buildWorkerEnv(cfg: EngineConfig, readonly = false): NodeJS.ProcessEnv {
   const env = buildCleanEnv(cfg);
+  // Limit the preload to macOS worker descendants. Never set NODE_OPTIONS
+  // on the user's shell, host, doctor or a normal CLI invocation.
+  if (process.platform === "darwin" && !readonly && env.SWARM_ALLOW_HEADLESS_CHROME !== "1") {
+    const file = resolve(cfg.cliBundle, "../../bin/macos-browser-guard.cjs");
+    const guard = "--require=" + JSON.stringify(file);
+    if (!env.NODE_OPTIONS?.includes(guard)) {
+      env.NODE_OPTIONS = [env.NODE_OPTIONS, guard].filter(Boolean).join(" ");
+    }
+  }
   if (!readonly) {
     const { name, email } = cfg.worktree.commit_author;
     env.GIT_AUTHOR_NAME ??= name;
