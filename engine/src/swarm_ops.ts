@@ -1,5 +1,6 @@
 import { authorizeAlert, observer } from "./monitor";
-import { APPOINTMENT_BOUNDARY, canCoordinate, EXTERNAL_COORDINATOR, externalLead } from "./lead";
+import { APPOINTMENT_BOUNDARY, canCoordinate, externalLead, isLeadRole, LEAD, statusRoster } from "./lead";
+import { ADD_ROLES, type AddRole } from "./types";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +29,6 @@ import { ensureDir, isPidAlive, killProcessTree, nowIso, sleep } from "./fsx";
 import type {
   BoardMessage,
   ChannelControl,
-  MemberRecord,
   MembersDoc,
   WakeMode,
   WorkspaceMode,
@@ -98,12 +98,17 @@ function active(d: MembersDoc, name: string) {
   if (m.killed || m.status === "killed") throw new Error(`Member @${name} is killed`);
   return m;
 }
-function markWorking(m: MemberRecord) {
-  if (m.status === "waiting" || m.status === "stopped")
+function markHostWorking(d: MembersDoc) {
+  const m = d.members.coordinator;
+  const activity = externalLead(d) ? "Relaying user requests" : "Coordinating";
+  const changedRole =
+    m.status === "working" && m.activity !== activity &&
+    (m.activity === "Coordinating" || m.activity === "Relaying user requests");
+  if (m.status === "waiting" || m.status === "stopped" || changedRole)
     Object.assign(m, {
       status: "working",
       wait_since: null,
-      activity: "Coordinating",
+      activity,
       updated_at: nowIso(),
     });
 }
@@ -179,7 +184,7 @@ function appendPost(d: MembersDoc, opts: Post, control?: ChannelControl) {
           wait_since_seq: message.seq,
           activity: "Waiting on board",
         });
-      else markWorking(sender);
+      else markHostWorking(d);
     }
     sender.updated_at = nowIso();
   }
@@ -188,7 +193,7 @@ function appendPost(d: MembersDoc, opts: Post, control?: ChannelControl) {
   );
   for (const n of woke_members) {
     d.members[n].last_nudged_seq = message.seq;
-    if (n === "coordinator") markWorking(d.members[n]);
+    if (n === "coordinator") markHostWorking(d);
   }
 
   return { ok: true, message, warnings, woke_members, channels: d.channels };
@@ -272,7 +277,7 @@ export function boardRead(opts: {
           ". Read with seqs.",
       );
     if (opts.markRead !== false) {
-      if (opts.agent === "coordinator") markWorking(m);
+      if (opts.agent === "coordinator") markHostWorking(d);
       // Filtered reads may leave holes. Collapse the sparse acknowledgements as gaps close.
       if (messages.length) {
         const seen = new Set(m.read_seqs);
@@ -374,7 +379,7 @@ export interface Manage {
   cfg?: EngineConfig;
   caller: string;
   action: SwarmAction;
-  role?: "coordinator" | "worker";
+  role?: AddRole;
   name?: string;
   brief?: string;
   model?: string;
@@ -395,7 +400,7 @@ function workerName(name?: string) {
   if (
     typeof name !== "string" ||
     !/^[a-z0-9][a-z0-9_-]{0,23}$/.test(name) ||
-    name.replace(/-\d+$/, "") === EXTERNAL_COORDINATOR ||
+    name.replace(/-\d+$/, "") === LEAD ||
     /^(all|here|main|system|user|coordinator)$|^coordinator-/.test(name)
   )
     throw new Error(`Invalid worker name: ${name}`);
@@ -403,8 +408,8 @@ function workerName(name?: string) {
 }
 export function swarmManage(input: Manage) {
   const { caller, swarmDir, action } = input;
-  if (input.role !== undefined && (action !== "add" || !["worker", "coordinator"].includes(input.role)))
-    throw Error("Invalid role. Only add accepts worker or coordinator.");
+  if (input.role !== undefined && (action !== "add" || !ADD_ROLES.includes(input.role)))
+    throw Error("Invalid role. Only add accepts worker or lead (coordinator is a legacy alias).");
   const cfg = input.cfg ?? loadConfig();
   const board = new BoardStore(swarmDir);
   if (caller !== "coordinator") active(readMembersDoc(swarmDir), caller);
@@ -422,18 +427,20 @@ export function swarmManage(input: Manage) {
   if (action === "status") {
     const d = readMembersDoc(swarmDir);
     const msgs = board.readAll();
+    const roster = statusRoster(d);
     return {
       ok: true,
       action,
       swarm_id: d.swarm_id,
-      external_coordinator: externalLead(d) ?? null,
+      lead: roster.lead,
+      external_coordinator: roster.lead,
       workspace: d.workspace,
       title: d.title,
       status: d.status,
       daemon_alive: isPidAlive(d.daemon_pid),
       head_seq: msgs.at(-1)?.seq ?? 0,
       channels: d.channels,
-      members: Object.entries(d.members).map(([name, m]) => ({
+      members: roster.members.map(([name, m]) => ({
         name,
         role: m.role,
         model: m.model,
@@ -459,35 +466,41 @@ export function swarmManage(input: Manage) {
   return mutateMembersDoc(swarmDir, (d) => {
     const parent = active(d, caller);
     const privileged = canCoordinate(d, caller);
+    const host = caller === "coordinator";
+    const appoint = action === "add" && isLeadRole(input.role);
+    // A relay can replace or retire the lead and switch its waiting model.
+    // Check under the roster lock, even for workers originally added by the host.
+    const manageLead = host && input.name === LEAD && (action === "model" || action === "kill");
+    if (host && !privileged && !appoint && !manageLead)
+      throw Error("Relay user requests to @lead. Only @lead can direct the team while appointed.");
     if (parent.role === "monitor" || parent.role === "narrator")
       throw Error("Observer cannot manage the roster");
-    if (!privileged && parent.role !== "worker") throw Error("Invalid member role");
-    if (caller === "coordinator") markWorking(parent);
+    if (!host && !privileged && parent.role !== "worker") throw Error("Invalid member role");
+    if (host) markHostWorking(d);
     if (action === "title") {
       if (!privileged || !input.title?.trim())
-        throw new Error("A title and coordinator permission are required");
+        throw new Error("A title and permission from the active coordinator or lead are required");
       d.title = input.title.trim();
       return { ok: true, action, title: d.title };
     }
     if (action === "add") {
-      const appoint = input.role === "coordinator";
-      const base = appoint ? EXTERNAL_COORDINATOR : workerName(input.name);
+      const base = appoint ? LEAD : workerName(input.name);
       const reappoint = appoint && Object.hasOwn(d.members, base);
       if (appoint) {
-        if (caller !== "coordinator") throw Error("Only the host can appoint an external coordinator");
+        if (!host) throw Error("Only the host can appoint a lead");
         if (input.name !== undefined && input.name !== base)
-          throw Error(`The external coordinator must be named @${base}`);
+          throw Error(`The lead must be named @${base}`);
         if (reappoint) {
           // Only this fixed slot can be reused. Never take over a legacy worker's name,
           // or a checkout pinned by a surviving helper or the previous provider.
           const old = d.members[base];
-          if (old.role !== "coordinator" || !old.killed || old.status !== "killed")
+          if (old.role !== "lead" || !old.killed || old.status !== "killed")
             throw Error(`@${base} already exists (${old.status})`);
           if (old.claimed_seq !== undefined || old.active_pid != null || old.cleanup_pending)
             throw Error(`@${base} retirement is pending provider or workspace cleanup`);
         }
         if (input.tasks !== undefined || (input.n !== undefined && input.n !== 1))
-          throw Error("An external coordinator requires a single brief without tasks or copies");
+          throw Error("A lead requires a single brief without tasks or copies");
         if (groupNames(d, base).some((n) => n !== base))
           throw Error(`@${base} is reserved by an existing worker group`);
       }
@@ -501,7 +514,7 @@ export function swarmManage(input: Manage) {
         effortInput ?? (!input.model ? parent.reasoning_effort : undefined),
       );
       const source = input.fork ? getMember(d, input.fork) : undefined;
-      const publicFork = input.fork === "coordinator" || source?.role === "coordinator";
+      const publicFork = input.fork === "coordinator" || isLeadRole(source?.role);
       const tasks = input.tasks;
       if (tasks !== undefined && (!Array.isArray(tasks) || tasks.some((task) => typeof task !== "string")))
         throw new Error("Invalid tasks");
@@ -515,7 +528,7 @@ export function swarmManage(input: Manage) {
         throw new Error("Invalid shard count");
       const brief = input.brief?.trim() || "";
       const observerRole = observer(base);
-      const role = appoint ? "coordinator" : (observerRole ?? "worker");
+      const role = appoint ? "lead" : (observerRole ?? "worker");
       if (
         observerRole &&
         (!privileged || count !== 1 || Object.values(d.members).some((m) => m.role === role && !m.killed))
@@ -604,7 +617,7 @@ export function swarmManage(input: Manage) {
           added.push(name);
           let context: string | undefined;
           if (publicFork) {
-            // Even after retirement, coordinator forks get public board context only.
+            // Forks of the host or a lead, even after retirement, get public board context only.
             const history = board
               .readAll()
               .filter((msg) => !msg.control)
@@ -644,7 +657,7 @@ export function swarmManage(input: Manage) {
         rosterNames: Object.keys(d.members),
       };
       if (parent.last_read_seq === head) parent.last_read_seq = head + 1;
-      if (caller === "coordinator") markWorking(parent);
+      if (host) markHostWorking(d);
       stageBatch(swarmDir, d, msg);
       const posts = [board.append(msg).seq];
       return {
@@ -672,8 +685,8 @@ export function swarmManage(input: Manage) {
             n === "coordinator" ||
             n === caller ||
             m.provider === "system" ||
-            (m.role === "coordinator" && (caller !== "coordinator" || n !== name || names.length !== 1)) ||
-            (!privileged && m.added_by !== caller)
+            (m.role === "lead" && (!manageLead || names.length !== 1)) ||
+            (!privileged && !manageLead && m.added_by !== caller)
           )
             throw Error("Permission denied");
         }
@@ -689,12 +702,13 @@ export function swarmManage(input: Manage) {
             updated_at: nowIso(),
           });
         }
+        if (manageLead) markHostWorking(d);
         cleanupRetired(d, swarmDir);
         return { ok: true, action, killed: name, names };
       }
       const m = getMember(d, name);
       if (name === "coordinator" || m.provider === "system") throw Error("Expected an external worker");
-      if (!privileged && name !== caller && (m.role === "coordinator" || m.added_by !== caller))
+      if (!privileged && !manageLead && name !== caller && (m.role === "lead" || m.added_by !== caller))
         throw Error("Permission denied");
       active(d, name);
       if (name !== caller && (m.status !== "waiting" || m.active_pid || m.claimed_seq !== undefined))
@@ -760,7 +774,7 @@ export function swarmManage(input: Manage) {
         const m = active(d, name);
         if (
           name !== caller &&
-          (name === "coordinator" || (!privileged && (m.role === "coordinator" || m.added_by !== caller)))
+          (name === "coordinator" || (!privileged && (m.role === "lead" || m.added_by !== caller)))
         )
           throw Error("Permission denied");
         control.prev[name] = m.channels ?? null;
@@ -806,7 +820,7 @@ export async function waitForRetirement(dir: string, names: string[]) {
     // The fixed slot may already have started a new appointment by this read.
     const retired = names.every((n) => {
       const m = d.members[n];
-      return (n === EXTERNAL_COORDINATOR && !m.killed) || (m.claimed_seq === undefined && !m.active_pid);
+      return (n === LEAD && !m.killed) || (m.claimed_seq === undefined && !m.active_pid);
     });
     if (retired) return;
     if (!isPidAlive(d.daemon_pid)) throw Error("Worker retired. Cleanup awaits daemon recovery.");

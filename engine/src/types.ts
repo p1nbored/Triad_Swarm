@@ -35,6 +35,10 @@ export interface BoardMessage {
   control?: ChannelControl | null;
 }
 
+// Both add entry points accept the legacy alias. MemberRecord also supports
+// observer and legacy roles that callers cannot select directly.
+export const ADD_ROLES = ["worker", "lead", "coordinator"] as const;
+export type AddRole = (typeof ADD_ROLES)[number];
 export type MemberStatus = "working" | "waiting" | "stopped" | "killed";
 export type WakeMode = "mentions" | "anything";
 export type WorkspaceMode = "inherit" | "share" | "branch";

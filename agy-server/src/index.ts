@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { withFileLock } from "../../engine/src/fsx";
+import { isLeadRole } from "../../engine/src/lead";
 import { ADD_ROLES, models, toolsFor, validateTool, type Field } from "../../engine/src/protocol";
 import { ENGINE_VERSION, loadConfig, EFFORT_LEVELS } from "../../engine/src/config";
 import { engine, initialize } from "./engine_bridge";
@@ -96,6 +97,8 @@ async function invoke(name: string, input: Record<string, unknown>, fromApp = fa
         }
         return result({
           status: ambiguous ? "Multiple runs. Specify swarm_dir." : "no swarm yet; add a worker to start one",
+          lead: null,
+          external_coordinator: null,
         });
       }
     }
@@ -186,12 +189,14 @@ server.registerTool(
   "app_manage_swarm",
   {
     description:
-      "Add a worker or the named coordinator, change a waiting member's model, retire a member, or check subscriptions without inference.",
+      "Add a worker or appoint @lead, change a waiting member's model, retire a member, or check subscriptions without inference. During delegation the host manages only @lead.",
     inputSchema: z
       .object({
         ...target,
         action: z.enum(["add", "model", "kill", "doctor"]),
-        role: z.enum(ADD_ROLES).optional(),
+        role: z.enum(ADD_ROLES)
+          .describe("Add only. Use lead for the fixed @lead slot. The legacy coordinator alias is accepted.")
+          .optional(),
         name: opt,
         model: opt,
         effort: z.enum(EFFORT_LEVELS).optional(),
@@ -210,7 +215,7 @@ server.registerTool(
     const { swarm_id, ...input } = args;
     const request = { ...input, ...(workspace_mode ? { workspace: workspace_mode } : {}) };
     validateTool("swarm", request, true);
-    if (request.action !== "doctor" && request.role !== "coordinator" && !request.name)
+    if (request.action !== "doctor" && !isLeadRole(request.role) && !request.name)
       throw Error("Select a member");
     return invoke("swarm", { ...request, swarm_id }, true);
   },

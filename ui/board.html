@@ -69,7 +69,7 @@
         <footer id="ov-footer" class="ov-footer hidden" data-testid="swarm-overview-footer">
           <div class="ov-hint">
             <span aria-hidden="true">💡</span>
-            <span>Want this view different? Tell the coordinator.</span>
+            <span id="ov-feedback-hint">Want this view different? Tell the coordinator.</span>
             <button id="ov-open-coord" type="button" class="link-btn" data-testid="swarm-overview-open-coordinator">Open coordinator chat</button>
           </div>
           <div id="ov-ack" class="ov-ack hidden" data-testid="swarm-overview-ack"></div>
@@ -218,6 +218,7 @@
     </header>
     <div id="worker-run">
       <select id="worker-select" aria-label="Select external agent"></select>
+      <p id="relay-note" hidden>@lead manages workers. You can inspect their transcripts or manage @lead here.</p>
       <section id="worker-detail">
         <p id="worker-meta"></p>
         <button type="button" id="worker-filter" class="link-btn">Filter on Board</button>
@@ -233,7 +234,7 @@
           <span id="worker-stop">
             <button id="worker-kill" type="button" class="ghost-btn sm">Kill</button>
             <span id="kill-confirm" hidden>
-              <span id="retire-note" hidden>Return coordination to @coordinator? Retiring this agent deletes its isolated checkout.</span>
+              <span id="retire-note" hidden>Return coordination to @coordinator? Retiring @lead deletes its isolated checkout.</span>
               <button id="kill-cancel" class="ghost-btn sm" type="button">Cancel</button>
               <button id="kill-yes" class="ghost-btn sm" type="button">Confirm Kill</button>
             </span>
@@ -245,7 +246,7 @@
           <fieldset>
             <label>Role<select id="add-role" aria-describedby="role-note">
               <option value="worker">Worker</option>
-              <option id="coordinator-option" value="coordinator">Coordinator</option>
+              <option id="lead-option" value="lead">Lead</option>
             </select></label>
             <p id="role-note" hidden></p>
             <label>Name<input id="add-name" required autocomplete="off"></label>

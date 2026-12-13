@@ -21,7 +21,7 @@ import {
   truncate,
   withFileLock,
 } from "./fsx";
-import { APPOINTMENT_BOUNDARY } from "./lead";
+import { isAppointmentBoundary, LEAD } from "./lead";
 import { monitorDue, prepareTick } from "./monitor";
 import { safeEvent, redact } from "./privacy";
 import { cleanupRetired, inbox } from "./swarm_ops";
@@ -63,7 +63,7 @@ function recentHistory(dir: string, name: string) {
   // but fallback prompts must start with this appointment's own context.
   const events = readTranscript(dir, name, { sinceIndex: -16 });
   let start = events.length;
-  while (start && events[start - 1].title !== APPOINTMENT_BOUNDARY) start--;
+  while (start && !isAppointmentBoundary(events[start - 1].title)) start--;
   return tail(
     events
       .slice(start)
@@ -251,7 +251,7 @@ export async function runDaemon(cfg: EngineConfig, dir: string) {
         const result = await execWorkerTurn(cfg, {
           agent: name,
           reportTo: before.added_by,
-          appointmentId: before.role === "coordinator" ? before.conversation_id : undefined,
+          appointmentId: name === LEAD && before.role === "lead" ? before.conversation_id : undefined,
           isParked: () => !!f.parked,
           spec,
           swarmDir: dir,

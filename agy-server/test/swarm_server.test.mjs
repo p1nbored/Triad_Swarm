@@ -121,7 +121,7 @@ test("nine tools expose the native pane entrypoints and exact visibility", async
     assert(!schema(name).required?.includes("swarm_dir"));
   }
   for (const name of ["swarm", "app_manage_swarm"])
-    assert.deepEqual(schema(name).properties.role.enum, ["worker", "coordinator"]);
+    assert.deepEqual(schema(name).properties.role.enum, ["worker", "lead", "coordinator"]);
   const swarm = schema("swarm").properties;
   assert(swarm.action.enum.includes("plan"));
   assert.equal(swarm.plan.type, "object");
@@ -401,19 +401,29 @@ test("subscription rejection leaves the claim unread until a new mention retries
   ]);
 });
 
-test("host appoints the fixed coordinator and accepts validated plans on the selected board", async (t) => {
+test("the lead owns the selected board's plan while the host relays user input", async (t) => {
   const { call, client, workspace, tmp } = await fixture(t);
   const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
   const plan = { goal: { title: "Release", line: "Verify scope" }, tasks: {}, threads: [] };
   const added = await call("swarm", {
-    action: "add", role: "coordinator", brief: "Lead the team", model: "astra-xhigh", swarm_dir,
+    action: "add", role: "lead", brief: "Lead the team", model: "astra-xhigh", swarm_dir,
   });
   const lead = added.name;
   assert.equal(lead, "lead");
-  assert.equal(added.role, "coordinator");
-  assert.equal((await call("swarm", { action: "status", swarm_dir })).external_coordinator, lead);
-  assert.deepEqual(await call("swarm", { action: "plan", plan, swarm_dir }), { status: "planned" });
-  assert.deepEqual((await call("app_poll_swarm", { swarm_dir })).plan, plan);
+  assert.equal(added.role, "lead");
+  const status = await call("swarm", { action: "status", swarm_dir });
+  assert.equal(status.lead, lead);
+  assert.equal(status.external_coordinator, lead);
+  const roster = JSON.parse(readFileSync(join(swarm_dir, "members.json"))).members;
+  assert.equal(roster.lead.role, "lead");
+  assert.equal(roster.coordinator.role, "coordinator");
+  const table = await call("read_board", { status: true, swarm_dir });
+  assert.match(table, /Lead: @lead · User relay: @coordinator/);
+  assert.match(table, /\| lead \| lead \|/);
+  for (const args of [{ action: "plan", plan }, { action: "title", title: "Host override" }])
+    assert((await client.callTool({ name: "swarm", arguments: { ...args, swarm_dir } })).isError);
+  assert.equal((await call("app_poll_swarm", { swarm_dir })).plan, null);
+  assert.equal((await call("post_message", { text: "User approved the scope", swarm_dir })).status, "posted");
 
   // Both raw CLI and worker stdio should resolve the actual caller, with no host-only arguments.
   const bin = join(root, "engine/bin/swarm-engine");
@@ -458,14 +468,68 @@ test("host appoints the fixed coordinator and accepts validated plans on the sel
   assert.deepEqual((await call("app_poll_swarm", { swarm_dir: second.swarm_dir })).plan, revised);
   assert.deepEqual((await call("app_poll_swarm", { swarm_dir })).plan, plan);
   await call("swarm", { action: "kill", name: lead, swarm_dir });
-  assert.throws(() => cli(lead), /coordinator/);
+  assert.throws(() => cli(lead), /coordinator|lead/i);
 });
 
-test("an open worker MCP connection cannot act as a replacement coordinator", async (t) => {
+test("old rosters project a stopped lead without altering disk or promoting a worker named lead", async (t) => {
+  const { call, workspace } = await fixture(t, { SWARM_RAW_TAB: "1" });
+  const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace });
+  const file = join(swarm_dir, "members.json");
+  const doc = JSON.parse(readFileSync(file));
+  doc.members.dev = { role: "worker", provider: "codex", status: "waiting" };
+  doc.members.lead = {
+    role: "coordinator", provider: "codex", status: "stopped", model: "gpt-6.3-astra-xhigh",
+    last_read_seq: 2, activity: "Reviewing results",
+  };
+  const old = JSON.stringify(doc);
+  writeFileSync(file, old);
+  writeFileSync(join(swarm_dir, "transcripts/lead.jsonl"), '{"kind":"system","background":true}\n');
+  writeFileSync(join(swarm_dir, "board.jsonl"),
+    boardRow(1, "@lead Approved", "coordinator") + boardRow(2, "@dev Review this", "lead") +
+    boardRow(3, "@coordinator Ready", "lead"));
+  const snap = await call("swarm_pane", { swarm_dir });
+  assert.equal(snap.lead, "lead");
+  assert.equal(snap.member, "coordinator");
+  assert.equal(snap.first_unread_seq, 2);
+  const [lead, relay, dev] = snap.members_state.members;
+  assert.deepEqual([lead.name, lead.role, lead.role_worker, lead.channels], ["lead", "lead", false, ["*"]]);
+  assert.equal(lead.status, "stopped");
+  assert.equal(lead.last_post_seq, 3);
+  assert.equal(lead.activity, "Reviewing results");
+  assert.equal(relay.role, "coordinator");
+  assert.equal(dev.can_switch_model, false);
+  assert.deepEqual(snap.messages.map((p) => p.mentions), [["lead"], ["dev"], ["coordinator"]]);
+  const tick = await call("app_poll_swarm", { swarm_dir, etag: snap.etag });
+  assert(tick.not_modified);
+  assert.equal(tick.lead, "lead");
+  const raw = await call("app_poll_swarm", { swarm_dir, mode: "raw" });
+  assert.equal(JSON.parse(raw.raw.members).members.lead.role, "lead");
+  assert.equal(readFileSync(file, "utf8"), old);
+
+  doc.members.lead.status = "killed";
+  writeFileSync(file, JSON.stringify(doc));
+  const retired = await call("app_poll_swarm", { swarm_dir, etag: snap.etag });
+  assert.equal(retired.lead, null);
+  assert.notEqual(retired.roster_key, snap.roster_key);
+  assert.equal(retired.members_state.members[0].name, "coordinator");
+  assert.equal(retired.members_state.members.find((m) => m.name === "lead").killed, true);
+
+  doc.members.lead.status = "waiting";
+  doc.members.lead.role = "worker";
+  writeFileSync(file, JSON.stringify(doc));
+  const plain = await call("app_poll_swarm", { swarm_dir, etag: snap.etag });
+  assert.equal(plain.lead, null);
+  assert.equal(plain.members_state.members[0].name, "coordinator");
+  assert.equal(plain.members_state.members.find((m) => m.name === "lead").role, "worker");
+  assert.equal(plain.members_state.members.find((m) => m.name === "dev").can_switch_model, true);
+});
+
+test("legacy add aliases create a lead and stale MCP connections lose access on replacement", async (t) => {
   const { call, workspace, tmp } = await fixture(t);
   const { swarm_dir } = await call("swarm", { action: "new", workspace_dir: workspace, title: "Original" });
   const request = { action: "add", role: "coordinator", brief: "Lead", model: "astra-xhigh", swarm_dir };
   const first = await call("swarm", request);
+  assert.equal(first.role, "lead");
   const stale = new Client({ name: "old-coordinator", version: "1" });
   await stale.connect(new StdioClientTransport({
     command: process.execPath,
@@ -480,6 +544,7 @@ test("an open worker MCP connection cannot act as a replacement coordinator", as
     assert(tools.find((x) => x.name === "swarm").inputSchema.properties.plan);
     await call("swarm", { action: "kill", name: first.name, swarm_dir });
     const current = await call("app_manage_swarm", { ...request, name: first.name });
+    assert.equal(current.role, "lead");
     assert.equal(current.name, first.name);
     assert.notEqual(current.conversation_id, first.conversation_id);
     await assert.rejects(stale.listTools(), /expired/);
@@ -501,11 +566,16 @@ test("an open worker MCP connection cannot act as a replacement coordinator", as
   }
 });
 
-test("pane appoints, switches and retires an external coordinator while the host stays the viewer", async (t) => {
+test("pane appoints, switches and retires the lead while the host stays the viewer", async (t) => {
   const { call, client, workspace } = await fixture(t);
   const { swarm_dir, swarm_id } = await call("swarm", { action: "new", workspace_dir: workspace });
   const target = { swarm_dir, swarm_id };
-  const add = { ...target, action: "add", role: "coordinator", brief: "Coordinate", model: "astra-xhigh" };
+  const add = { ...target, action: "add", role: "lead", brief: "Coordinate", model: "astra-xhigh" };
+  const first = await call("swarm_pane", target);
+  assert.equal(first.lead, null);
+  assert.equal(first.external_coordinator, null);
+  assert.deepEqual(first.members_state.members.map((m) => m.name), ["coordinator"]);
+  assert.match(await call("read_board", { status: true, swarm_dir }), /Coordinator: @coordinator/);
   for (const args of [
     { ...add, role: "admin" },
     { ...add, name: "custom" },
@@ -515,12 +585,19 @@ test("pane appoints, switches and retires an external coordinator while the host
     assert((await client.callTool({ name: "app_manage_swarm", arguments: args })).isError);
   const { name } = await call("app_manage_swarm", add);
   assert.equal(name, "lead");
+  const worker = { ...target, action: "add", role: "worker", name: "dev", brief: "Verify" };
+  assert((await client.callTool({ name: "app_manage_swarm", arguments: worker })).isError);
   assert((await client.callTool({ name: "app_manage_swarm", arguments: { ...add, name } })).isError);
   const leadRow = async () => {
     const pane = await call("app_poll_swarm", target);
     assert.equal(pane.member, "coordinator");
     assert.equal(pane.members_state.members.find((m) => m.name === "coordinator").provider, "antigravity");
-    return pane.members_state.members.find((m) => m.name === name);
+    const row = pane.members_state.members.find((m) => m.name === name);
+    assert.equal(row.role_worker, false);
+    assert.equal(pane.lead, row.killed ? null : "lead");
+    assert.equal(pane.external_coordinator, pane.lead);
+    assert.equal(pane.members_state.members[0].name, pane.lead ?? "coordinator");
+    return row;
   };
   let member = await leadRow();
   for (let i = 0; i < 100 && !(member.steps && member.can_switch_model); i++) {
@@ -528,18 +605,21 @@ test("pane appoints, switches and retires an external coordinator while the host
     member = await leadRow();
   }
   assert(member.can_switch_model && member.steps);
-  assert.equal(member.role, "coordinator");
+  assert.equal(member.role, "lead");
   assert.equal(member.provider, "codex");
   assert.equal(member.model, "gpt-6.3-astra-xhigh");
   await call("app_manage_swarm", { ...target, action: "model", name, model: "opus-high" });
   const switched = await leadRow();
-  assert.equal(switched.role, "coordinator");
+  assert.equal(switched.role, "lead");
   assert.equal(switched.provider, "claude");
   assert.equal(switched.model_alias, "opus-high");
   await call("app_manage_swarm", { ...target, action: "kill", name });
   assert((await leadRow()).killed);
-  assert.equal((await call("swarm", { action: "status", swarm_dir })).external_coordinator, null);
-  await call("app_manage_swarm", { ...target, action: "add", role: "worker", name: "dev", brief: "Verify" });
+  const returned = await call("swarm", { action: "status", swarm_dir });
+  assert.equal(returned.lead, null);
+  assert.equal(returned.external_coordinator, null);
+  assert.match(await call("read_board", { status: true, swarm_dir }), /Coordinator: @coordinator/);
+  await call("app_manage_swarm", worker);
   const plan = {
     goal: { title: "Release", line: "Verify scope" },
     tasks: { dev: "Verify" },

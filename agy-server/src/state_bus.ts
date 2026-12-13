@@ -27,6 +27,7 @@ import type { MembersDoc, MemberRecord, OverviewDoc, TranscriptEvent } from "../
 import { loadConfig } from "../../engine/src/config";
 import { readPlan, readSmall } from "../../engine/src/plan";
 import { redact, safeEvent } from "../../engine/src/privacy";
+import { canonicalRole, externalLead } from "../../engine/src/lead";
 import { observer } from "../../engine/src/monitor";
 import {
   computeDerivedBoard,
@@ -118,7 +119,6 @@ function pollRoster(dir: string): MembersDoc {
     d.updated_at ??= d.created_at;
     for (const [name, m] of Object.entries(d.members)) {
       const stored = m as unknown as { wait_since?: number | string; parked_at?: string; workspace?: string };
-      m.role ??= name === "coordinator" ? "coordinator" : "worker";
       m.status ??= m.killed ? "killed" : m.wake_mode ? "waiting" : "working";
       m.activity ??= "";
       m.provider ??= "unknown";
@@ -131,6 +131,8 @@ function pollRoster(dir: string): MembersDoc {
         m.wait_since = stored.parked_at ?? null;
       }
       Object.assign(m, runtime?.members[name] ?? {});
+      m.role = canonicalRole(name, m.role);
+      if (m.status === "killed") m.killed = true;
     }
     return d;
   }
@@ -309,6 +311,7 @@ function transcriptPath(dir: string, name: string) {
   return file;
 }
 function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: number) {
+  const lead = externalLead(d) ?? null;
   const system_attention: SystemAttention[] = [];
   const members = Object.entries(d.members).map(([name, m]): MemberInfo => {
     const { posts, last } = board.members.get(name)!;
@@ -320,7 +323,8 @@ function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: 
     const when = mtime || Date.parse(m.updated_at);
     const background = !!step?.background;
     const killed = !!m.killed || m.status === "killed";
-    const status = killed ? "killed" : background ? "working" : m.status;
+    // A prior background step cannot undo a lead's stopped or waiting state.
+    const status = killed ? "killed" : background && name !== lead ? "working" : m.status;
     const failed = step?.type === "ERROR_MESSAGE" || (step?.status === "ERROR" && now - when >= 60000);
     const detail = redact(String(m.error || (failed ? step?.text || "Step failed" : "")));
     const failure = detail
@@ -379,6 +383,7 @@ function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: 
       can_switch_model:
         d.format_version === 2 &&
         d.status === "active" &&
+        (!lead || name === lead) &&
         status === "waiting" &&
         !m.killed &&
         !m.active_pid &&
@@ -394,10 +399,10 @@ function memberProjection(dir: string, d: MembersDoc, board: DerivedBoard, now: 
       local: true,
     };
   });
-  members.sort((a, b) =>
-    Number(b.role === "coordinator") - Number(a.role === "coordinator") || a.name.localeCompare(b.name),
-  );
-  return { members, system_attention };
+  // The commander is first. The relay keeps its own identity and read cursor.
+  const rank = (m: MemberInfo) => m.name === lead ? 0 : m.name === "coordinator" ? 1 : 2;
+  members.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  return { lead, members, system_attention };
 }
 
 const flag = (name: string) => !["false", "0"].includes(process.env[name] ?? "");
@@ -461,8 +466,10 @@ export function poll(paths: ServerPaths, args: PollRequest, { opener = false } =
       "Raw file",
     );
   }
-  const { members, system_attention } =
-    dir && doc && derived ? memberProjection(dir, doc, derived, Date.now()) : { members: [], system_attention: [] };
+  const { lead, members, system_attention } =
+    dir && doc && derived
+      ? memberProjection(dir, doc, derived, Date.now())
+      : { lead: null, members: [], system_attention: [] };
   // An explicit pane launch selects this run on success. Project the same
   // coordinator cursor on its first frame as on subsequent polls, including
   // hosts with a transport-local selection and no conversation environment.
@@ -524,6 +531,8 @@ export function poll(paths: ServerPaths, args: PollRequest, { opener = false } =
     swarm_dir: dir ?? null,
     status: selected?.status ?? ("idle" as const),
     member: viewer,
+    lead,
+    external_coordinator: lead,
     read_only,
     daemon_alive,
     server_time: new Date().toISOString(),

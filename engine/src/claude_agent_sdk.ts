@@ -1,4 +1,4 @@
-import { rolePrompt, workerToolArgs } from "./roles";
+import { rolePrompt, userQuestionTarget, workerToolArgs } from "./roles";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   query,
@@ -111,7 +111,7 @@ export function buildClaudeSdkOptions(cfg: EngineConfig, turn: Turn, extras: Sdk
       toolName === "AskUserQuestion"
         ? {
             behavior: "deny",
-            message: "Non-interactive swarm worker: use post_message to ask @coordinator or peers instead.",
+            message: `Non-interactive swarm worker: use post_message to ask @${userQuestionTarget(turn)} or peers instead.`,
           }
         : { behavior: "allow", updatedInput: input },
   };

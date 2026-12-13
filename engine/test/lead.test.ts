@@ -20,7 +20,7 @@ import { sandbox } from "./fixture";
 
 const appoint = {
   action: "add",
-  role: "coordinator",
+  role: "lead",
   model: "astra-xhigh",
   brief: "Coordinate the team",
 } as const;
@@ -34,9 +34,11 @@ test("one fixed lead retains its runtime identity until host handback", (t) => {
   const result = manage(appoint);
   assert(result.action === "add");
   assert.deepEqual(result.added, [leadName]);
-  assert.equal(result.role, "coordinator");
+  assert.equal(result.role, "lead");
+  assert.equal(roster().coordinator.role, "coordinator");
   const { coordinator, [leadName]: pilot } = roster();
   assert.equal(coordinator.provider, "antigravity");
+  assert.equal(coordinator.activity, "Relaying user requests");
   assert.equal(pilot.provider, "codex");
   assert.equal(pilot.model, "gpt-6.3-astra-xhigh");
   assert.equal(pilot.added_by, "coordinator");
@@ -44,9 +46,10 @@ test("one fixed lead retains its runtime identity until host handback", (t) => {
   assert.deepEqual(pilot.channels, ["*"]);
   assert.equal(externalLead(doc()), leadName);
   assert(canCoordinate(doc(), leadName));
-  assert(canCoordinate(doc(), "coordinator"));
+  assert(!canCoordinate(doc(), "coordinator"));
   const status = manage({ action: "status" });
   assert(status.action === "status");
+  assert.equal(status.lead, leadName);
   assert.equal(status.external_coordinator, leadName);
   mutateMembersDoc(dir, (d) => {
     d.members[leadName].status = "stopped";
@@ -54,9 +57,10 @@ test("one fixed lead retains its runtime identity until host handback", (t) => {
   });
   assert.throws(() => manage({ ...appoint, name: leadName, model: "opus" }), /already/);
   manage({ action: "kill", name: leadName });
-  assert.equal(roster()[leadName].role, "coordinator");
+  assert.equal(roster()[leadName].role, "lead");
   assert(roster()[leadName].killed);
   assert(!canCoordinate(doc(), leadName));
+  assert.equal(roster().coordinator.activity, "Coordinating");
   assert.equal(externalLead(doc()), undefined);
   assert.throws(() => manage({ action: "title", title: "Old", caller: leadName }), /killed/);
   manage({ action: "title", title: "Handback" });
@@ -80,7 +84,7 @@ test("relay and lead retain separate wake addresses and read cursors", async (t)
   boardRead(lead);
   assert((await boardWait({ ...host, park: true })).parked);
   const reply = boardPost({ ...lead, text: "@coordinator need a decision" });
-  assert.equal(reply.message.role, "coordinator");
+  assert.equal(reply.message.role, "lead");
   assert.equal(reply.message.agent, leadName);
   assert.deepEqual(reply.woke_members, ["coordinator"]);
   assert.equal(roster().coordinator.status, "working");
@@ -88,7 +92,7 @@ test("relay and lead retain separate wake addresses and read cursors", async (t)
   assert((await boardWait({ ...lead, park: true })).parked);
 });
 
-test("coordinator appointment and role changes reject invalid requests without partial writes", (t) => {
+test("lead appointment and role changes reject invalid requests without partial writes", (t) => {
   const { manage, dir, roster } = sandbox(t);
   manage({ action: "add", name: "crew", n: 2, brief: "Build" });
   const before = readMembersDoc(dir);
@@ -107,7 +111,7 @@ test("coordinator appointment and role changes reject invalid requests without p
   assert.throws(() => manage({ ...appoint, name: "replacement", caller: leadName }), /host/);
   assert.throws(() => manage({ ...appoint, action: "model", role: "worker" }), /Invalid role/);
   for (const name of [leadName, `${leadName}-1`])
-    assert.throws(() => manage({ action: "add", name, n: 2, brief: "Copies" }), /Invalid worker name/);
+    assert.throws(() => manage({ action: "add", caller: leadName, name, n: 2, brief: "Copies" }), /Invalid worker name/);
   assert.equal(new BoardStore(dir).readAll().length, 2);
   assert.deepEqual(Object.keys(roster()), ["coordinator", "crew-1", "crew-2", leadName]);
 });
@@ -150,8 +154,8 @@ test("lead manages unrelated workers, groups, titles, subscriptions and channels
 test("host and lead are protected, self model switches keep authority and worker limits hold", (t) => {
   const { manage, roster, dir } = sandbox(t);
   manage(appoint);
-  manage({ action: "add", name: "dev", brief: "Check" });
-  manage({ action: "channel", op: "create", channel: "ops" });
+  manage({ caller: leadName, action: "add", name: "dev", brief: "Check" });
+  manage({ caller: leadName, action: "channel", op: "create", channel: "ops" });
   for (const caller of [leadName, "dev"]) {
     for (const name of ["coordinator", leadName])
       assert.throws(() => manage({ caller, action: "kill", name }), /Permission/);
@@ -178,7 +182,7 @@ test("host and lead are protected, self model switches keep authority and worker
   assert.equal(roster().coordinator.model, "antigravity");
 });
 
-test("coordinators alone manage singleton observers and observers cannot gain authority", (t) => {
+test("the active commander alone manages singleton observers and observers cannot gain authority", (t) => {
   const { manage, roster } = sandbox(t);
   manage({ action: "add", name: "monitor", brief: "Observe" });
   manage(appoint);
@@ -201,10 +205,10 @@ test("coordinators alone manage singleton observers and observers cannot gain au
   assert.equal(roster()["monitor-2"].role, "monitor");
 });
 
-test("forks of active or retired coordinators get public history only", (t) => {
+test("forks of the host or an active or retired lead get public history only", (t) => {
   const { manage, roster, dir } = sandbox(t);
   manage(appoint);
-  manage({ action: "add", name: "dev", brief: "Test" });
+  manage({ caller: leadName, action: "add", name: "dev", brief: "Test" });
   boardPost({ swarmDir: dir, agent: leadName, text: "Shared context" });
   for (const agent of [leadName, "coordinator"]) {
     appendTranscript(dir, agent, { kind: "text", text: "Private context" });
@@ -278,7 +282,7 @@ test("reappointment waits for old claims, PIDs and inherited workspaces to clear
 test("failed and successful reappointment forks preserve the old transcript and board", (t) => {
   const { manage, roster, dir } = sandbox(t);
   manage(appoint);
-  manage({ action: "add", name: "dev", brief: "Build" });
+  manage({ caller: leadName, action: "add", name: "dev", brief: "Build" });
   appendTranscript(dir, leadName, { kind: "text", text: "Original context" });
   appendTranscript(dir, "dev", { kind: "text", text: "New context" });
   mutateMembersDoc(dir, (d) => {

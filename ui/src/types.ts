@@ -111,6 +111,8 @@ export type PollRequest = SwarmTarget & (
   | { mode: "raw" }
 );
 export interface SwarmPollMeta {
+  lead?: "lead" | null;
+  external_coordinator?: "lead" | null;
   etag: string;
   workspace: string | null;
   swarm_dir: string | null;
@@ -169,7 +171,7 @@ export type PollResponse = SwarmPollSnapshot | SwarmUnchanged | SwarmHistory | S
 export type ManageRequest = SwarmTarget & (
   | { action: "doctor"; probe: false }
   | { action: "kill"; name: string }
-  | ({ action: "add"; role?: "worker" | "coordinator"; name: string; brief: string; workspace_mode?: WorkspaceMode; n?: number; tasks?: string[]; fork?: string }
+  | ({ action: "add"; role?: "worker" | "lead" | "coordinator"; name: string; brief: string; workspace_mode?: WorkspaceMode; n?: number; tasks?: string[]; fork?: string }
     | { action: "model"; name: string }) & { model?: string; effort?: Effort; reasoning_effort?: Effort }
 );
 export interface DoctorResponse {

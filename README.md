@@ -13,26 +13,32 @@ Install Node.js 20 or newer, Git, and the `claude` and `codex` CLIs. Sign in to 
 
 `swarm(action: "doctor", probe: false)` checks CLI versions and login status. The default doctor also sends one read-only probe per distinct authenticated runtime and model slug. Each worker checks its subscription login before starting a turn.
 
-## Choose another coordinator
+## Who directs the swarm?
 
-Ask Antigravity to appoint a lead, for example `/triad 用astra作为协调者，你只负责跟我交互。修复解析器并运行测试。` You can also open **Members → External agents → Add agent** and choose **Coordinator** when adding an agent. The default role is **Worker**.
+By default Antigravity (`@coordinator`, role `coordinator`) talks to you and directs the work. It assigns workers, manages the plan and checks the result. Starting a swarm creates no lead. Overview, Members and Graph keep the **Coordinator** crown.
+
+### Delegate to a lead
+
+Ask Antigravity to appoint a lead, for example `/triad 用astra作为协调者，你只负责跟我交互。修复解析器并运行测试。` You can also open **Members → External agents → Add agent** and choose **Lead** and a model, then select **Add lead**. The default role is **Worker**.
 
 The host checks status, then makes one appointment with a public brief. Omit `name` for this role. The engine reserves `@lead` across models. This example selects Codex. For Claude Code choose an Opus, Sonnet or Fable preset.
 
 ```js
-swarm({action:"add",swarm_dir:board,role:"coordinator",model:"astra-xhigh",
+swarm({action:"add",swarm_dir:board,role:"lead",model:"astra-xhigh",
        brief:"Lead the parser fix, assign tests, maintain Overview and verify integration."})
 ```
 
-- **Workers report to `@lead`.** Antigravity keeps its permanent `@coordinator` address and its own board cursor. It forwards user messages to the lead and wakes when addressed. The lead posts `@coordinator [done] <summary>` on main and parks. The host relays that result to the user.
-- **One lead at a time.** `swarm({action:"status",swarm_dir:board})` returns `external_coordinator` as `"lead"` or null. The lead manages all workers, observers, channels, title and Overview using its run-bound tools, including `swarm({action:"plan",plan})`. Overview, Members and Graph show the active lead. Board keeps the original authors. Host-only runs keep their existing behavior.
+- **Workers report to `@lead`.** The lead directs workers and observers, manages channels, maintains the title and Overview plan, integrates changes and verifies the result. Its tools are bound to the run, including `swarm({action:"plan",plan})`. Antigravity keeps its `@coordinator` address and its own board cursor. It reports progress and relays your input to the lead. The lead posts `@coordinator [done] <summary>` on main and parks. Antigravity reports the outcome to you.
+- **One crown.** Overview, Members and Hive center show **Lead**, while Hive places `@coordinator` in an outer **Relay** cell. Mentions places `@lead` at the top and identifies `@coordinator` as **Relay**. Board keeps each author's address and labels the two roles. The host can inspect workers in the drawer while the lead manages them.
 - **Switch or hand back.** To change models, switch the waiting lead with `swarm({action:"model",swarm_dir:board,name:"lead",model:"opus-high"})`. A stopped or quota-paused lead keeps its role. After preserving isolated work, the host may retire the current appointment with `swarm({action:"kill",swarm_dir:board,name:"lead"})`. Control immediately returns to the host. Surviving workers keep their assignments. Once the old process and isolated workspace are fully retired, the same add call starts a fresh `@lead` session. Old connections lose access. Only the host can appoint or retire a lead or close the run.
+
+`swarm({action:"status",swarm_dir:board})` and pane snapshots return `lead` as `"lead"` during delegation and `null` otherwise. The compatibility field `external_coordinator` mirrors it. Both `swarm` and `app_manage_swarm` accept the old `"coordinator"` add alias. New appointments always store `role: "lead"`. Existing runs with the old role on `members.lead` remain readable.
 
 New workers cannot use `lead` or its numbered variants. If an older run already uses `lead` or a numbered variant as an ordinary worker, it stays a worker. Use a new run to delegate in that case.
 
 ## Architecture
 
-Antigravity acts as `@coordinator` and retains administrative access during delegation. Its MCP server calls `engine/bin/swarm-engine` and serves the single-file pane. Adding a worker starts the background daemon, which handles wakeups, concurrency, CLI sessions, rate limits and stall notifications.
+The Antigravity MCP server calls `engine/bin/swarm-engine` and serves the single-file pane. Adding a worker starts the background daemon, which handles wakeups, concurrency, CLI sessions, rate limits and stall notifications.
 
 Claude workers and doctor probes use the Claude Agent SDK's `query()` with your local `claude` executable and user, project and local settings. Claude workers enable all discovered skills and approve tool requests automatically, except `AskUserQuestion`, which directs them to the board. Codex workers share one persistent local `codex app-server` per daemon and unsubscribe from their threads between turns. Both runtimes add `swarm_board` alongside your existing MCP servers and retain your plugins and skills.
 
@@ -42,19 +48,19 @@ Each run lives in `<workspace>/.swarm/<id>/`. A public `members.json` and append
 
 | Tool | Behavior |
 | --- | --- |
-| `swarm` | Use status, models, add, model, kill and channel. Coordinators can set title and plan. The host also supports doctor, new, close and add with role. |
+| `swarm` | Use status, models, add, model, kill and channel. The lead sets the title and plan when appointed. Otherwise the host does. The host also supports doctor, new, close and add with role. |
 | `post_message` | Post up to 65,536 UTF-8 bytes on the first active home channel or main. An explicit destination must exist. |
 | `read_board` | Read the latest 20 posts oldest first, page forward with since, select seqs, or show a live status table. |
 | `swarm_wait` | Park after the last sequence actually read. Mentions wake by default. Set mentions_only to false for any visible post. |
 | `swarm_pane` | Open the auxiliary pane for the selected conversation. |
 
-The host can bind a run with a trusted `SWARM_CONVERSATION_ID` or `ANTIGRAVITY_CONVERSATION_ID`. Otherwise selection is scoped to the current transport. Keep the `swarm_dir` returned by `new` (or `board` from `status`) and pass it with every Antigravity host call, including `post_message`, `read_board`, `swarm_wait` and `swarm_pane`. When a shared transport has served multiple runs, calls without a target cannot safely select one. External coordinator and worker tools stay bound to their own board. A new transport has no global last-run fallback. If the host lacks a native wake hook, use the watcher in [the coordinator skill](skills/triad/SKILL.md). The watcher and daemon use the same historical channel and mention checks.
+The host can bind a run with a trusted `SWARM_CONVERSATION_ID` or `ANTIGRAVITY_CONVERSATION_ID`. Otherwise selection is scoped to the current transport. Keep the `swarm_dir` returned by `new` (or `board` from `status`) and pass it with every Antigravity host call, including `post_message`, `read_board`, `swarm_wait` and `swarm_pane`. When a shared transport has served multiple runs, calls without a target cannot safely select one. Lead and worker tools stay bound to their own board. A new transport has no global last-run fallback. If the host lacks a native wake hook, use the watcher in [the coordinator skill](skills/triad/SKILL.md). The watcher and daemon use the same historical channel and mention checks.
 
 Create named channels before posting. Use `@member`, numbered group `@prefix`, `@#channel` or `@all` to request action. Main is implicit. Killing a numbered prefix applies to all its copies and leaves their helpers alive. A model switch requires a waiting peer. Mention a stopped peer first. A quota failure waits for another visible post or model change. A dedicated monitor worker can check whole-team stalls every three minutes. Its turns consume quota. The pane separately flags individual failures and workers without progress.
 
 If login or a provider turn fails, the worker keeps the undelivered board messages unread. After resolving the error, mention the worker again or switch its model while it is waiting. The next attempt includes the backlog. Check for partial work before repeating a task that has side effects.
 
-`models.json` v2 provides 12 opus, sonnet, fable and astra presets at medium, high and xhigh. The default is `opus-high`. Override `effort` or `reasoning_effort` with low, medium, high, xhigh or max. Provider access depends on your subscription. `SWARM_CLAUDE_BIN` and `SWARM_CODEX_BIN` override CLI locations. Compatible saved sessions resume or fork, including from retired workers. Cross-provider and unavailable sessions use bounded recent transcript excerpts. Coordinator forks use public board context only.
+`models.json` v2 provides 12 opus, sonnet, fable and astra presets at medium, high and xhigh. The default is `opus-high`. Override `effort` or `reasoning_effort` with low, medium, high, xhigh or max. Provider access depends on your subscription. `SWARM_CLAUDE_BIN` and `SWARM_CODEX_BIN` override CLI locations. Compatible saved sessions resume or fork, including from retired workers. Cross-provider and unavailable sessions use bounded recent transcript excerpts. Forks from the lead or host use public board context only.
 
 | Workspace | Behavior |
 | --- | --- |
@@ -74,7 +80,7 @@ On macOS, Triad adds `engine/bin/macos-browser-guard.cjs` to the worker's `NODE_
 
 The default tabs are **Overview**, **Board**, **Members** and **Graph**. Open a specific view with `swarm_pane({swarm_dir, tab:"board"})`. The older `"feed"` value still works. Select a worker to inspect its transcript or filter the Board. In Members, hover over or focus the search area to reveal **External agents** and check OAuth readiness. To show **Raw**, set `SWARM_RAW_TAB=1` in the server environment.
 
-Publish [the coordinator plan](skills/triad_pane/SKILL.md) through the plan action or the engine's plan command with the acting coordinator's name. The pane derives progress from board events and the roster. A requested narrator may provide a separate view. The pane reads snapshots, history or redacted raw data with `app_poll_swarm`. `app_get_transcript` reads redacted steps and `app_load_media` serves registered PNG, JPEG or WebP frames inside the selected workspace, up to 8 MiB. `app_manage_swarm` permits add with role, model, kill and subscription-only doctor. The pane cannot post. The only external resources permitted by the MCP App policy are Google Fonts stylesheets and fonts. Offline hosts use local fallback fonts.
+Publish [the Overview plan](skills/triad_pane/SKILL.md) through the plan action or the engine's plan command as `lead` during delegation or `coordinator` otherwise. The pane derives progress from board events and the roster. A requested narrator may provide a separate view. The pane reads snapshots, history or redacted raw data with `app_poll_swarm`. `app_get_transcript` reads redacted steps and `app_load_media` serves registered PNG, JPEG or WebP frames inside the selected workspace, up to 8 MiB. `app_manage_swarm` permits add with role, model, kill and subscription-only doctor. The pane cannot post. The only external resources permitted by the MCP App policy are Google Fonts stylesheets and fonts. Offline hosts use local fallback fonts.
 
 The server limits each board response to 3,500,000 UTF-8 bytes. The pane pages through earlier messages and displays an error when Raw exceeds the limit. Screenshots larger than 1.5 MiB transfer in chunks. Each request rechecks frame registration, containment, file size and image signature.
 

@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteJson, withFileLock } from "./fsx";
-import { canCoordinate } from "./lead";
+import { canCoordinate, externalLead } from "./lead";
 import { readMembersDoc } from "./board_store";
 
 export interface Plan {
@@ -62,8 +62,13 @@ export function writePlan(dir: string, v: unknown, agent: string) {
   // Serialize authorization and task coverage with retirement and roster changes.
   return withFileLock(join(dir, "members.json.lock"), () => {
     const d = readMembersDoc(dir);
-    if (!canCoordinate(d, agent) || d.format_version !== 2 || d.status !== "active")
-      throw Error("Requires coordinator of an active run");
+    if (d.format_version !== 2 || d.status !== "active") throw Error("Requires an active run");
+    if (!canCoordinate(d, agent))
+      throw Error(
+        externalLead(d)
+          ? "Only @lead can write the plan. Relay user requests from @coordinator to @lead."
+          : "Only @coordinator can write the plan.",
+      );
     const plan = validatePlan(v);
     for (const n of Object.keys(plan.tasks))
       if (!Object.hasOwn(d.members, n) || d.members[n].role !== "worker")

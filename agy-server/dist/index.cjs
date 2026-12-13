@@ -21654,6 +21654,20 @@ function isPidAlive(pid) {
   }
 }
 
+// ../engine/src/lead.ts
+var LEAD = "lead";
+function isLeadRole(role) {
+  return role === "lead" || role === "coordinator";
+}
+function canonicalRole(name, role) {
+  if (name === LEAD && isLeadRole(role)) return "lead";
+  return role ?? (name === "coordinator" ? "coordinator" : "worker");
+}
+function externalLead(d) {
+  const m = d.members[LEAD];
+  return m && isLeadRole(m.role) && !m.killed && m.status !== "killed" ? LEAD : void 0;
+}
+
 // ../engine/src/config.ts
 var import_node_fs2 = require("node:fs");
 var import_node_path2 = require("node:path");
@@ -21766,7 +21780,7 @@ var ALL_CHANNELS = "*";
 var NAME_RUNE = /[\p{L}\p{Nd}_-]/u;
 var CHANNEL_NAME_RE = /^[a-z][a-z0-9-]{0,23}$/;
 var RESERVED_CHANNELS = /* @__PURE__ */ new Set(["main", "all", "here"]);
-var ALL_CHANNELS_BY_ROLE = /* @__PURE__ */ new Set(["coordinator", "narrator", "monitor"]);
+var ALL_CHANNELS_BY_ROLE = /* @__PURE__ */ new Set(["coordinator", "lead", "narrator", "monitor"]);
 var ROLE_WORKER_NAME = /^(?:narrator|monitor)(?:-\d+)?$/i;
 function prevRune(str, index) {
   if (index <= 0) return "";
@@ -22145,7 +22159,7 @@ function publicRoster(d) {
       Object.entries(d.members).map(([name, m]) => [
         name,
         {
-          role: m.role,
+          role: canonicalRole(name, m.role),
           model: m.model,
           model_alias: m.model_alias,
           reasoning_effort: m.reasoning_effort,
@@ -22178,7 +22192,7 @@ function readMembersDoc(dir) {
     const d = readDoc(dir, "members.json");
     const binding2 = appointment.getStore();
     if (binding2 && (binding2.dir !== dir || d.members[binding2.agent]?.conversation_id !== binding2.id))
-      throw Error("External coordinator appointment has expired");
+      throw Error("Lead appointment has expired");
     let runtime;
     if (d.revision) {
       const side = readJson((0, import_node_path3.join)(dir, ".runtime.json"));
@@ -22195,7 +22209,6 @@ function readMembersDoc(dir) {
     d.updated_at ??= d.created_at;
     for (const [name, m] of Object.entries(d.members)) {
       const row = m;
-      m.role ??= name === "coordinator" ? "coordinator" : "worker";
       m.status ??= m.killed ? "killed" : m.wake_mode ? "waiting" : "working";
       m.activity ??= "";
       m.provider ??= "unknown";
@@ -22208,6 +22221,8 @@ function readMembersDoc(dir) {
         m.wait_since = row.parked_at ?? null;
       }
       Object.assign(m, runtime?.members[name] ?? {});
+      m.role = canonicalRole(name, m.role);
+      if (m.status === "killed") m.killed = true;
     }
     if (!d.channels || !d.format_version || (d.feed_size ?? 0) !== ((0, import_node_fs3.lstatSync)((0, import_node_path3.join)(dir, "board.jsonl"), { throwIfNoEntry: false })?.size ?? 0))
       reconcileControls(d, new BoardStore(dir).readAll());
@@ -22225,13 +22240,13 @@ function reconcileControls(doc, rows) {
   }
 }
 
-// ../engine/src/lead.ts
-var EXTERNAL_COORDINATOR = "lead";
-
 // ../engine/src/monitor.ts
 function observer(name) {
   return /^(monitor|narrator)(?:-\d+)?$/.exec(name)?.[1];
 }
+
+// ../engine/src/types.ts
+var ADD_ROLES = ["worker", "lead", "coordinator"];
 
 // ../engine/src/plan.ts
 var import_node_fs4 = require("node:fs");
@@ -22299,7 +22314,7 @@ var plan = object3(
     tasks: {
       type: "object",
       additionalProperties: text("Assignment."),
-      description: "Map each active worker name to its task. Omit coordinators and observers."
+      description: "Map each active worker name to its task. Omit the host, lead and observers."
     },
     threads: array2(
       object3(
@@ -22316,7 +22331,6 @@ var plan = object3(
   },
   "For action plan, replace the Overview plan (64 KiB maximum)."
 );
-var ADD_ROLES = ["worker", "coordinator"];
 var bool = (description) => ({ type: "boolean", description });
 var effort = choice(EFFORT_LEVELS, "Override the preset's reasoning effort.");
 function tool(name, description, properties, required2 = [], readOnlyHint = false) {
@@ -22378,7 +22392,7 @@ function toolsFor(host = false, lead = false) {
     ),
     tool(
       "swarm",
-      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill deletes isolated copies and permanently retires worker names. Only the host can reappoint the fixed @" + EXTERNAL_COORDINATOR + " coordinator after retirement. Land changes first. Never use kill as a pause or kill + add in place of model. " + (coordinating ? "Manage all workers, observers, title and Overview plan. Only the host may appoint or retire the external coordinator. @coordinator stays the host relay." : "Workers manage only their own helpers."),
+      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill deletes isolated copies and permanently retires worker names. Land changes first. Never use kill as a pause or kill + add in place of model. " + (coordinating ? "Without a lead, @coordinator directs the team. When appointed, @lead directs all workers, observers, channels, title and Overview plan. @coordinator reports to the user and relays their input to @lead. Only the host can appoint or retire @lead and close the run." : "Workers manage only their own helpers."),
       {
         action: choice(
           [
@@ -22401,7 +22415,7 @@ function toolsFor(host = false, lead = false) {
         n: integer2("Copies named name-1 \u2026 name-n. If tasks supplied, counts must agree.", 1),
         tasks: array2(text("Assignment."), "One assignment per numbered worker."),
         fork: text(
-          "Existing or retired member whose available history to fork. Forking either coordinator uses only public board context."
+          "Existing or retired member whose available history to fork. Forking the host or lead uses only public board context."
         ),
         workspace: {
           ...choice(["inherit", "share", "branch"], "Caller directory, Git worktree, or independent clone."),
@@ -22419,7 +22433,7 @@ function toolsFor(host = false, lead = false) {
         ...host ? {
           role: choice(
             ADD_ROLES,
-            "Add only. Default worker. For coordinator, omit name (fixed @" + EXTERNAL_COORDINATOR + "), use a single brief and omit tasks. Only the host may retire it by exact name."
+            "Add only. Default worker. To delegate, use lead (legacy alias coordinator), omit name (fixed @lead), use a single brief and omit tasks. Only the host may retire it by exact name."
           ),
           probe: bool("Doctor only. False checks subscriptions without inference."),
           ...targeting
@@ -22449,8 +22463,8 @@ function validateTool(name, args, host = false, lead = false) {
   const { properties, required: required2 } = tool2.inputSchema;
   if (name === "swarm") {
     if (Object.hasOwn(args, "role") && args.action !== "add") throw Error("Role is only valid for add");
-    if (args.role === "coordinator" && args.name !== void 0 && args.name !== EXTERNAL_COORDINATOR)
-      throw Error("Coordinator name must be " + EXTERNAL_COORDINATOR);
+    if (isLeadRole(args.role) && args.name !== void 0 && args.name !== LEAD)
+      throw Error("The lead must be named @" + LEAD);
     if (Object.hasOwn(args, "plan") !== (args.action === "plan"))
       throw Error("Use action plan with a plan object");
   }
@@ -23069,7 +23083,6 @@ function pollRoster(dir) {
     d.updated_at ??= d.created_at;
     for (const [name, m] of Object.entries(d.members)) {
       const stored = m;
-      m.role ??= name === "coordinator" ? "coordinator" : "worker";
       m.status ??= m.killed ? "killed" : m.wake_mode ? "waiting" : "working";
       m.activity ??= "";
       m.provider ??= "unknown";
@@ -23082,6 +23095,8 @@ function pollRoster(dir) {
         m.wait_since = stored.parked_at ?? null;
       }
       Object.assign(m, runtime?.members[name] ?? {});
+      m.role = canonicalRole(name, m.role);
+      if (m.status === "killed") m.killed = true;
     }
     return d;
   }
@@ -23227,6 +23242,7 @@ function transcriptPath(dir, name) {
   return file;
 }
 function memberProjection(dir, d, board, now) {
+  const lead = externalLead(d) ?? null;
   const system_attention = [];
   const members = Object.entries(d.members).map(([name, m]) => {
     const { posts, last } = board.members.get(name);
@@ -23238,7 +23254,7 @@ function memberProjection(dir, d, board, now) {
     const when = mtime || Date.parse(m.updated_at);
     const background = !!step?.background;
     const killed = !!m.killed || m.status === "killed";
-    const status = killed ? "killed" : background ? "working" : m.status;
+    const status = killed ? "killed" : background && name !== lead ? "working" : m.status;
     const failed = step?.type === "ERROR_MESSAGE" || step?.status === "ERROR" && now - when >= 6e4;
     const detail = redact(String(m.error || (failed ? step?.text || "Step failed" : "")));
     const failure = detail ? {
@@ -23286,7 +23302,7 @@ function memberProjection(dir, d, board, now) {
       posts,
       last_post_seq: last?.seq,
       last_post_ts: last?.ts,
-      can_switch_model: d.format_version === 2 && d.status === "active" && status === "waiting" && !m.killed && !m.active_pid && m.claimed_seq === void 0 && ["claude", "codex"].includes(m.provider),
+      can_switch_model: d.format_version === 2 && d.status === "active" && (!lead || name === lead) && status === "waiting" && !m.killed && !m.active_pid && m.claimed_seq === void 0 && ["claude", "codex"].includes(m.provider),
       activity: m.activity === "[private]" && step?.kind === "thinking" ? "Thinking" : redact(m.activity),
       activity_kind: step?.kind,
       steps: d.format_version === 2 ? m.steps : m.steps || tr.summary?.steps || 0,
@@ -23297,10 +23313,9 @@ function memberProjection(dir, d, board, now) {
       local: true
     };
   });
-  members.sort(
-    (a, b) => Number(b.role === "coordinator") - Number(a.role === "coordinator") || a.name.localeCompare(b.name)
-  );
-  return { members, system_attention };
+  const rank = (m) => m.name === lead ? 0 : m.name === "coordinator" ? 1 : 2;
+  members.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  return { lead, members, system_attention };
 }
 var flag = (name) => !["false", "0"].includes(process.env[name] ?? "");
 var POLL_BYTES = 35e5;
@@ -23352,7 +23367,7 @@ function poll(paths2, args, { opener = false } = {}) {
       "Raw file"
     );
   }
-  const { members, system_attention } = dir && doc && derived ? memberProjection(dir, doc, derived, Date.now()) : { members: [], system_attention: [] };
+  const { lead, members, system_attention } = dir && doc && derived ? memberProjection(dir, doc, derived, Date.now()) : { lead: null, members: [], system_attention: [] };
   const viewer = (isBound || opener) && doc?.members.coordinator ? "coordinator" : null;
   const member = doc && viewer ? doc.members[viewer] : void 0;
   const visibility = derived && viewer && member ? unreadFor(derived, viewer, member) : void 0;
@@ -23408,6 +23423,8 @@ function poll(paths2, args, { opener = false } = {}) {
     swarm_dir: dir ?? null,
     status: selected?.status ?? "idle",
     member: viewer,
+    lead,
+    external_coordinator: lead,
     read_only,
     daemon_alive,
     server_time: (/* @__PURE__ */ new Date()).toISOString(),
@@ -23624,7 +23641,9 @@ async function invoke(name, input, fromApp = false) {
           paths.workspace = workspace;
         }
         return result({
-          status: ambiguous ? "Multiple runs. Specify swarm_dir." : "no swarm yet; add a worker to start one"
+          status: ambiguous ? "Multiple runs. Specify swarm_dir." : "no swarm yet; add a worker to start one",
+          lead: null,
+          external_coordinator: null
         });
       }
     }
@@ -23701,11 +23720,11 @@ server.registerTool(
 server.registerTool(
   "app_manage_swarm",
   {
-    description: "Add a worker or the named coordinator, change a waiting member's model, retire a member, or check subscriptions without inference.",
+    description: "Add a worker or appoint @lead, change a waiting member's model, retire a member, or check subscriptions without inference. During delegation the host manages only @lead.",
     inputSchema: external_exports.object({
       ...target,
       action: external_exports.enum(["add", "model", "kill", "doctor"]),
-      role: external_exports.enum(ADD_ROLES).optional(),
+      role: external_exports.enum(ADD_ROLES).describe("Add only. Use lead for the fixed @lead slot. The legacy coordinator alias is accepted.").optional(),
       name: opt,
       model: opt,
       effort: external_exports.enum(EFFORT_LEVELS).optional(),
@@ -23723,7 +23742,7 @@ server.registerTool(
     const { swarm_id, ...input } = args;
     const request = { ...input, ...workspace_mode ? { workspace: workspace_mode } : {} };
     validateTool("swarm", request, true);
-    if (request.action !== "doctor" && request.role !== "coordinator" && !request.name)
+    if (request.action !== "doctor" && !isLeadRole(request.role) && !request.name)
       throw Error("Select a member");
     return invoke("swarm", { ...request, swarm_id }, true);
   }

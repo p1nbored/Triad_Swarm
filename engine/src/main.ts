@@ -1,5 +1,5 @@
 import { readMembersDoc, withAppointment } from "./board_store";
-import { EXTERNAL_COORDINATOR } from "./lead";
+import { LEAD } from "./lead";
 import { watchBoard } from "./watch";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -88,16 +88,17 @@ async function main() {
           },
         });
       // An older run can already have an ordinary worker named "lead".
-      const member = agent === EXTERNAL_COORDINATOR ? readMembersDoc(swarmDir).members[agent] : undefined;
-      if (agent === EXTERNAL_COORDINATOR && !member) throw Error("Unknown member @lead");
-      if (v.appointment !== undefined || member?.role === "coordinator") {
+      const member = agent === LEAD ? readMembersDoc(swarmDir).members[agent] : undefined;
+      if (agent === LEAD && !member) throw Error("Unknown member @lead");
+      if (v.appointment !== undefined || member?.role === "lead") {
         const id = v.appointment ?? member?.conversation_id;
-        if (!id || !member) throw Error("Missing coordinator appointment");
+        if (!id || !member) throw Error("Missing lead appointment");
         await withAppointment(swarmDir, agent, id, serve);
       } else await serve();
       return;
     }
     case "close":
+      if (v.agent !== undefined && v.agent !== "coordinator") throw Error("Only the host can close a run");
       return closeSwarm({ swarmDir });
     case "post": {
       const res = boardPost({

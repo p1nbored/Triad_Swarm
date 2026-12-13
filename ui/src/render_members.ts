@@ -7,11 +7,11 @@ import type {
   Effort,
   WorkspaceMode,
 } from "./types";
+import { isLead, lead as activeLead, retired } from "./swarm_model";
 import { esc } from "./utils";
 import { EXTERNAL_COORDINATOR } from "../../engine/src/lead";
 
 const reserved = (name: string) => name.replace(/-\d+$/, "") === EXTERNAL_COORDINATOR;
-const retired = (m: MemberInfo) => m.killed || m.status === "killed";
 
 type Call<K extends keyof PaneTools> = (args: PaneTools[K][0]) => Promise<PaneTools[K][1]>;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -23,7 +23,7 @@ function provider(m: MemberInfo) {
   const runtime = m.runtime || m.provider;
   return [
     runtime === "claude" ? "Claude Code" : runtime === "codex" ? "Codex CLI" : runtime,
-    m.role === "coordinator" ? m.model || m.model_alias : m.model_display_name || m.model_alias || m.model,
+    isLead(m) ? m.model || m.model_alias : m.model_display_name || m.model_alias || m.model,
     m.reasoning_effort,
     m.workspace_mode,
     m.workspace,
@@ -106,7 +106,7 @@ export class WorkerPanel {
         void this.action({ action: "kill", name: this.selected });
     };
     $("worker-fork").onclick = () => {
-      if (!this.writable) return;
+      if (!this.canAdd) return;
       $<HTMLDetailsElement>("worker-add").open = true;
       $<HTMLSelectElement>("add-fork").value = this.selected;
       const alias = this.current()?.model_alias;
@@ -114,19 +114,19 @@ export class WorkerPanel {
         $<HTMLSelectElement>("add-model").value = alias;
         $<HTMLSelectElement>("add-effort").value = this.current()?.reasoning_effort ?? "";
       }
-      $(value("add-role") === "coordinator" ? "add-brief" : "add-name").focus();
+      $(value("add-role") === "lead" ? "add-brief" : "add-name").focus();
     };
     $<HTMLFormElement>("worker-form").onsubmit = (e) => {
       e.preventDefault();
-      if (!this.writable) return;
-      const appoint = value("add-role") === "coordinator";
+      if (!this.canAdd) return;
+      const appoint = value("add-role") === "lead";
       if (appoint && this.appointmentBlock()) {
         this.syncRole();
         return;
       }
       const name = appoint ? EXTERNAL_COORDINATOR : value("add-name");
       if (!appoint && reserved(name)) {
-        $("worker-status").textContent = `@${EXTERNAL_COORDINATOR} is reserved for the coordinator.`;
+        $("worker-status").textContent = `@${EXTERNAL_COORDINATOR} is reserved for the lead.`;
         return;
       }
       const tasks = appoint ? [] : value("add-tasks")
@@ -140,7 +140,7 @@ export class WorkerPanel {
       }
       void this.action({
         action: "add",
-        role: appoint ? "coordinator" : "worker",
+        role: appoint ? "lead" : "worker",
         name,
         brief: value("add-brief"),
         model: value("add-model"),
@@ -158,28 +158,32 @@ export class WorkerPanel {
     return !this.snapshot?.member || this.snapshot.member === "coordinator";
   }
 
+  private get canAdd() {
+    const appointed = activeLead(this.list());
+    return this.writable && !this.awaitingAppointment && (!appointed || this.snapshot?.member === appointed.name);
+  }
+
   private canManage(m: MemberInfo) {
-    return this.writable && (m.role !== "coordinator" || this.host);
+    return isLead(m) ? this.writable && this.host : this.canAdd;
   }
 
   private canRetire() {
     const m = this.current();
-    return m && this.canManage(m) && !retired(m) && (m.role === "coordinator" || m.status !== "stopped");
+    return m && this.canManage(m) && !retired(m) && (isLead(m) || m.status !== "stopped");
   }
 
   private appointmentBlock() {
-    if (!this.host) return "Only the host can appoint a coordinator.";
-    if (this.awaitingAppointment) return "Refreshing the coordinator appointment…";
+    if (!this.host) return "Only the host can appoint a lead.";
+    if (this.awaitingAppointment) return "Refreshing the lead appointment…";
     const members = this.list();
-    const lead = members.find((m) => m.role === "coordinator" && !retired(m));
-    if (lead) return `@${lead.name} is coordinating. Retire it to return control to the host.`;
-    if (members.some((m) => reserved(m.name) && m.role !== "coordinator"))
+    if (activeLead(members)) return "Retire @lead to return coordination to @coordinator.";
+    if (members.some((m) => reserved(m.name) && !isLead(m)))
       return `A worker already uses the @${EXTERNAL_COORDINATOR} name or group.`;
     return "";
   }
 
   private syncRole() {
-    const appoint = value("add-role") === "coordinator";
+    const appoint = value("add-role") === "lead";
     const name = $<HTMLInputElement>("add-name");
     if (appoint && !name.readOnly) this.draftName = name.value;
     if (!appoint && name.readOnly) name.value = this.draftName;
@@ -188,12 +192,12 @@ export class WorkerPanel {
     $("copies-field").hidden = $("tasks-field").hidden = appoint;
     $<HTMLInputElement>("add-n").disabled = $<HTMLTextAreaElement>("add-tasks").disabled = appoint;
     const block = this.appointmentBlock();
-    $<HTMLOptionElement>("coordinator-option").disabled = !!block;
-    $<HTMLButtonElement>("add-submit").disabled = appoint && !!block;
-    $("add-submit").textContent = appoint ? "Add coordinator" : "Add worker";
+    $<HTMLOptionElement>("lead-option").disabled = !!block;
+    $<HTMLButtonElement>("add-submit").disabled = !this.canAdd || (appoint && !!block);
+    $("add-submit").textContent = appoint ? "Add lead" : "Add worker";
     $("role-note").hidden = !block && !appoint;
     $("role-note").textContent = block ||
-      `@${EXTERNAL_COORDINATOR} manages the team and plan. @coordinator stays your relay.`;
+      `@${EXTERNAL_COORDINATOR} directs workers and maintains the plan. @coordinator reports to you and relays your input to @lead.`;
   }
 
   private resetForm() {
@@ -256,7 +260,7 @@ export class WorkerPanel {
     this.invalidate();
     this.selected = name;
     this.render();
-    $<HTMLDetailsElement>("worker-add").open = this.writable && !name;
+    $<HTMLDetailsElement>("worker-add").open = this.canAdd && !name;
     if (!this.dialog.open) this.dialog.showModal();
     this.dialog.scrollTop = 0;
     $("manage-workers")?.setAttribute("aria-expanded", "true");
@@ -288,7 +292,8 @@ export class WorkerPanel {
     this.disarm();
     $("worker-run").hidden = !this.snapshot;
     $("worker-detail").hidden = !m;
-    const inactive = !this.writable;
+    const inactive = !this.canAdd;
+    $("relay-note").hidden = !(this.writable && this.host && activeLead(agents));
     $("worker-add").hidden = inactive;
     if (inactive) $<HTMLDetailsElement>("worker-add").open = false;
     $("worker-fork").hidden = inactive;
@@ -296,7 +301,7 @@ export class WorkerPanel {
     if (!this.snapshot) return;
     this.syncRole();
     const options = agents.map((m) => {
-      const role = m.role === "coordinator" ? (retired(m) ? " · Retired coordinator" : " · Coordinator") : "";
+      const role = isLead(m) ? (retired(m) ? " · Retired lead" : " · Lead") : "";
       return option(m.name, "@" + m.name + role, m.name === this.selected);
     }).join("");
     $("worker-select").innerHTML = option("", "External agents") + options;
@@ -320,9 +325,9 @@ export class WorkerPanel {
     $("add-model").innerHTML = choices(value("add-model") || this.snapshot.default_model || "opus-high");
     $("add-effort").innerHTML = efforts(value("add-effort"));
     if (!m) return;
-    const lead = m.role === "coordinator";
-    $("worker-meta").textContent = [lead ? "Coordinator" : "", m.status, provider(m)].filter(Boolean).join(" · ");
-    $("worker-kill").textContent = lead ? "Retire coordinator" : "Kill";
+    const lead = isLead(m);
+    $("worker-meta").textContent = [lead ? "Lead" : "", m.status, provider(m)].filter(Boolean).join(" · ");
+    $("worker-kill").textContent = lead ? "Retire lead" : "Kill";
     $("kill-yes").textContent = lead ? "Confirm retirement" : "Confirm Kill";
     $("retire-note").hidden = !lead;
     $("worker-change").hidden = !this.canManage(m) || !m.can_switch_model || m.status !== "waiting" || !!retired(m);
@@ -356,7 +361,7 @@ export class WorkerPanel {
       $("worker-status").textContent = result.status || "Updated";
       if (args.action === "add") {
         // The action can finish before the first roster poll reports the new slot.
-        if (args.role === "coordinator") {
+        if (args.role === "lead") {
           this.awaitingAppointment = true;
           this.signature = "";
         }

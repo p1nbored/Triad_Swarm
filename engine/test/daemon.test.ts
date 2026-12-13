@@ -118,10 +118,10 @@ async function rig(
       const m = roster()[name];
       return m?.status === "waiting" && (m.turns ?? 0) >= turn && m.claimed_seq === undefined ? m : null;
     });
-  const manageCli = (payload: object) => {
+  const manageCli = (payload: object, agent = "coordinator") => {
     const file = join(control, "manage.json");
     atomicWriteJson(file, payload);
-    return cli("manage", "--agent", "coordinator", "--payload-file", file);
+    return cli("manage", "--agent", agent, "--payload-file", file);
   };
   return {
     ...s,
@@ -883,16 +883,16 @@ test("uncommitted claim recovers at restart and delivers once", async (t) => {
   assert.match(r.calls("resume")[0].prompt, /interrupted/);
 });
 
-test("the named coordinator wakes on worker reports and hands results back across Codex and Claude", async (t) => {
+test("the lead wakes on worker reports and hands results back across Codex and Claude", async (t) => {
   const r = await rig(t);
-  r.manageCli({ action: "add", role: "coordinator", model: "astra-xhigh", brief: "Lead" });
+  r.manageCli({ action: "add", role: "lead", model: "astra-xhigh", brief: "Lead" });
   await r.waiting("lead");
   const first = r.rpc().find((row) => row.method === "thread/start");
-  assert.match(first.params.developerInstructions, /You are the external coordinator/);
+  assert.match(first.params.developerInstructions, /You are the lead of this run/);
   assert.equal(r.calls("lead")[0].effort, "xhigh");
   r.plan("dev", { post: "@lead [done] worker result" });
   r.plan("lead", { post: "@coordinator [done] integrated" });
-  r.manageCli({ action: "add", name: "dev", model: "opus", brief: "Verify" });
+  r.manageCli({ action: "add", name: "dev", model: "opus", brief: "Verify" }, "lead");
   await r.waiting("dev");
   await r.waiting("lead", 2);
   assert.equal(r.calls("lead")[1].method, "thread/resume");
@@ -902,9 +902,9 @@ test("the named coordinator wakes on worker reports and hands results back acros
   r.plan("lead", { post: "@coordinator ready on Claude" });
   r.manageCli({ action: "model", name: "lead", model: "sonnet-high" });
   const switched = await r.waiting("lead", 3);
-  assert.equal(switched.role, "coordinator");
+  assert.equal(switched.role, "lead");
   assert.equal(switched.provider, "claude");
-  assert.match(r.calls("lead")[2].rolePrompt!, /You are the external coordinator/);
+  assert.match(r.calls("lead")[2].rolePrompt!, /You are the lead of this run/);
   assert.match(r.calls("dev")[0].rolePrompt!, /Post @lead \[done\]/);
   assert.equal(r.calls("dev")[0].promptSnapshot, false);
   assert.match(r.board.readAll().at(-1)?.text ?? "", /ready on Claude/);
@@ -924,6 +924,7 @@ test("the named coordinator wakes on worker reports and hands results back acros
   r.manageCli({ action: "add", role: "coordinator", model: "opus", brief: "New appointment" });
   const next = await r.waiting("lead");
   assert.notEqual(next.conversation_id, switched.conversation_id);
+  assert.equal(next.role, "lead");
   assert(!r.calls("lead")[3].resumed);
   r.manageCli({ action: "model", name: "lead", model: "astra-high" });
   await r.waiting("lead", 2);

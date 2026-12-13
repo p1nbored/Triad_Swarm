@@ -1,9 +1,9 @@
-import { coordinator, donePost } from "./swarm_model";
+import { commander, coordinator, donePost, isCommandRole, isObserver, roleBadge } from "./swarm_model";
 import { Hive } from "./overview";
 import { esc, plural } from "./utils";
 import { ICON } from "./icons";
 import { markdown, stripLeadingMentions } from "./render_board";
-import { layout, edgeGeom } from "./render_graph";
+import { layout, edgeGeom, mentionNodes, nodeLabel } from "./render_graph";
 import { createReplay, replayDelay } from "./replay";
 import { createEncoder } from "./gif";
 import { showGifModal, closeGifModal } from "./graph_gif";
@@ -919,7 +919,7 @@ export function createPane(bridge, workers) {
       }
     }
     state.snap = snap;
-    Hive.leadName = coordinator(snap.members)?.name || "coordinator";
+    Hive.leadName = commander(snap.members)?.name || "coordinator";
     rebuildMemberIndex(snap.members || []);
     syncMessageIndex(snap.messages || [], rosterChanged);
     if (isDelta && state.messagesOffset > 0 && Array.isArray(rawSnap.pinnedMessages)) {
@@ -986,7 +986,7 @@ export function createPane(bridge, workers) {
     // Role workers (narrator, monitor, ...) are observers, not part of the
     // task-worker team: they are left out of the counts (and the graph).
     const team = s.members.filter((m) => !isRoleWorker(m));
-    const visibleTeam = team.filter((m) => !m.killed && (m.role !== "coordinator" || m.name === Hive.leadName));
+    const visibleTeam = team.filter((m) => !m.killed && (!isCommandRole(m) || m.name === Hive.leadName));
     $("swarm-title").textContent = s.title || "Untitled swarm";
     $("swarm-title").title = `${s.title || "Untitled swarm"}\nswarm ${s.id}\n${s.dir || ""}`;
     if ($("swarm-meta").innerHTML !== "") $("swarm-meta").innerHTML = "";
@@ -1215,6 +1215,7 @@ export function createPane(bridge, workers) {
     const targets = [...(m.mentions || [])].filter((n) => n !== m.agent);
     const open = state.expanded.has(m.seq);
     const onRoster = !!memberOf(m.agent);
+    const badge = roleBadge(m.agent, Hive.leadName);
     const t = msgMs(m);
     const tsTitle = esc(`#${m.seq} · ${fmtFull(t)}`);
     const dt = esc(isoTime(t));
@@ -1226,7 +1227,7 @@ export function createPane(bridge, workers) {
     const head = `<header class="msg-head">
             <span class="msg-who">
               <span class="msg-author" ${onRoster ? "" : 'title="Not on the roster"'}>@${esc(m.agent)}</span>
-              ${m.agent === "coordinator" && Hive.leadName !== "coordinator" ? '<span class="msg-note">Relay</span>' : ""}
+              ${badge ? `<span class="msg-note">${badge}</span>` : ""}
               ${channelChipHtml(m)}
               ${recipientsHtml(m)}
               ${!onRoster ? '<span class="msg-note">not on roster</span>' : ""}
@@ -1559,7 +1560,7 @@ export function createPane(bridge, workers) {
   // GIF export so both stay in sync.
   function createGraphAccumulator(s, all, { expandAll, hideInactive, width }) {
     const roster = s.members || [];
-    const lead = coordinator(roster)?.name || "coordinator";
+    const lead = commander(roster)?.name || "coordinator";
     const memberNames = new Set(roster.map((m) => m.name));
     const outsiders = [...new Set(all.map((m) => m.agent))].filter(
       (n) => !memberNames.has(n) && !isRoleWorker(n, roster),
@@ -1567,11 +1568,8 @@ export function createPane(bridge, workers) {
     // Role-worker nodes are left out, which also drops every edge to or from
     // them (edges need both ends placed).
     const allNodes = [
-      ...roster
-        .filter((m) => !isRoleWorker(m, roster))
-        .map((m) => ({ id: m.name, row: m.name === lead ? 0 : 1, m }))
-        .sort((a, b) => a.row - b.row),
-      ...outsiders.map((n) => ({ id: n, row: 2, m: null })),
+      ...mentionNodes(roster, lead),
+      ...outsiders.map((n) => ({ id: n, row: 3, m: null })),
     ];
     const isKilled = (n) => Boolean(n.m?.killed || n.m?.status === "killed");
 
@@ -1793,13 +1791,14 @@ export function createPane(bridge, workers) {
       const dotY = beeSrc ? p.y - 7 : p.y;
       const labelX = beeSrc ? beeX + 28 : status ? dotX + 9 : p.x - p.w / 2 + 12;
       const maxChars = Math.max(4, Math.floor((p.x + p.w / 2 - 10 - labelX) / 6.8));
-      const label = n.id.length > maxChars ? n.id.slice(0, maxChars - 1) + "…" : n.id;
+      const label = nodeLabel(n, maxChars);
       const hot = current && (n.id === current.agent || curTargets.has(n.id));
       const ring = unaddressed.get(n.id);
       const bcast = expandAll ? 0 : broadcasts.get(n.id) || 0;
       const bw = 30 + 6 * String(bcast).length; // "@all N" pill at 9px semibold
+      const identity = n.badge ? `${n.badge} · @${n.id}` : `${n.id} · ${roleOf(n.m)}`;
       const tip = n.m
-        ? `${n.id} · ${roleOf(n.m)}${n.m.model ? " · " + n.m.model : ""} · ${statusLabel(status)} · ${n.m.steps || 0} steps · ${n.m.posts} posts · ${n.m.unread} unread${ring ? ` · ${ring} unaddressed` : ""}${broadcasts.get(n.id) ? ` · ${broadcasts.get(n.id)} @all` : ""}${n.m.activity && status === "working" ? `\n${n.m.activity}` : ""}${n.m.owner ? `\non ${n.m.owner.label}` : ""}${n.m.conversation_id && n.m.local !== false && canOpenConversation() ? "\nClick to open conversation" : ""}`
+        ? `${identity}${n.m.model ? " · " + n.m.model : ""} · ${statusLabel(status)} · ${n.m.steps || 0} steps · ${n.m.posts} posts · ${n.m.unread} unread${ring ? ` · ${ring} unaddressed` : ""}${broadcasts.get(n.id) ? ` · ${broadcasts.get(n.id)} @all` : ""}${n.m.activity && status === "working" ? `\n${n.m.activity}` : ""}${n.m.owner ? `\non ${n.m.owner.label}` : ""}${n.m.conversation_id && n.m.local !== false && canOpenConversation() ? "\nClick to open conversation" : ""}`
         : `${n.id} (not on the roster)`;
       const cls = [
         "node",
@@ -2176,7 +2175,7 @@ export function createPane(bridge, workers) {
       const dotX = p.x - p.w / 2 + 14;
       const labelX = status ? dotX + 9 : p.x - p.w / 2 + 12;
       const maxChars = Math.max(4, Math.floor((p.x + p.w / 2 - 10 - labelX) / 6.8));
-      const label = n.id.length > maxChars ? n.id.slice(0, maxChars - 1) + "…" : n.id;
+      const label = nodeLabel(n, maxChars);
       const hot = !!current && (n.id === current.agent || curTargets.has(n.id));
       const ring = unaddressed.get(n.id);
       const bcast = expandAll ? 0 : broadcasts.get(n.id) || 0;
@@ -2698,13 +2697,10 @@ export function createPane(bridge, workers) {
   }
 
   // ---------- overview (narrator) ----------
-  // Must match main.mjs ROLE_WORKER_RE: role workers are recognised
-  // generically by m.role (anything other than 'worker' and 'coordinator'),
-  // with a name regex fallback for older boards.
-  const ROLE_WORKER_RE = /^(?:narrator|monitor)(?:-\d+)?$/;
   const roleOf = (m) => {
     if (!m || typeof m !== "object") return "";
-    if (m.name === "coordinator" && Hive.leadName !== "coordinator") return "relay";
+    const badge = roleBadge(m.name, Hive.leadName);
+    if (badge) return badge.toLowerCase();
     if (m.role && m.role !== "worker") return m.role;
     const match = String(m.name ?? "").match(/^(narrator|monitor)(?:-\d+)?$/);
     return match ? match[1] : m.role || "";
@@ -2718,11 +2714,7 @@ export function createPane(bridge, workers) {
       m = hit || { name: m };
     }
     if (!m || typeof m !== "object") return false;
-    return Boolean(
-      m.roleWorker ||
-      (m.role && m.role !== "worker" && m.role !== "coordinator") ||
-      ROLE_WORKER_RE.test(String(m.name ?? "")),
-    );
+    return isObserver(m);
   };
   const WATCHDOG_MS = 3000; // READY / RENDERED deadline while visible
   const FRAME_MSG_MAX = 8 * 1024; // largest message accepted from the frame
@@ -2945,6 +2937,7 @@ export function createPane(bridge, workers) {
   // (enable-swarm-graph-tab, enable-swarm-raw-tab).
   const graphOn = () => !!state.snap?.graphTab;
   const rawOn = () => !!state.snap?.rawTab;
+  const feedbackRecipient = () => Hive.leadName === "coordinator" ? "the coordinator" : "your relay @coordinator";
   const coordinatorConv = () => {
     const s = state.snap;
     return coordinator(s?.members || [])?.conversation_id || s?.id || "";
@@ -2977,10 +2970,11 @@ export function createPane(bridge, workers) {
     const s = state.snap;
     const n = s?.narrator;
     if (!s) return "";
-    if (s.narratorState === "absent") return "No narrator in this swarm. Ask the coordinator to add one.";
+    const manager = Hive.leadName === "coordinator" ? "the coordinator" : "@lead";
+    if (s.narratorState === "absent") return `No narrator in this swarm. Ask ${manager} to add one.`;
     if (s.narratorState === "killed") {
       return (
-        `The narrator (<b>${esc(n.name)}</b>) was stopped. Ask the coordinator to add a new one ` +
+        `The narrator (<b>${esc(n.name)}</b>) was stopped. Ask ${manager} to add a new one ` +
         `(<code>${esc(nextNarratorName())}</code>).`
       );
     }
@@ -3078,6 +3072,12 @@ export function createPane(bridge, workers) {
     $("ov-notice").classList.toggle("hidden", !noticeText);
 
     // Footer: how to change the view, and the narrator's last acknowledgement.
+    const delegated = Hive.leadName !== "coordinator";
+    const hint = delegated ? "Want this view different? Tell @coordinator, your relay to @lead."
+      : "Want this view different? Tell the coordinator.";
+    const open = delegated ? "Open relay chat" : "Open coordinator chat";
+    if ($("ov-feedback-hint").textContent !== hint) $("ov-feedback-hint").textContent = hint;
+    if ($("ov-open-coord").textContent !== open) $("ov-open-coord").textContent = open;
     $("ov-footer").classList.toggle("hidden", !n && !ov.model);
     $("ov-open-coord").classList.toggle("hidden", !canOpen || !coordinatorConv());
     const ack = v?.feedback_ack;
@@ -3087,10 +3087,8 @@ export function createPane(bridge, workers) {
     if ($("ov-ack").innerHTML !== ackHtml) $("ov-ack").innerHTML = ackHtml;
     $("ov-ack").classList.toggle("hidden", !ackHtml);
 
-    // Tab badge: only the coordinator stopping for the user needs them: its turn
-    // ended on a reply with no worker still at work, or it failed or ran out of
-    // quota. Workers' asks go to the coordinator.
-    const coord = coordinator(s.members || []);
+    // User feedback still goes to the host. The badge follows the commander.
+    const coord = commander(s.members || []);
     const msgs = s.messages || [];
     const lastMsg = msgs[msgs.length - 1];
     const swarmDone =
@@ -3242,15 +3240,15 @@ export function createPane(bridge, workers) {
     const remote = members().find((m) => m.conversation_id === conv && m.local === false);
     if (remote) {
       toast(
-        `${copied ? `Copied “${text.trim()}”. Paste it` : `Tell it “${text.trim()} …”`} to the coordinator on ${remote.owner?.label || "its machine"}.`,
+        `${copied ? `Copied “${text.trim()}”. Paste it` : `Tell it “${text.trim()} …”`} to ${feedbackRecipient()} on ${remote.owner?.label || "its machine"}.`,
       );
       return;
     }
     if (canOpenConversation() && conv) openConversation(conv);
     toast(
       copied
-        ? `Copied “${text.trim()}”. Paste it to the coordinator and say what you want changed.`
-        : `Tell the coordinator: “${text.trim()} …”`,
+        ? `Copied “${text.trim()}”. Paste it to ${feedbackRecipient()} and say what you want changed.`
+        : `Tell ${feedbackRecipient()}: “${text.trim()} …”`,
     );
   }
 

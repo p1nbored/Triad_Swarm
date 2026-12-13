@@ -1,5 +1,5 @@
 import { beeImg, tcol, hexBG, spriteTag, paintSprites, snapBees } from "./pixel_bee";
-import { coordinator, donePost } from "./swarm_model";
+import { commander, donePost, isCommandRole, isLead, isObserver } from "./swarm_model";
 import { fitHive } from "./render_hive";
 import { framesOf, loadFrame, loadStrip, closeStrip } from "./reel";
 export const Hive = {};
@@ -17,7 +17,8 @@ const ORDER = { needs_you: 0, working: 1, waiting_on: 2, parked: 3 };
 
 const COPY_UI = {
   team: "The team",
-  lead: "Coordinator",
+  lead: "Lead",
+  coordinator: "Coordinator",
   blocked: "Blocked",
   running: "Running",
   planned: "Planned next",
@@ -95,6 +96,8 @@ const liveTip = (live) => `${live.kind === "thinking" ? "Thinking" : "Latest act
 // Live activity beats the narrator's copy, which lags the board.
 function memberLine(n, x) {
   if (x && x.live) return clipWords(firstClause(x.live.text), 8);
+  if (x?.role === "lead" && x.now && (x.last || x.runStatus === "working"))
+    return clipWords(firstClause(x.now), 6);
   const c = copy().members || {};
   if (c[n]) return c[n];
   if (n === "coordinator") {
@@ -711,7 +714,7 @@ function membersView(sc) {
     const isCoord = n === "coordinator";
     const st = sc.finished || x.killed ? "parked" : x.status;
     const metaParts = [];
-    const external = isCoord && x.rawName !== "coordinator";
+    const external = isCoord && x.role === "lead";
     const mod = external ? x.model : fmtMod(x.model);
     if (mod) metaParts.push(mod);
     if (x.last && x.last.seq) metaParts.push("#" + x.last.seq);
@@ -719,15 +722,17 @@ function membersView(sc) {
     const meta = metaParts.join(" · ");
 
     let statTag = "";
-    if (isCoord) {
+    if (external) {
+      const status = x.runStatus === "stopped" ? "Stopped" : x.runStatus === "working" ? "Working" : "Waiting";
+      const tone = st === "needs_you" ? " warn" : st === "working" ? " info" : "";
+      statTag = `<span class="o2-mstat${tone}">${ui("lead")} · ${status}</span>`;
+    } else if (isCoord) {
       statTag =
         st === "needs_you"
           ? `<span class="o2-mstat warn">${ui("needs")}</span>`
           : st === "working"
             ? `<span class="o2-mstat info">Coordinator · Working</span>`
-            : external
-              ? `<span class="o2-mstat">Coordinator · ${esc(x.runStatus === "stopped" ? "Stopped" : "Waiting")}</span>`
-              : `<span class="o2-mstat">Coordinator</span>`;
+            : `<span class="o2-mstat">Coordinator</span>`;
     } else if (x.killed) {
       statTag = x.title
         ? `<span class="o2-mstat">${esc(x.title)}</span>`
@@ -802,8 +807,9 @@ function membersView(sc) {
   return `<div class="o2 o2-members">
     ${topBar}
     <section class="o2-mgroup o2-mcoord">${rowHtml("coordinator", lead)}</section>
-    ${groupHtml("Active", activeWorkers)}
-    ${groupHtml(sc.finished ? "Team" : "Standing by", standbyWorkers)}
+    ${lead.role === "lead"
+      ? groupHtml("Team", [...activeWorkers, ...standbyWorkers])
+      : groupHtml("Active", activeWorkers) + groupHtml(sc.finished ? "Team" : "Standing by", standbyWorkers)}
     ${retiredHtml}
   </div>`;
 }
@@ -835,7 +841,7 @@ function onboardView(sc) {
     </div>
     <h2 class="o2-onb-h">Your swarm is starting</h2>
     <ol class="o2-onb-steps">
-      <li>${icon("coordinator")}<div><b>One goal</b><span>The coordinator splits it into tasks.</span></div></li>
+      <li>${icon("coordinator")}<div><b>One goal</b><span>${sc.members.coordinator.role === "lead" ? "The lead" : "The coordinator"} splits it into tasks.</span></div></li>
       <li>${icon(ws[0])}<div><b>Many workers</b><span>Each takes a task, and they run in parallel.</span></div></li>
       <li>${icon(ws[1])}<div><b>One board</b><span>Updates land here. You step in only when asked.</span></div></li>
     </ol>
@@ -906,7 +912,7 @@ function overviewView(sc, el) {
   const allTile = `<button class="o2-m all ${who ? "" : "on"}" aria-pressed="${!who}" title="All workers" data-o2who=""><span class="o2-tile sm all bees">${swarmArt}</span><span>All</span></button>`;
   const team = `<section class="o2-team">
     <h3 class="o2-h">${ui("team")}</h3>
-    <div class="o2-lead">${tile("coordinator", "lg")}<div class="o2-lb"><b>${ui("lead")}${lead.rawName && lead.rawName !== "coordinator" ? ` · @${esc(lead.rawName)}` : ""}</b>${lead.live && !sc.finished ? `<p class="o2-live" title="${esc(liveTip(lead.live))}">${liveText(lead.live, memberLine("coordinator", lead))}</p>` : `<p>${esc(memberLine("coordinator", lead))}</p>`}</div></div>
+    <div class="o2-lead">${tile("coordinator", "lg")}<div class="o2-lb"><b>${esc(lead.title)}${lead.role === "lead" ? ` · @${esc(lead.rawName)}` : ""}</b>${lead.live && !sc.finished ? `<p class="o2-live" title="${esc(liveTip(lead.live))}">${liveText(lead.live, memberLine("coordinator", lead))}</p>` : `<p>${esc(memberLine("coordinator", lead))}</p>`}</div></div>
     ${crew.length ? `<div class="o2-crew" role="group" aria-label="Filter by worker">${allTile}${shown.map(([n, x]) => `<button class="o2-m ${sc.finished ? "" : x.status} ${who === n ? "on" : ""}" aria-pressed="${who === n}" title="${esc(n)}: ${esc(memberLine(n, x))}" data-o2who="${esc(n)}">${tile(n, "sm")}<i class="o2-st" aria-hidden="true"></i><span>@${esc(n)}</span></button>`).join("")}${extra > 0 ? `<button class="o2-m more" id="o2More"><span class="o2-tile sm plus">+${extra}</span><span>&nbsp;</span></button>` : ""}</div>` : ""}
   </section>`;
 
@@ -1335,13 +1341,11 @@ function syncMsgIndex(snap, L, isRole, isMonitor, key) {
 
 function toModel(snap) {
   const byName = new Map(snap.members.map((m) => [m.name, m]));
-  const isRole = (n) => {
-    const m = byName.get(n);
-    return !!(m && (m.roleWorker || m.narrator)) || /^(?:narrator|monitor)(?:-\d+)?$/.test(n);
-  };
+  const isRole = (n) => isObserver(byName.get(n) || { name: n });
   const isMonitor = (a) => byName.get(a)?.role === "monitor" || /^monitor(-\d+)?$/.test(a);
-  const leadM = coordinator(snap.members);
+  const leadM = commander(snap.members);
   const L = leadM ? leadM.name : "coordinator";
+  const delegated = leadM && isLead(leadM);
   const key = (n) => slot(n, L);
   Hive.leadName = L;
   const idx = syncMsgIndex(snap, L, isRole, isMonitor, key);
@@ -1372,7 +1376,7 @@ function toModel(snap) {
         }
       : {});
   const team = snap.members.filter(
-    (m) => !m.roleWorker && !m.narrator && (m.role !== "coordinator" || m === leadM),
+    (m) => !isObserver(m) && (!isCommandRole(m) || m === leadM),
   );
   const cleanPath = (str) =>
     String(str || "").replace(
@@ -1431,7 +1435,7 @@ function toModel(snap) {
       const refs = Array.isArray(a.refs) ? a.refs : [];
       const seqRef = refs.find((r) => r && r.seq);
       const memRef = refs.find(
-        (r) => r && r.member && byName.has(r.member) && byName.get(r.member).role !== "coordinator",
+        (r) => r && r.member && byName.has(r.member) && !isCommandRole(byName.get(r.member)),
       );
       const acts = Array.isArray(a.actions) ? a.actions : [];
       const p = seqRef ? idx.bySeq.get(seqRef.seq) || null : null;
@@ -1516,6 +1520,10 @@ function toModel(snap) {
     lastP.a === "coordinator" &&
     donePost(lastP.x);
   const needsYou = new Set(closed ? [] : askByFrom.keys());
+  const stripLead = (s) =>
+    String(s || "")
+      .replace(/^(@#?[A-Za-z0-9_-]+[\s,:–—-]*)+/, "")
+      .replace(/^(?:\*\*|\*|`|_)*\[(?:done|stall)\](?:\*\*|\*|`|_)*[\s:,–—-]*/i, "");
   const members = {};
   team.forEach((m) => {
     const n = key(m.name);
@@ -1545,10 +1553,6 @@ function toModel(snap) {
       waiting_on = "coordinator";
       waiting_seq = askByFrom.get(n).seq;
     }
-    const stripLead = (s) =>
-      String(s || "")
-        .replace(/^(@#?[A-Za-z0-9_-]+[\s,:–—-]*)+/, "")
-        .replace(/^(?:\*\*|\*|`|_)*\[(?:done|stall)\](?:\*\*|\*|`|_)*[\s:,–—-]*/i, "");
     // Until a woken worker's first step lands, show the post that woke it
     // instead of its last post from the previous turn. Reads raw messages
     // because P drops monitor posts and channel routing.
@@ -1565,7 +1569,7 @@ function toModel(snap) {
             (q.via_channel || []).some((t) => key(t) === n) ||
             (q.all && !isRole(q.agent))
           ) {
-            return { s: q.seq, a: q.agent, x: stripLead(cleanText(q.text)) };
+            return { s: q.seq, rawAuthor: q.agent, x: stripLead(cleanText(q.text)) };
           }
         }
         return null;
@@ -1577,7 +1581,7 @@ function toModel(snap) {
       m.status === "working" && m.activity
         ? String(m.activity)
         : wake
-          ? `#${wake.s} from @${wake.a}` + (wake.x ? `: ${wake.x}` : "")
+          ? `#${wake.s} from @${wake.rawAuthor}` + (wake.x ? `: ${wake.x}` : "")
           : lp
             ? stripLead(lp.x)
             : "No posts yet";
@@ -1602,10 +1606,10 @@ function toModel(snap) {
     members[n] = {
       rawName: m.name,
       runStatus: m.status,
-      role: m.role,
+      role: isLead(m) ? "lead" : m.role,
       title:
         n === "coordinator"
-          ? "Coordinator"
+          ? ui(delegated ? "lead" : "coordinator")
           : typeof planTasks[m.name] === "string" && planTasks[m.name].trim()
             ? String(planTasks[m.name]).trim().slice(0, 120)
             : briefOf(m.name) || "",
@@ -1644,8 +1648,38 @@ function toModel(snap) {
       posts: 0,
       last: null,
     };
+  // Keep the host relay available to the Graph (outside the center hub) while
+  // staying marked system so Overview/Members/task counts remain single-commander.
+  const hostM = delegated ? byName.get("coordinator") : null;
+  if (hostM && !hostM.killed) {
+    const hlp = lastPostBy("~relay");
+    const hNow = cleanPath(hlp ? stripLead(hlp.x) : hostM.activity || "User relay")
+      .replace(/`([^`]+)`/g, "$1")
+      .slice(0, 180);
+    members["~relay"] = {
+      rawName: "coordinator",
+      runStatus: hostM.status,
+      role: "coordinator",
+      relay: true,
+      system: true,
+      title: "Relay",
+      model: hostM.model || "",
+      status: hostM.status === "working" ? "working" : "parked",
+      waiting_on: null,
+      waiting_seq: null,
+      waiting_for: "",
+      now: hNow,
+      live: null,
+      ask: null,
+      issue: null,
+      steps: hostM.steps || 0,
+      posts: hostM.posts || 0,
+      killed: false,
+      last: hlp ? { seq: hlp.s, time: hlp.t, text: cleanPath(hlp.x) } : null,
+    };
+  }
   snap.members
-    .filter((m) => m.roleWorker || m.narrator)
+    .filter(isObserver)
     .forEach((m) => {
       members["~" + m.name] = {
         system: true,
@@ -1691,7 +1725,7 @@ function toModel(snap) {
         id: w.id || "w" + i,
         title: String(w.title).slice(0, 120),
         owners: (Array.isArray(w.owners) ? w.owners : [])
-          .filter((o) => byName.has(o) && !isRole(o) && (byName.get(o).role !== "coordinator" || o === L))
+          .filter((o) => byName.has(o) && !isRole(o) && (!isCommandRole(byName.get(o)) || o === L))
           .map(key),
         state: rawState === "failed" ? "blocked" : rawState,
         rawState,
@@ -1717,7 +1751,7 @@ function toModel(snap) {
             : "queued";
   if (!workstreams.length)
     workstreams = team
-      .filter((m) => m.role !== "coordinator")
+      .filter((m) => !isCommandRole(m))
       .map((m) => {
         const n = key(m.name);
         const lp = lastPostBy(n);
@@ -1770,7 +1804,7 @@ function toModel(snap) {
       severity: "high",
       title: coordAsk,
       full: true,
-      why: "The coordinator asked. Answer it in its chat.",
+      why: delegated ? "@lead needs your input. Reply to @coordinator." : "The coordinator asked. Answer it in its chat.",
       from: "coordinator",
       seq: head,
       url: null,
@@ -1783,7 +1817,7 @@ function toModel(snap) {
   }
   // Surface @monitor's latest [stall] alert only while the swarm is idle,
   // open, not waiting on the user, and no task-team post has superseded it.
-  const hasLiveWorkers = team.some((m) => m.role !== "coordinator" && !m.killed);
+  const hasLiveWorkers = team.some((m) => !isCommandRole(m) && !m.killed);
   const lastMonPost = idx.lastMonPost;
   const fmtStall = (raw) => {
     let s = cleanPath(String(raw || ""))
@@ -1864,7 +1898,7 @@ function toModel(snap) {
       !attention.length &&
       !stall &&
       (idx.lastByAgent.size === 0 || (idx.lastByAgent.size === 1 && idx.lastByAgent.has("coordinator"))),
-    workerStarted: team.some((m) => m.role !== "coordinator" && m.steps),
+    workerStarted: team.some((m) => !isCommandRole(m) && m.steps),
     latest: lastP
       ? { agent: address(lastP.a), seq: lastP.s, time: lastP.t, text: lastP.x }
       : { agent: L, seq: 0, time: nowIso, text: "" },
@@ -1930,7 +1964,7 @@ const HV_BUSY_MS = 45 * 60 * 1000,
 // Each member's state: {st: working | wait | needs | issue | done | idle | retired | unborn, who}.
 function hiveStates(sc, seq) {
   const out = {},
-    names = Object.keys(sc.members).filter((n) => !sc.members[n].system);
+    names = Object.keys(sc.members).filter((n) => !sc.members[n].system || sc.members[n].relay);
   if (seq == null) {
     const owned = (n) => sc.workstreams.filter((w) => w.owners.includes(n));
     names.forEach((n) => {
@@ -1938,13 +1972,13 @@ function hiveStates(sc, seq) {
       let st = "idle",
         who = null;
       if (x.killed) st = "retired";
-      else if (sc.finished) st = n === "coordinator" ? "idle" : "done";
+      else if (sc.finished) st = n === "coordinator" || x.relay ? "idle" : "done";
       else if (x.issue) st = "issue";
       else if (x.status === "working") st = "working";
       else if (x.status === "waiting_on") {
         st = "wait";
         who = x.waiting_on;
-      } else if (n !== "coordinator" && owned(n).length && owned(n).every((w) => w.state === "done"))
+      } else if (n !== "coordinator" && !x.relay && owned(n).length && owned(n).every((w) => w.state === "done"))
         st = "done";
       out[n] = { st, who };
     });
@@ -1963,7 +1997,7 @@ function hiveStates(sc, seq) {
   const fin = {},
     lastPost = {},
     lastIn = {},
-    born = { coordinator: true },
+    born = { coordinator: true, ...(sc.members["~relay"] ? { "~relay": true } : {}) },
     tms = (k) => Date.parse(P[k].t);
   P.forEach((p, k) => {
     fin[p.a] = k;
@@ -2003,7 +2037,7 @@ function hiveStates(sc, seq) {
     ) {
       st = "wait";
       who = to(P[lp])[0];
-    } else if (lp >= 0 && fin[n] <= i && n !== "coordinator") st = "done";
+    } else if (lp >= 0 && fin[n] <= i && n !== "coordinator" && !x.relay) st = "done";
     else if (lp >= 0 && i - lp < 3 && now - tms(lp) < 4 * 60 * 1000) st = "working";
     out[n] = { st, who: who === n ? null : who };
   });
@@ -2075,7 +2109,22 @@ function hiveCells(sc, hs) {
         });
     });
   }
-  return cells.slice(0, 400);
+  const limit = sc.members["~relay"] && hs.st["~relay"] ? 399 : 400;
+  const out = cells.slice(0, limit);
+  if (sc.members["~relay"] && hs.st["~relay"]) {
+    out.push({
+      id: "_relay",
+      title: "Coordinator",
+      goal: "User relay",
+      relay: true,
+      ws: [],
+      bees: ["~relay"],
+      total: 0,
+      done: 0,
+      count: "Relay",
+    });
+  }
+  return out;
 }
 
 // Ring-by-ring spiral of hexagon slots around the middle (axial q, r).
@@ -2190,18 +2239,24 @@ function hiveDraw() {
   const allDone = hs.done ? cells.reduce((a, c) => a + c.done, 0) : sc.done,
     allTot = hs.done ? cells.reduce((a, c) => a + c.total, 0) : sc.total;
   const you = hs.st.coordinator && hs.st.coordinator.st === "needs";
+  const hub = sc.members.coordinator;
   const hubStatus = you ? ui("needs") : !allTot ? (sc.finished ? ui("done") : "No tasks") : `${allDone} of ${allTot} done`;
   cell(
     ox,
     oy,
     allTot ? allDone / allTot : 0,
     mode === "tiny" ? "hub" : "",
-    `Coordinator · @${sc.members.coordinator.rawName} · ${hubStatus}`,
+    `${hub.title} · @${hub.rawName} · ${hubStatus}`,
     -1,
   );
   if (mode === "full") {
     pos.coordinator = { x: ox, y: oy - R * 0.12, size: "q" };
-    textSvg += `<text class="hv-t" x="${ox}" y="${(oy + R * 0.44).toFixed(1)}">Coordinator</text><text class="hv-n${you ? " warn" : ""}" x="${ox}" y="${(oy + R * 0.44 + 15).toFixed(1)}">${esc(hubStatus)}</text>`;
+    textSvg += `<text class="hv-t" x="${ox}" y="${(oy + R * 0.44).toFixed(1)}">${esc(hub.title)}</text><text class="hv-n${you ? " warn" : ""}" x="${ox}" y="${(oy + R * 0.44 + 15).toFixed(1)}">${esc(hubStatus)}</text>`;
+  } else if (hub.role === "lead") {
+    // Compact cells keep the role on their one line and totals in the tooltip.
+    pos.coordinator = { x: ox, y: oy - Math.min(6, R * 0.25), size: R >= 40 ? "m" : "xs" };
+    const scale = R < 20 ? ` style="font-size:${(R / 2).toFixed(1)}px"` : "";
+    textSvg += `<text class="hv-t sm"${scale} x="${ox}" y="${(oy + R * 0.62).toFixed(1)}">${esc(hub.title)}</text>`;
   } else if (mode === "mid") {
     pos.coordinator = { x: ox, y: oy - 6, size: "m" };
     textSvg += `<text class="hv-n sm${you ? " warn" : ""}" x="${ox}" y="${(oy + R * 0.62).toFixed(1)}">${you || !allTot ? esc(hubStatus) : `${allDone}/${allTot}`}</text>`;
@@ -2215,7 +2270,7 @@ function hiveDraw() {
         ? " · " +
           c.bees
             .slice(0, 6)
-            .map((n) => "@" + n)
+            .map((n) => "@" + address(n))
             .join(", ") +
           (c.bees.length > 6 ? ` +${c.bees.length - 6}` : "")
         : ""
@@ -2235,7 +2290,8 @@ function hiveDraw() {
         R >= 18 &&
         (c.bees.find((n) => hs.st[n].st === "issue") ||
           c.bees.find((n) => hs.st[n].st === "wait") ||
-          c.bees.find((n) => hs.st[n].st === "working"));
+          c.bees.find((n) => hs.st[n].st === "working") ||
+          (c.relay ? c.bees[0] : null));
       c.bees.forEach((n) => {
         if (n === pick) pos[n] = { x, y, size: "xs" };
         else {
@@ -2375,13 +2431,14 @@ function hiveDraw() {
       if (seen(t)) lines += link(pos[beam.a], pos[t], "beam");
     });
   // Past a couple of rings the cells carry no text, so a line above the hive gives the totals.
-  const tally = (k) => cells.filter((c) => agg(c) === k).length,
-    doneT = cells.filter((c) => !agg(c) && c.total && c.done >= c.total).length;
-  const many = cells.length > 18;
+  const threadCells = cells.filter((c) => !c.relay);
+  const tally = (k) => threadCells.filter((c) => agg(c) === k).length,
+    doneT = threadCells.filter((c) => !agg(c) && c.total && c.done >= c.total).length;
+  const many = threadCells.length > 18;
   sum.hidden = !many;
   if (many)
     sum.innerHTML =
-      `<span><b>${cells.length}</b> thread${cells.length === 1 ? "" : "s"}</span>` +
+      `<span><b>${threadCells.length}</b> thread${threadCells.length === 1 ? "" : "s"}</span>` +
       [
         ["busy", "working"],
         ["warn", "waiting"],
@@ -2461,7 +2518,7 @@ function hiveDraw() {
       b.type = "button";
       b.className = "hv-bee";
       b.dataset.n = n;
-      b.innerHTML = `${spriteTag(n, "landed")}<i class="hv-dot"></i><span class="hv-nm">${esc(n)}</span>`;
+      b.innerHTML = `${spriteTag(n, "landed")}<i class="hv-dot"></i><span class="hv-nm">${esc(address(n))}</span>`;
       layer.appendChild(b);
     }
     have.delete(n);
@@ -2481,7 +2538,10 @@ function hiveDraw() {
     const [w, h] = { q: [66, 54], m: [44, 36], xs: [22, 18] }[size];
     b.style.transform = `translate(${Math.round(pos[n].x - w / 2)}px,${Math.round(pos[n].y - h / 2)}px)`;
     const what = label(s);
-    const tip = `@${x.rawName || n}${x.title && (!queen || x.rawName !== n) ? " · " + x.title : ""}${what ? " · " + what : ""}`;
+    if (queen || x.relay) b.querySelector(".hv-nm").textContent = x.rawName || address(n);
+    const tip = queen && x.role === "lead"
+      ? `${x.title} · @${x.rawName} · ${what}`
+      : `@${x.rawName || n}${x.title && !queen ? " · " + x.title : ""}${what ? " · " + what : ""}`;
     b.title = tip;
     b.setAttribute("aria-label", tip);
   });
@@ -2491,14 +2551,15 @@ function hiveDraw() {
   const cardHtml = !selC
     ? ""
     : `<div class="hv-ch"><div class="hv-cht"><b>${esc(selC.title)}</b>${selC.goal ? `<span>${esc(selC.goal)}</span>` : ""}</div>` +
-      `<span class="hv-cc">${selC.count == null && selC.total ? `${selC.done} of ${selC.total} done` : `${selC.bees.length} bee${selC.bees.length === 1 ? "" : "s"}`}</span>` +
+      `<span class="hv-cc">${selC.relay ? "User relay" : selC.count == null && selC.total ? `${selC.done} of ${selC.total} done` : `${selC.bees.length} bee${selC.bees.length === 1 ? "" : "s"}`}</span>` +
       `<button type="button" class="icon-btn" data-hvx title="Close" aria-label="Close"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>` +
       (selC.bees.length
         ? `<ul class="hv-rows">${selC.bees
             .map((n) => {
               const x = sc.members[n],
-                st = hs.st[n];
-              return `<li><button type="button" class="hv-row" data-n="${esc(n)}" title="Open @${esc(n)}"><img src="${beeImg(n)}" alt="" width="44" height="36"><span class="hv-rb"><span class="hv-rh"><b>@${esc(n)}</b>${x.title ? `<i>${esc(x.title)}</i>` : ""}</span>${x.now && st.st !== "unborn" ? `<span class="hv-rl">${esc(x.now)}</span>` : ""}</span><span class="hv-rs ${st.st}">${esc(label(st))}</span></button></li>`;
+                st = hs.st[n],
+                addr = address(n);
+              return `<li><button type="button" class="hv-row" data-n="${esc(n)}" title="Open @${esc(addr)}"><img src="${beeImg(n)}" alt="" width="44" height="36"><span class="hv-rb"><span class="hv-rh"><b>@${esc(addr)}</b>${x.title ? `<i>${esc(x.title)}</i>` : ""}</span>${x.now && st.st !== "unborn" ? `<span class="hv-rl">${esc(x.now)}</span>` : ""}</span><span class="hv-rs ${st.st}">${esc(label(st))}</span></button></li>`;
             })
             .join("")}</ul>`
         : `<p class="hv-re">No one is on this thread yet.</p>`);
@@ -2590,7 +2651,7 @@ function hiveMap(snap, el, opts) {
       }
       const row = e.target.closest(".hv-row");
       if (row) {
-        if (hooks().member) hooks().member(row.dataset.n);
+        if (hooks().member) hooks().member(address(row.dataset.n));
         return;
       }
       const b = e.target.closest(".hv-bee"),

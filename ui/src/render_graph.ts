@@ -1,4 +1,29 @@
-type NodeEntry = { id: string; row: number };
+import { isObserver, roleBadge } from "./swarm_model";
+import type { MemberInfo } from "./types";
+
+type NodeEntry = { id: string; row: number; label?: string };
+
+// Sort by command role before laying out either the live graph or a replay.
+// Labels may change on handback. Edge endpoints always use board addresses.
+export function mentionNodes(members: MemberInfo[], commander: string) {
+  const workerRow = commander === "coordinator" ? 1 : 2;
+  return members
+    .filter((m) => !isObserver(m))
+    .map((m) => {
+      const id = m.name;
+      const badge = roleBadge(id, commander);
+      const row = id === commander ? 0 : badge === "Relay" ? 1 : workerRow;
+      const label = badge === "Lead" || badge === "Relay" ? "@" + id : id;
+      return { id, row, label, badge, m };
+    })
+    .sort((a, b) => a.row - b.row);
+}
+
+export function nodeLabel(node: NodeEntry, maxChars: number) {
+  const text = node.label || node.id;
+  return text.length > maxChars ? text.slice(0, maxChars - 1) + "…" : text;
+}
+
 type Point = { x: number; y: number };
 type Box = Point & { w: number; h: number };
 // Pill width that fits status dot + label (12px medium is ~6.8px a character).
@@ -6,11 +31,11 @@ type Box = Point & { w: number; h: number };
 // The coordinator's name is never shortened, however narrow the pane.
 const pillWidth = (id: string, maxW: number) => {
   const full = Math.max(72, 54 + Math.ceil(String(id).length * 6.8));
-  return id === "coordinator" ? full : Math.min(maxW, full);
+  return id === "coordinator" || id === "@coordinator" ? full : Math.min(maxW, full);
 };
 
 export function layout(nodes: NodeEntry[], width: number) {
-  // Up to ~16 nodes: an ellipse with the coordinator at the top, so worker-to-worker
+  // Up to ~16 nodes: an ellipse with the commander at the top, so worker-to-worker
   // edges are chords rather than running through neighbours. Bigger swarms wrap in rows.
   const nodeH = 28;
   if (nodes.length <= 16) {
@@ -26,13 +51,13 @@ export function layout(nodes: NodeEntry[], width: number) {
       pos.set(node.id, {
         x: cx + rx * Math.cos(a),
         y: cy + ry * Math.sin(a),
-        w: pillWidth(node.id, w),
+        w: pillWidth(node.label || node.id, w),
         h: nodeH,
       });
     });
     return { pos, height: cy + ry + nodeH / 2 + 20 };
   }
-  // Coordinator row on top, workers below (wrapping), outsiders last.
+  // Commander on top, then relay if present, workers (wrapping), outsiders last.
   const rows = new Map<number, NodeEntry[]>();
   for (const n of nodes) {
     if (!rows.has(n.row)) rows.set(n.row, []);
@@ -54,7 +79,7 @@ export function layout(nodes: NodeEntry[], width: number) {
         pos.set(n.id, {
           x: gap * (j + 1),
           y: y + (line.length > 3 && j % 2 ? 14 : 0),
-          w: pillWidth(n.id, Math.min(w, gap - 8)),
+          w: pillWidth(n.label || n.id, Math.min(w, gap - 8)),
           h: nodeH,
         }),
       );

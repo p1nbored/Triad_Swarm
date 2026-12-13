@@ -14,6 +14,7 @@ import {
   statSync,
 } from "node:fs";
 import { join, basename, dirname } from "node:path";
+import { canonicalRole } from "./lead";
 import { safeEvent, redact } from "./privacy";
 import { buildChannelRegistry, extractChannelMentions, mentionsOfRoster } from "./channels";
 import { atomicWriteJson, ensureDir, nowIso, readJson, withFileLock } from "./fsx";
@@ -243,7 +244,7 @@ export function publicRoster(d: MembersDoc) {
       Object.entries(d.members).map(([name, m]) => [
         name,
         {
-          role: m.role,
+          role: canonicalRole(name, m.role),
           model: m.model,
           model_alias: m.model_alias,
           reasoning_effort: m.reasoning_effort,
@@ -314,7 +315,7 @@ export function saveMembersDoc(dir: string, d: MembersDoc) {
     feed_size: lstatSync(join(dir, "board.jsonl"), { throwIfNoEntry: false })?.size ?? 0,
   });
 }
-// Only the fixed external coordinator address can be reused. Pin an MCP
+// Only the fixed lead address can be reused. Pin an MCP
 // connection to its original appointment, including reads under the roster
 // lock. A slow call from a retired process must not mutate the new lead.
 const appointment = new AsyncLocalStorage<{ dir: string; agent: string; id: string }>();
@@ -327,7 +328,7 @@ export function readMembersDoc(dir: string): MembersDoc {
     const d = readDoc<MembersDoc & { revision?: string; feed_size?: number }>(dir, "members.json");
     const binding = appointment.getStore();
     if (binding && (binding.dir !== dir || d.members[binding.agent]?.conversation_id !== binding.id))
-      throw Error("External coordinator appointment has expired");
+      throw Error("Lead appointment has expired");
     let runtime: PrivateRuntime | undefined;
     if (d.revision) {
       const side = readJson<Sidecar>(join(dir, ".runtime.json"));
@@ -344,7 +345,6 @@ export function readMembersDoc(dir: string): MembersDoc {
     d.updated_at ??= d.created_at;
     for (const [name, m] of Object.entries(d.members)) {
       const row = m as unknown as { wait_since?: number | string; parked_at?: string; workspace?: string };
-      m.role ??= name === "coordinator" ? "coordinator" : "worker";
       m.status ??= m.killed ? "killed" : m.wake_mode ? "waiting" : "working";
       m.activity ??= "";
       m.provider ??= "unknown";
@@ -357,6 +357,9 @@ export function readMembersDoc(dir: string): MembersDoc {
         m.wait_since = row.parked_at ?? null;
       }
       Object.assign(m, runtime?.members[name] ?? {});
+      m.role = canonicalRole(name, m.role);
+      // A legacy retirement can have only the status marker.
+      if (m.status === "killed") m.killed = true;
     }
     if (
       !d.channels ||

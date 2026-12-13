@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { EXTERNAL_COORDINATOR } from "./lead";
+import { LEAD } from "./lead";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdirSync,
@@ -153,7 +153,7 @@ export function provisionMemberWorkspace(
   const path = memberPath(swarmDir, member);
   if (lstatSync(path, { throwIfNoEntry: false })) throw new Error(`Workspace already exists: ${path}`);
   // Reappointing the same fixed slot must never reset its previous Git branch.
-  const suffix = member === EXTERNAL_COORDINATOR && mode === "share" ? "-" + randomUUID() : "";
+  const suffix = member === LEAD && mode === "share" ? "-" + randomUUID() : "";
   const branch = `swarm/${basename(swarmDir)}/${member}${suffix}`;
   try {
     if (!head) {

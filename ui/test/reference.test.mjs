@@ -14,7 +14,7 @@ const source = buildSync({
   globalName: "api",
   stdin: {
     resolveDir: fileURLToPath(new URL("../src/", import.meta.url)),
-    contents: ["swarm_model", "overview", "render_board", "pixel_bee", "render_members"]
+    contents: ["swarm_model", "overview", "render_board", "pixel_bee", "render_members", "render_graph"]
       .map((id) => 'export * from "./' + id + '";')
       .join("\n"),
   },
@@ -36,8 +36,10 @@ function renderers(document = {}) {
     return { getContext: () => ctx, toDataURL: () => "data:image/png;base64," };
   }
   const context = {
-    ResizeObserver: class {},
-    window: { addEventListener() {} },
+    ResizeObserver: class { observe() {} },
+    requestAnimationFrame: (f) => f(),
+    window: { addEventListener() {}, matchMedia: () => ({ matches: true }) },
+    console: { warn(message, error) { throw error ?? Error(message); } },
     document: { createElement: canvas, ...document },
   };
   runInNewContext(source, context);
@@ -166,7 +168,7 @@ function delegated() {
   host.status = "working";
   host.activity = "Relay activity";
   dto.members_state.members.push({
-    name: "lead", role: "coordinator", status: "waiting", model: "gpt-6.3-astra-xhigh",
+    name: "lead", role: "lead", status: "waiting", model: "gpt-6.3-astra-xhigh",
     provider: "codex", can_switch_model: true, conversation_id: "external",
   });
   dto.messages[2].mentions = ["lead"];
@@ -184,13 +186,16 @@ test("Delegation keeps one crown, the lead's status and model, and original Boar
   assert.equal(model.members.coordinator.rawName, "lead");
   assert.equal(model.members.coordinator.now, "Complete");
   assert.equal(model.latest.agent, "lead");
-  assert.deepEqual(Object.keys(model.members).sort(), ["coordinator", "runner", "~monitor"]);
+  assert.deepEqual(Object.keys(model.members).sort(), ["coordinator", "runner", "~monitor", "~relay"]);
   const html = api.membersView(model);
-  assert.match(html, /data-open-member="lead"[\s\S]*@lead[\s\S]*Coordinator · Waiting[\s\S]*gpt-6.3-astra-xhigh · #4/);
+  assert.match(html, /data-open-member="lead"[\s\S]*@lead[\s\S]*Lead · Waiting[\s\S]*gpt-6.3-astra-xhigh · #4/);
   assert.doesNotMatch(html, /@coordinator|Relay activity/);
-  assert.match(api.overviewView(model), /The team[\s\S]*Coordinator · @lead[\s\S]*Complete/);
+  assert.match(api.overviewView(model), /The team[\s\S]*Lead · @lead[\s\S]*Complete/);
   assert.equal(api.hiveStates(model, 3).beam.to[0], "coordinator");
-  assert.equal(api.hiveStates(model, 4).beam.to.includes("coordinator"), false);
+  assert.equal(api.hiveStates(model, 4).beam.to[0], "~relay");
+  const cells = api.hiveCells(model, api.hiveStates(model, 4));
+  assert.equal(cells.some((c) => c.id === "_relay" && c.title === "Coordinator" && c.count === "Relay"), true);
+  assert.equal(cells.reduce((a, c) => a + c.total, 0), 1);
   assert.equal(snap.messages[3].agent, "lead");
   assert.deepEqual(snap.messages[3].mentions, ["coordinator"]);
   assert.equal(snap.messages[0].agent, "coordinator");
@@ -198,7 +203,7 @@ test("Delegation keeps one crown, the lead's status and model, and original Boar
   assert.doesNotMatch(api.Hive.avatarHtml("coordinator"), /background:#1C1B22 url/);
 });
 
-test("Only the current coordinator closes idle work, with or without the relay mention", () => {
+test("Only the current commander closes idle work, with or without the relay mention", () => {
   const api = renderers();
   const dto = delegated();
   const render = () => api.toModel(api.projectSnapshot(dto));
@@ -279,15 +284,17 @@ test("Role selector locks the address, preserves worker drafts and sends only a 
   $("add-name").value = "doc";
   $("add-n").value = "2";
   $("add-tasks").value = "Review\nWrite";
-  role("coordinator");
+  role("lead");
   assert.equal($("add-name").value, "lead");
+  assert.equal($("add-submit").textContent, "Add lead");
+  assert.equal($("role-note").textContent, "@lead directs workers and maintains the plan. @coordinator reports to you and relays your input to @lead.");
   assert.equal($("add-name").readOnly, true);
   assert.equal($("add-n").disabled, true);
   assert.equal($("add-tasks").disabled, true);
   role("worker");
   assert.equal($("add-name").value, "doc");
   assert.equal($("add-n").disabled, false);
-  role("coordinator");
+  role("lead");
   $("add-name").value = "someone";
   $("add-model").value = "astra";
   $("add-effort").value = "xhigh";
@@ -295,11 +302,13 @@ test("Role selector locks the address, preserves worker drafts and sends only a 
   submit();
   submit();
   await new Promise(setImmediate);
-  assert.equal($("coordinator-option").disabled, true);
-  role("coordinator");
+  assert.equal($("lead-option").disabled, true);
+  assert.equal($("add-submit").disabled, true);
+  submit();
+  role("lead");
   submit();
   assert.deepEqual(calls, [{
-    swarm_dir: dto.swarm_dir, action: "add", role: "coordinator", name: "lead",
+    swarm_dir: dto.swarm_dir, action: "add", role: "lead", name: "lead",
     model: "astra", effort: "xhigh", brief: "Coordinate", workspace_mode: "inherit",
   }]);
 });
@@ -315,8 +324,8 @@ test("Duplicate, stopped, legacy and non-host appointment attempts are blocked, 
     if (member) dto.members_state.members.push(member);
     else dto.member = "runner";
     const { $, role, calls, submit } = drawer(dto);
-    assert.equal($("coordinator-option").disabled, true);
-    role("coordinator");
+    assert.equal($("lead-option").disabled, true);
+    role("lead");
     submit();
     assert.equal(calls.length, 0);
   }
@@ -337,9 +346,11 @@ test("Lead transcript and waiting-only switch target the named agent, never the 
   const dto = delegated();
   const { $, calls, logs, panel } = drawer(dto, "lead");
   assert.deepEqual(logs, ["lead"]);
-  assert.match($("worker-meta").textContent, /Coordinator · waiting · Codex CLI · gpt-6.3-astra-xhigh/);
+  assert.match($("worker-meta").textContent, /Lead · waiting · Codex CLI · gpt-6.3-astra-xhigh/);
   assert.doesNotMatch($("worker-select").innerHTML, /@coordinator/);
-  assert.equal($("coordinator-option").disabled, true);
+  assert.match($("worker-select").innerHTML, /@lead · Lead/);
+  assert.equal($("worker-kill").textContent, "Retire lead");
+  assert.equal($("lead-option").disabled, true);
   const lead = dto.members_state.members.at(-1);
   lead.status = "working";
   panel.update(dto);
@@ -376,7 +387,9 @@ test("Retirement is confirmed, disarmed on reappointment, and enables handback e
   Object.assign(lead, { killed: true, status: "killed" });
   panel.update(dto);
   assert.equal($("worker-stop").hidden, true);
-  assert.equal($("coordinator-option").disabled, false);
+  assert.equal($("lead-option").disabled, false);
+  assert.match($("worker-select").innerHTML, /@lead · Retired lead/);
+  assert.equal($("worker-add").hidden, false);
 });
 
 test("Read-only and closed panes retain transcript access and block all mutations", async () => {
@@ -410,4 +423,198 @@ test("Wait labels, wake previews and quota notices point at the current lead", (
   model = api.toModel(api.projectSnapshot(dto));
   assert.equal(model.members.coordinator.status, "needs_you");
   assert.match(api.overviewView(model), /data-open-member="lead"[\s\S]*@lead ran out of quota/);
+});
+
+test("Role projection handles legacy slots, stale observer flags and retirement", () => {
+  const api = renderers();
+  for (const role of ["lead", "coordinator"]) {
+    const dto = delegated();
+    const entry = dto.members_state.members.at(-1);
+    Object.assign(entry, { role, role_worker: true, status: "stopped" });
+    const { members } = api.projectSnapshot(dto);
+    assert.equal(api.coordinator(members).name, "coordinator");
+    assert.equal(api.commander(members).name, "lead");
+    assert.equal(api.lead(members).role, "lead");
+    assert.equal(api.lead(members).roleWorker, false);
+    assert.equal(api.isObserver(api.lead(members)), false);
+    assert.equal(api.isObserver(members.find((m) => m.name === "monitor")), true);
+    assert.equal(api.roleBadge("lead", "lead"), "Lead");
+    assert.equal(api.roleBadge("coordinator", "lead"), "Relay");
+    assert.equal(entry.role, role);
+    entry.status = "killed";
+    const retired = api.projectSnapshot(dto).members;
+    assert.equal(api.lead(retired), undefined);
+    assert.equal(api.commander(retired).name, "coordinator");
+    assert.equal(api.roleBadge("lead", "coordinator"), "");
+    assert.equal(api.roleBadge("coordinator", "coordinator"), "");
+  }
+});
+
+test("Relay inspects workers but only manages the lead until handback", () => {
+  for (const role of ["lead", "coordinator"]) {
+    const dto = delegated();
+    const entry = dto.members_state.members.at(-1);
+    entry.role = role;
+    dto.members_state.members[1].can_switch_model = true;
+    const { $, panel, calls, logs, submit } = drawer(dto, "runner");
+    assert.deepEqual(logs, ["runner"]);
+    assert.equal($("relay-note").hidden, false);
+    for (const id of ["worker-change", "worker-stop", "worker-add", "worker-fork"])
+      assert.equal($(id).hidden, true, id);
+    assert.equal($("add-submit").disabled, true);
+    $("worker-switch").onclick();
+    $("worker-kill").onclick();
+    $("kill-yes").onclick();
+    submit();
+    assert.deepEqual(calls, []);
+    panel.open("lead");
+    assert.equal($("worker-change").hidden, false);
+    assert.equal($("worker-stop").hidden, false);
+    panel.open("runner");
+    entry.status = "killed";
+    panel.update(dto);
+    assert.equal($("relay-note").hidden, true);
+    assert.equal($("worker-change").hidden, false);
+    assert.equal($("worker-stop").hidden, false);
+    assert.equal($("worker-add").hidden, false);
+    assert.equal($("add-submit").disabled, false);
+  }
+});
+
+test("Mentions keeps the commander above a distinct relay, with stable board addresses", () => {
+  const api = renderers();
+  for (const role of ["lead", "coordinator", "worker"]) {
+    const dto = delegated();
+    dto.members_state.members.at(-1).role = role;
+    const { members } = api.projectSnapshot(dto);
+    const commander = api.commander(members).name;
+    const nodes = api.mentionNodes(members, commander);
+    assert.equal(nodes.length, 3);
+    assert.equal(nodes[0].id, commander);
+    assert.equal(nodes[0].row, 0);
+    assert.equal(nodes.filter((n) => n.row === 0).length, 1);
+    assert.equal(nodes.some((n) => n.id === "monitor"), false);
+    if (role === "worker") {
+      assert.equal(nodes[0].label, "coordinator");
+      assert.ok(nodes.every((n) => !n.badge));
+      assert.equal(nodes.find((n) => n.id === "lead").row, 1);
+      continue;
+    }
+    assert.equal(api.nodeLabel(nodes[0], 6), "@lead");
+    assert.equal(nodes[0].badge, "Lead");
+    assert.equal(nodes[1].id, "coordinator");
+    assert.equal(nodes[1].badge, "Relay");
+    assert.equal(api.nodeLabel(nodes[1], 14), "@coordinator");
+    assert.ok(nodes[1].row < nodes[2].row);
+    for (const count of [0, 16]) {
+      const extra = Array.from({ length: count }, (_, i) => ({ id: "other-" + i, row: 2 }));
+      const { pos } = api.layout([...nodes, ...extra], 440);
+      assert.ok(pos.get("lead").y < pos.get("coordinator").y);
+      assert.ok(pos.get("lead").y < pos.get("runner").y);
+    }
+  }
+});
+
+test("Crowned Members row keeps the current Lead model and status outside the worker count", () => {
+  const api = renderers();
+  const dto = delegated();
+  const lead = dto.members_state.members.at(-1);
+  Object.assign(lead, { activity: "Reviewing the final report", model: "astra-high" });
+  dto.members_state.members.push({ name: "reviewer", role: "worker", status: "working" });
+  for (const status of ["Working", "Waiting", "Stopped"]) {
+    lead.status = status.toLowerCase();
+    const model = api.toModel(api.projectSnapshot(dto));
+    const html = api.membersView(model);
+    assert.match(html, new RegExp("Lead · " + status));
+    assert.match(html, /astra-high · #4/);
+    assert.match(html, /Team<\/span><em>2<\/em>/);
+    assert.doesNotMatch(html, /@coordinator|Coordinator ·|Relay activity/);
+    assert.equal(model.total, 2);
+    const overview = api.overviewView(model);
+    assert.match(overview, /Lead · @lead/);
+    assert.match(overview, status === "Working" ? /Reviewing the final report/ : /Complete/);
+    assert.doesNotMatch(overview, /Coordinator · @lead|Relay activity/);
+  }
+});
+
+test("Hive reuses its crown through legacy appointment, handback and reappointment", () => {
+  // Minimal map surface for the real SVG and hover text. Layout is checked
+  // separately in the offscreen host.
+  const element = () => ({
+    children: [], dataset: {}, style: {}, isConnected: true, clientWidth: 480,
+    addEventListener() {}, setAttribute() {},
+    appendChild(el) {
+      this.children.push(el);
+      el.remove = () => this.children.splice(this.children.indexOf(el), 1);
+    },
+    classList: { toggle() {}, add() {}, remove() {} },
+    querySelector: () => ({}),
+    querySelectorAll: (sel) => sel === "button" ? [{}, {}, {}] : [],
+  });
+  const parts = {};
+  const host = { firstElementChild: { ...element(), querySelector: (key) => parts[key] ??= element() } };
+  const api = renderers({ createElement: element, addEventListener() {} });
+  const dto = delegated();
+  const entry = dto.members_state.members.at(-1);
+  for (const [i, role] of ["coordinator", "killed", "lead", "lead", "lead"].entries()) {
+    if (i === 3) parts[".hv"].clientWidth = 130;
+    if (i === 4) parts[".hv"].clientWidth = 50;
+    entry.role = role === "killed" ? "lead" : role;
+    entry.status = role === "killed" ? "killed" : "waiting";
+    dto.etag = String(i);
+    api.Hive.map(api.projectSnapshot(dto), host);
+    const svg = parts[".hv-svg"].innerHTML;
+    const queens = parts[".hv-bees"].children.filter((b) => b.className.endsWith(" q"));
+    assert.equal(queens.length, 1);
+    if (role === "killed") {
+      assert.match(svg, /<path class="hv-cell[^"]*" data-c="-1"[^>]*><title>Coordinator · @coordinator · /);
+      assert.match(svg, /class="hv-t"[^>]*>Coordinator<\/text>/);
+      assert.match(queens[0].title, /^@coordinator · /);
+      assert.doesNotMatch(svg, /Lead · @lead|Coordinator · Relay/);
+      assert.equal(parts[".hv-bees"].children.some((b) => b.dataset.n === "~relay"), false);
+    } else {
+      assert.match(svg, /<path class="hv-cell[^"]*" data-c="-1"[^>]*><title>Lead · @lead · /);
+      assert.match(svg, /class="hv-t(?: sm)?"[^>]*>Lead<\/text>/);
+      assert.match(queens[0].title, /^Lead · @lead · /);
+      assert.match(svg, /<path class="hv-cell[^"]*" data-c="(?!-1)\d+"[^>]*><title>Coordinator · Relay · @coordinator<\/title>/);
+      const relayBee = parts[".hv-bees"].children.find((b) => b.dataset.n === "~relay");
+      if (i < 4) {
+        assert.ok(relayBee);
+        assert.equal(relayBee.className.endsWith(" q"), false);
+        assert.match(relayBee.title, /^@coordinator · Relay · /);
+        assert.notEqual(relayBee.style.transform, queens[0].style.transform);
+      }
+      assert.doesNotMatch(svg, /~relay/);
+    }
+  }
+});
+
+test("A narrator's stale summary never replaces a delegated commander's latest post", () => {
+  const api = renderers();
+  const dto = delegated();
+  dto.view = { exists: true, json: { now: { coordinator: "Relay summary", lead: "Stale summary" } } };
+  const model = api.toModel(api.projectSnapshot(dto));
+  assert.match(api.overviewView(model), /Lead · @lead<\/b><p>Complete<\/p>/);
+});
+
+test("Drawer offers the canonical add role and explicitly identifies retirement", () => {
+  const html = readFileSync(new URL("../board.html", import.meta.url), "utf8");
+  assert.match(html, /<option value="worker">Worker<\/option>\s*<option id="lead-option" value="lead">Lead<\/option>/);
+  assert.match(html, /Return coordination to @coordinator\? Retiring @lead deletes its isolated checkout\./);
+  assert.doesNotMatch(html, /<option[^>]*value="coordinator"/);
+});
+
+test("Wake previews use the raw sender for both the lead and its relay", () => {
+  const api = renderers();
+  const dto = delegated();
+  dto.messages = [
+    { seq: 1, agent: "lead", text: "@runner Inspect files", mentions: ["runner"] },
+    { seq: 2, agent: "coordinator", text: "@lead User approved", mentions: ["lead"] },
+  ];
+  dto.members_state.members[1].status = dto.members_state.members.at(-1).status = "working";
+  dto.head_seq = 2;
+  const model = api.toModel(api.projectSnapshot(dto));
+  assert.equal(model.members.runner.now, "#1 from @lead: Inspect files");
+  assert.equal(model.members.coordinator.now, "#2 from @coordinator: User approved");
+  assert.doesNotMatch(api.membersView(model), /@~relay/);
 });

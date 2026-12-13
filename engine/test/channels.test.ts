@@ -29,7 +29,7 @@ test("channel tokens are unique and reserved names are rejected", () => {
   ]);
   for (const name of ["all", "here", "main", "a_b", "1a"]) assert.throws(() => validateChannelName(name));
   assert.throws(() => validateChannelName("#API"));
-  for (const role of ["coordinator", "narrator", "monitor"])
+  for (const role of ["coordinator", "lead", "narrator", "monitor"])
     assert.deepEqual(effectiveChannels(role, null, "x"), ["*"]);
   assert.deepEqual(effectiveChannels("helper", null, "x"), []);
 });

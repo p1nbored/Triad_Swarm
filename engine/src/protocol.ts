@@ -2,9 +2,9 @@ import { resolveModel, EFFORT_LEVELS, type EngineConfig } from "./config";
 import { BoardStore, readMembersDoc, wireMessage } from "./board_store";
 import { computeMemberBoardView, effectiveChannels } from "./channels";
 import { boardPost, boardRead, boardWait, swarmManage, waitForRetirement, type Manage } from "./swarm_ops";
-import { EXTERNAL_COORDINATOR, externalLead } from "./lead";
+import { externalLead, isLeadRole, LEAD, statusRoster } from "./lead";
 import { writePlan } from "./plan";
-import type { MembersDoc } from "./types";
+import { ADD_ROLES, type MembersDoc } from "./types";
 
 export type Field = {
   type: string;
@@ -37,7 +37,7 @@ const plan = object(
     tasks: {
       type: "object",
       additionalProperties: text("Assignment."),
-      description: "Map each active worker name to its task. Omit coordinators and observers.",
+      description: "Map each active worker name to its task. Omit the host, lead and observers.",
     },
     threads: array(
       object(
@@ -54,7 +54,7 @@ const plan = object(
   },
   "For action plan, replace the Overview plan (64 KiB maximum).",
 );
-export const ADD_ROLES = ["worker", "coordinator"] as const;
+export { ADD_ROLES };
 const bool = (description: string): Field => ({ type: "boolean", description });
 const effort = choice(EFFORT_LEVELS, "Override the preset's reasoning effort.");
 function tool(
@@ -124,9 +124,9 @@ export function toolsFor(host = false, lead = false) {
     ),
     tool(
       "swarm",
-      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill deletes isolated copies and permanently retires worker names. Only the host can reappoint the fixed @" + EXTERNAL_COORDINATOR + " coordinator after retirement. Land changes first. Never use kill as a pause or kill + add in place of model. " +
+      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill deletes isolated copies and permanently retires worker names. Land changes first. Never use kill as a pause or kill + add in place of model. " +
         (coordinating
-          ? "Manage all workers, observers, title and Overview plan. Only the host may appoint or retire the external coordinator. @coordinator stays the host relay."
+          ? "Without a lead, @coordinator directs the team. When appointed, @lead directs all workers, observers, channels, title and Overview plan. @coordinator reports to the user and relays their input to @lead. Only the host can appoint or retire @lead and close the run."
           : "Workers manage only their own helpers."),
       {
         action: choice(
@@ -152,7 +152,7 @@ export function toolsFor(host = false, lead = false) {
         n: integer("Copies named name-1 … name-n. If tasks supplied, counts must agree.", 1),
         tasks: array(text("Assignment."), "One assignment per numbered worker."),
         fork: text(
-          "Existing or retired member whose available history to fork. Forking either coordinator uses only public board context.",
+          "Existing or retired member whose available history to fork. Forking the host or lead uses only public board context.",
         ),
         workspace: {
           ...choice(["inherit", "share", "branch"], "Caller directory, Git worktree, or independent clone."),
@@ -171,8 +171,8 @@ export function toolsFor(host = false, lead = false) {
           ? {
               role: choice(
                 ADD_ROLES,
-                "Add only. Default worker. For coordinator, omit name (fixed @" + EXTERNAL_COORDINATOR +
-                  "), use a single brief and omit tasks. Only the host may retire it by exact name.",
+                "Add only. Default worker. To delegate, use lead (legacy alias coordinator), omit name " +
+                  "(fixed @lead), use a single brief and omit tasks. Only the host may retire it by exact name.",
               ),
               probe: bool("Doctor only. False checks subscriptions without inference."),
               ...targeting,
@@ -205,8 +205,8 @@ export function validateTool(name: string, args: Record<string, unknown>, host =
   const { properties, required } = tool.inputSchema;
   if (name === "swarm") {
     if (Object.hasOwn(args, "role") && args.action !== "add") throw Error("Role is only valid for add");
-    if (args.role === "coordinator" && args.name !== undefined && args.name !== EXTERNAL_COORDINATOR)
-      throw Error("Coordinator name must be " + EXTERNAL_COORDINATOR);
+    if (isLeadRole(args.role) && args.name !== undefined && args.name !== LEAD)
+      throw Error("The lead must be named @" + LEAD);
     if (Object.hasOwn(args, "plan") !== (args.action === "plan"))
       throw Error("Use action plan with a plan object");
   }
@@ -252,7 +252,8 @@ export function status(dir: string, cfg: EngineConfig) {
   const tail = rows.slice(-200);
   const lastPost = new Map<string, (typeof rows)[number]>();
   for (const row of rows) if (!row.control && row.kind !== "control") lastPost.set(row.agent, row);
-  const members = Object.entries(d.members).map(([name, m]) => {
+  const roster = statusRoster(d);
+  const members = roster.members.map(([name, m]) => {
     const last = lastPost.get(name);
     return {
       name,
@@ -279,7 +280,8 @@ export function status(dir: string, cfg: EngineConfig) {
     };
   });
   return {
-    external_coordinator: externalLead(d) ?? null,
+    lead: roster.lead,
+    external_coordinator: roster.lead,
     title: d.title,
     board: dir,
     swarm: d.swarm_id,
@@ -300,8 +302,8 @@ function statusTable(dir: string, cfg: EngineConfig) {
       " · " +
       (s.members.length - live.length) +
       " killed omitted",
-    s.external_coordinator
-      ? "Coordinator: @" + s.external_coordinator + " · Host relay: @coordinator"
+    s.lead
+      ? "Lead: @" + s.lead + " · User relay: @coordinator"
       : "Coordinator: @coordinator",
     "| member | role | state | parked on | read | last post | park blocked | channels | unread |",
     "|---|---|---|---|---|---|---|---|---|",
@@ -310,7 +312,7 @@ function statusTable(dir: string, cfg: EngineConfig) {
         "| " +
         [
           m.name,
-          s.external_coordinator && m.name === "coordinator" ? "relay" : m.role,
+          s.lead && m.name === "coordinator" ? "relay" : m.role,
           m.state,
           m.state === "working" ? "—" : (m.wake_mode ?? "mentions") + " after #" + (m.wait_since ?? 0),
           "#" + m.last_read_seq,
@@ -414,8 +416,8 @@ export async function nativeCall(
         ". " +
         (r.workspace_mode !== "inherit" ? "Land isolated edits before kill. " : "") +
         (args.fork ? "History may be limited to public board or transcript excerpts. " : "") +
-        (r.role === "coordinator"
-          ? "Send team updates to @" + EXTERNAL_COORDINATOR + ". @coordinator remains the host relay."
+        (r.role === "lead"
+          ? "@lead now directs the team. @coordinator reports to the user and relays their input to @lead."
           : "Follow up by name.");
       return {
         status: "added",

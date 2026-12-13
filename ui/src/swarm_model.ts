@@ -6,14 +6,43 @@ import type {
   SwarmTarget,
   SwarmUnchanged,
 } from "./types";
+import { EXTERNAL_COORDINATOR } from "../../engine/src/lead";
 import { projectOverview } from "./render_overview";
 
-// The host keeps its permanent board identity while a named agent leads.
-// Use role and retirement state, never a name alone (including legacy runs).
-export function coordinator<T extends Pick<MemberInfo, "role" | "name" | "killed" | "status">>(members: T[]) {
-  const live = (m: T) => m.role === "coordinator" && !m.killed && m.status !== "killed";
-  return members.find((m) => m.name !== "coordinator" && live(m)) ??
-    members.find((m) => m.name === "coordinator" && live(m));
+type Identity = Pick<MemberInfo, "role" | "name">;
+type Seat = Identity & Pick<MemberInfo, "killed" | "status">;
+
+// Legacy snapshots gave the fixed lead the host's role. A worker with the
+// same name is still a worker. Stopping or pausing does not retire a lead.
+export const isLead = (m: Identity) =>
+  m.name === EXTERNAL_COORDINATOR && (m.role === "lead" || m.role === "coordinator");
+export const retired = (m: Seat) => !!m.killed || m.status === "killed";
+export const isCommandRole = (m: Identity) => m.role === "coordinator" || m.role === "lead";
+
+export function lead<T extends Seat>(members: T[]) {
+  return members.find((m) => isLead(m) && !retired(m));
+}
+
+export function coordinator<T extends Seat>(members: T[]) {
+  return members.find((m) => m.name === "coordinator" && m.role === "coordinator" && !retired(m));
+}
+
+export function commander<T extends Seat>(members: T[]) {
+  return lead(members) ?? coordinator(members);
+}
+
+export function isObserver(m: Identity & { role_worker?: boolean; roleWorker?: boolean; narrator?: boolean }) {
+  return !isCommandRole(m) && Boolean(
+    m.role_worker || m.roleWorker || m.narrator ||
+    (m.role && m.role !== "worker") || /^(?:narrator|monitor)(?:-\d+)?$/.test(m.name),
+  );
+}
+
+// Keep real sender names and addresses for Board filters and graph edges.
+export function roleBadge(name: string, commanderName: string) {
+  if (commanderName !== EXTERNAL_COORDINATOR) return "";
+  if (name === commanderName) return "Lead";
+  return name === "coordinator" ? "Relay" : "";
 }
 
 export const donePost = (text: string) =>
@@ -53,8 +82,9 @@ function post(m: BoardMessage) {
 function member(m: MemberInfo) {
   return {
     ...m,
-    roleWorker: m.role_worker ?? /^(?:narrator|monitor)(?:-\d+)?$/.test(m.name),
-    killed: Boolean(m.killed || m.status === "killed"),
+    role: isLead(m) ? "lead" : m.role,
+    roleWorker: isObserver(m),
+    killed: retired(m),
     unread: m.unread_count,
     wait_since: m.wait_since_seq || 0,
     replyAsk: m.reply_ask,
