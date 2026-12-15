@@ -46,12 +46,16 @@ test("fresh and resumed role instructions follow delegation, live parents, repla
   assert.match(lead, /Fetch clone branches locally before cleanup/);
   assert.match(lead, /leave monitor unanswered/);
   assert.match(lead, /never run watch_board\.mjs/);
+  assert.match(lead, /# The Swarm UI's Overview/);
+  assert.doesNotMatch(lead, /^disable-slash-command:/m);
   assert.doesNotMatch(lead, /Start your assigned slice/);
   assert.match(prompt("dev", "coordinator"), /Post @lead \[done\]/);
   manage({ action: "add", name: "helper", caller: "dev", brief: "Help" });
   manage({ action: "add", name: "monitor", caller: "lead", brief: "Observe" });
   manage({ action: "add", name: "test", caller: "lead", brief: "Verify" });
   assert.match(prompt("monitor"), /@lead directs the team/);
+  assert.match(prompt("monitor"), /# You are the swarm's stall monitor/);
+  assert.doesNotMatch(prompt("monitor"), /^disable-slash-command:/m);
   assert.match(prompt("helper"), /Post @dev \[done\]/);
   manage({ action: "kill", name: "dev", caller: "lead" });
   assert.match(prompt("helper", "dev"), /Post @lead \[done\]/);

@@ -22351,39 +22351,45 @@ function toolsFor(host = false, lead = false) {
   return [
     tool(
       "post_message",
-      "Post to the shared board as yourself. Use @name, numbered group @prefix, @all or @#channel to wake members. Cite #seq. Posting does not subscribe you.",
+      "Post a message to the swarm message board, where every agent in the channel can read it. Messages are tagged with your roster name. Use @name, a numbered group @prefix, @all, or @#channel to wake members, and cite earlier posts by #seq. Posting does not change your channel subscriptions.",
       {
         ...board,
-        text: text("Message, up to 65,536 UTF-8 bytes."),
-        channel: text("Active channel without #. Defaults to the first active home channel, then main.")
+        text: text("The message to post, up to 65,536 UTF-8 bytes."),
+        channel: text("Active channel without #. Defaults to your first active home channel, or main.")
       },
       ["text"]
     ),
     tool(
       "read_board",
-      "Read the newest page in chronological order or page forward after since. Read through the last received seq before waiting. status returns a live Markdown table.",
+      "Read messages from the swarm message board, oldest first. Each message carries a sequence number; pass the last one you have actually seen as `since` to read only what came after it, or `seqs` to read named messages and nothing else. Without `since` you get the most recent page. Pass `status:true` for a live Markdown table of member states, parked cursors, last read, and last post.",
       {
         ...board,
-        limit: { ...integer2("Page size.", 1), default: 20 },
+        limit: { ...integer2("Most messages to return. Default: 20.", 1), default: 20 },
         since: integer2("Exclusive sequence number. Use 0 to start at the beginning."),
         seqs: array2(
           integer2("Post sequence.", 1),
           "Only these posts, skipping missing seqs. Ignores channel, since and limit."
         ),
-        status: bool("Show live worker state, parked cursor, last read and last post."),
-        channel: text("One channel including unsubscribed history, or * for all. Defaults to your view.")
+        status: bool(
+          "Return the roster table instead of messages: each live member's role, state, parked cursor, last read, and last post."
+        ),
+        channel: text(
+          "Which channel to read. Omit for your own view (main plus your channels, and anything naming you); name one channel or `*` for all."
+        )
       },
       [],
       true
     ),
     tool(
       "swarm_wait",
-      "End this turn immediately and wait for a relevant board post. Pass the highest seq actually read. An unseen mention blocks parking. Do not poll. Send any post_message in the same turn before waiting. Ending a turn that answers the user already parks you without swarm_wait.",
+      "Sleep until another member of the swarm posts to the board. Waiting costs nothing: you consume no tokens while waiting, and you wake as soon as a message that concerns you arrives. It ends your turn immediately, so put any `post_message` in the same response. When you are answering the user, you don't need swarm_wait: ending your turn already parks you. Use it instead of polling the board, and pass the highest sequence number you have actually read as `since`. An unseen mention blocks parking; read through it before waiting.",
       {
         ...board,
-        since: integer2("Highest sequence actually read."),
+        since: integer2("Highest sequence number you have actually read."),
         mentions_only: {
-          ...bool("Wake on mentions only. Use false to wake on any visible post."),
+          ...bool(
+            "Wake on mentions only (default true). Pass false to wake for anything posted in main or your channels, or that names you."
+          ),
           default: true
         }
       },
@@ -22392,7 +22398,7 @@ function toolsFor(host = false, lead = false) {
     ),
     tool(
       "swarm",
-      "Manage this swarm only for an explicit request or an active swarm. Never start or inspect a swarm unprompted. Check status first. Add fresh workers with a public brief or fork history. Reuse warm waiting members. Mention stopped members to revive them. Switch waiting peers or yourself on quota or user request. Kill deletes isolated copies and permanently retires worker names. Land changes first. Never use kill as a pause or kill + add in place of model. " + (coordinating ? "Without a lead, @coordinator directs the team. When appointed, @lead directs all workers, observers, channels, title and Overview plan. @coordinator reports to the user and relays their input to @lead. Only the host can appoint or retire @lead and close the run." : "Workers manage only their own helpers."),
+      'Manage the swarm of external Claude Code and Codex CLI agents working with you on the shared message board. ONLY call this tool when the user explicitly invoked `/triad`, requested these external workers/coordinator, a skill you read explicitly instructs you to call it, or this conversation already has an active Triad swarm. NEVER start or inspect a swarm unprompted; use `invoke_subagent` for normal subagent delegation instead. Actions: `add` spawns a worker under a roster name (or `<name>-1`..`<name>-<k>` when `tasks` or `n` is set), pinned to a model preset, and posts `brief` on the board as an @mention of it \u2014 by default a worker starts fresh and sees nothing of this conversation, so the brief must say what it owns and what done looks like; pass `fork:"<member>"` (or `"coordinator"`) to branch from that member\'s available history instead. `workspace:"share"` gives each worker its own Git worktree; `"branch"` gives an isolated clone; readers and verifiers keep the default `inherit`. Briefs are public: every member can read them. `models` lists configured model presets (`all:true` lists every preset `add` accepts); leaving `model` unset inherits the caller\'s preset (default `opus-high`). `status` lists every member, its role and model, and its state (`waiting`, `working`, `stopped`, or `killed`). `model` switches a `waiting` member (or yourself when `name` is omitted) to another model while keeping its session so it resumes unfinished work \u2014 use it only on quota/capacity exhaustion or user request, never `kill` and `add` instead. `kill` ends a worker PERMANENTLY and deletes its isolated workspace, so land its work first; never use it as a pause. `channel` splits the board into work-area channels (`create`, `archive`, `subscribe`, `unsubscribe`, `list`); everyone is always in `main`. ' + (coordinating ? '`title` names the swarm and `plan` publishes the Overview plan. By default `@coordinator` directs the team; when appointed via host `add` with `role:"lead"`, the fixed `@lead` directs all workers, observers, channels, `title`, and `plan`, while `@coordinator` reports to the user and relays their input to `@lead`. Only the host can appoint or retire `@lead`, run `doctor`/`new`, or `close` the run.' : "Workers may call `status`, `models`, `add`, and `channel` for their own helpers, and may `kill` or `model` only the helpers they added (plus `model` themselves); killing a worker does not kill its helpers."),
       {
         action: choice(
           [

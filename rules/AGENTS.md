@@ -1,4 +1,4 @@
-When the user invokes `/triad`, requests a Claude Code or Codex CLI coordinator or workers, or continues an active Triad task, follow `skills/triad/SKILL.md`. Use the tools from the `triad_swarm` server for that run. Observer skills apply only to workers assigned those roles.
+When the user invokes `/triad`, requests a Claude Code or Codex CLI coordinator or workers, or continues an active Triad task, read and follow `~/.gemini/config/plugins/triad-swarm/skills/triad/SKILL.md` (relative path in plugin root: `skills/triad/SKILL.md`). Use the tools from the `triad_swarm` server for that run. Observer skills (`triad_monitor`, `triad_narrator`) apply only to workers assigned those roles.
 
 By default Antigravity is `@coordinator` and directs the whole team, maintains the plan and talks to the user. Do not create a lead unless the user asks for one.
 

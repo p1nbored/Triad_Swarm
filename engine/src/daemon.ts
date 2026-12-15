@@ -86,7 +86,7 @@ function promptFor(
   const notice = m.pending_run && m.pending_run !== "assignment" ? m.pending_run : "";
   if (resume) return [notice, delta].filter(Boolean).join("\n");
   return [
-    `You are @${name} in a native swarm. Workspace (${m.workspace_mode}): ${cwd}`,
+    `You are @${name} in a shared Triad swarm. Workspace (${m.workspace_mode}): ${cwd}`,
     `Assignment: ${m.brief} (board #${m.brief_seq})`,
     notice,
     history && "Recent transcript:\n" + history,
