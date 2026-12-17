@@ -1,12 +1,12 @@
 ---
 name: triad
 description: >-
-  (External Claude Code & Codex CLI — Subscription Quota) Run a Triad swarm:
-  several external Claude Code and Codex CLI agents working in parallel on one
-  task, each in its own session, collaborating through a shared message board,
-  or delegate leadership to an external @lead while Antigravity acts as the
-  user relay. Use when the user invokes /triad or explicitly requests external
-  Claude Code / Codex CLI workers or coordinator.
+  (Preview & Quota Heavy) Run a swarm with Claude Code and Codex CLI: several
+  agents working in parallel on one task, each in its own session,
+  collaborating through a shared message board, or appoint an external @lead
+  to coordinate the team. Use when the work splits into pieces that can be
+  done at the same time, when a second pair of eyes should check the first
+  pair's work, or when delegating coordination to Claude Code or Codex CLI.
 disable-model-invocation: true
 metadata:
   icon: hub

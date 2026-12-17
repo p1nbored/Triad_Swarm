@@ -1,11 +1,10 @@
 ---
 name: triad_pane
 description: >-
-  ONLY for the active coordinator (@coordinator or @lead) of an active external
-  Triad swarm session. What the active coordinator writes so the Swarm UI's
-  Overview can show the swarm's goal, its groups of work and a screenshot
-  timeline; load it before you brief and add the first workers. Outside /triad,
-  do not load this.
+  ONLY for the coordinator (@coordinator or @lead) of an active /triad
+  session. What the coordinator writes so the Swarm UI's Overview can show the
+  swarm's goal, its groups of work and a screenshot timeline; load it before
+  you brief and add the first workers. Outside /triad, do not load this.
 disable-slash-command: true
 ---
 

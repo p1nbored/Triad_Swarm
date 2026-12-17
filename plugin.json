@@ -2,7 +2,7 @@
   "name": "triad-swarm",
   "displayName": "Triad Swarm",
   "version": "1.0.0",
-  "description": "Coordinate external Claude Code and Codex CLI workers from the Antigravity conversation pane.",
+  "description": "Unlock the power of agent swarms with Claude Code and Codex CLI, or appoint an external lead.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/triad Check Claude Code and Codex CLI OAuth readiness and list available swarm models",
