@@ -655,7 +655,7 @@ test("CLI worker add, live transcript, channel subscriptions, hot-swap, kill and
   }
   const initial = await waitForTurn();
   assert.equal(initial.daemon_alive, true);
-  assert.equal(initial.default_model, "opus-high");
+  assert.equal(initial.default_model, "opus-xhigh");
   assert.equal(initial.members_state.members.find((m) => m.name === "reader").reasoning_effort, "low");
   const page = await call("app_get_transcript", { member: "reader", since_index: 1, limit: 2 });
   assert.equal(page.offset, 1);

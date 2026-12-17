@@ -34,7 +34,7 @@ test("configuration validates nested settings and resolves aliases, slugs, label
   assert.equal(resolveModel(cfg, "GPT-6.3-ASTRA").alias, "astra-high");
   assert.equal(resolveModel(cfg, "astra").alias, "astra-high");
   assert.equal(resolveModel(cfg, "opus").alias, "opus-high");
-  assert.equal(resolveModel(cfg).alias, "opus-high");
+  assert.equal(resolveModel(cfg).alias, "opus-xhigh");
   assert.equal(resolveModel(cfg, undefined, "fable-medium").alias, "fable-medium");
   assert.equal(resolveModel(cfg, "opus", undefined, "xhigh").alias, "opus-xhigh");
   const maxOpus = resolveModel(cfg, "opus", undefined, "max");

@@ -60,7 +60,7 @@ Create named channels before posting. Use `@member`, numbered group `@prefix`, `
 
 If login or a provider turn fails, the worker keeps the undelivered board messages unread. After resolving the error, mention the worker again or switch its model while it is waiting. The next attempt includes the backlog. Check for partial work before repeating a task that has side effects.
 
-`models.json` v2 provides 12 opus, sonnet, fable and astra presets at medium, high and xhigh. The default is `opus-high`. Override `effort` or `reasoning_effort` with low, medium, high, xhigh or max. Provider access depends on your subscription. `SWARM_CLAUDE_BIN` and `SWARM_CODEX_BIN` override CLI locations. Compatible saved sessions resume or fork, including from retired workers. Cross-provider and unavailable sessions use bounded recent transcript excerpts. Forks from the lead or host use public board context only.
+`models.json` v2 provides 12 opus, sonnet, fable and astra presets at medium, high and xhigh. The default is `opus-xhigh`. Override `effort` or `reasoning_effort` with low, medium, high, xhigh or max. Provider access depends on your subscription. `SWARM_CLAUDE_BIN` and `SWARM_CODEX_BIN` override CLI locations. Compatible saved sessions resume or fork, including from retired workers. Cross-provider and unavailable sessions use bounded recent transcript excerpts. Forks from the lead or host use public board context only.
 
 | Workspace | Behavior |
 | --- | --- |

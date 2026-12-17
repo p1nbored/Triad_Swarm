@@ -32,7 +32,7 @@ test("models return suggestions or all twelve presets; only coordinator may rena
   const { manage, dir } = sandbox(t);
   const result = manage({ action: "models" });
   assert(result.action === "models");
-  assert.equal(result.default_model, "opus-high");
+  assert.equal(result.default_model, "opus-xhigh");
   assert.equal(result.models!.length, 10);
   const all = manage({ action: "models", all: true });
   assert(all.action === "models");

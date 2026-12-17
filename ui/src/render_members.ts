@@ -322,7 +322,7 @@ export class WorkerPanel {
     const efforts = (id?: string | null) =>
       option("", "Preset effort") +
       ["low", "medium", "high", "xhigh", "max"].map((e) => option(e, e, e === id)).join("");
-    $("add-model").innerHTML = choices(value("add-model") || this.snapshot.default_model || "opus-high");
+    $("add-model").innerHTML = choices(value("add-model") || this.snapshot.default_model || "opus-xhigh");
     $("add-effort").innerHTML = efforts(value("add-effort"));
     if (!m) return;
     const lead = isLead(m);

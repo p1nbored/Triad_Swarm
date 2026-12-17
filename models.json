@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "default_model": "opus-high",
+  "default_model": "opus-xhigh",
   "models": {
     "opus-high": {
       "runtime": "claude",

@@ -203,7 +203,7 @@ swarm({action:"add", swarm_dir:board, name:"parser",
        brief:"Own src/parser.rs only (do not touch other files). Fix the three failing cases in parser_test.rs without editing the test; keep exact error strings. Run `cargo test parser`; stop and post @coordinator [done] once all three pass."})
 ```
 
-Leaving `model` off runs the worker on the default preset (`opus-high`, or the
+Leaving `model` off runs the worker on the default preset (`opus-xhigh`, or the
 caller's inherited preset); pin `model` / `effort` only when the user asks (see
 **Model choice**).
 
@@ -398,7 +398,7 @@ not brief, assign, reply to, or kill it unless the user asks.
   check scripts when done.
 - **Do not be the bottleneck.** If workers sit waiting while you split a large
   job, add a worker to divide the work and brief others.
-- **Model choice and effort presets.** The default preset is `opus-high`.
+- **Model choice and effort presets.** The default preset is `opus-xhigh`.
   Available families are `opus`, `sonnet`, `fable` (Claude Code), and `astra`
   (Codex CLI) with `-medium`, `-high`, or `-xhigh` suffixes; override `effort`
   or `reasoning_effort` with `low`, `medium`, `high`, `xhigh`, or `max`. Pin
