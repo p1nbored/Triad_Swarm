@@ -1707,9 +1707,10 @@ export function createPane(bridge, workers) {
     const replaying = replay.idx !== null;
     if (replaying && state.messagesOffset === 0 && replay.idx > all.length) replay.idx = all.length;
     const upto = replaying ? Math.min(replay.idx, all.length) : all.length;
+    // The opener can omit even pinned posts. Live Hive needs the same
+    // history as Mentions and replay to resolve earlier task completions.
     if (
       state.tab === "graph" &&
-      (!hiveOn || replaying) &&
       state.messagesOffset > 0 &&
       !state.historyInFlight &&
       !state.historyQueued &&

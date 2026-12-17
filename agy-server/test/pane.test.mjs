@@ -1824,6 +1824,105 @@ test("live delta with a rotated key reuses mounted rows and preserves a pending 
   assert.deepEqual(warnings, []);
 });
 
+function graphFixture() {
+  const api = renderModules();
+  const { dom, win, context } = api;
+  mockTabs(context, dom);
+  const select = context.document.querySelectorAll;
+  const views = ["hive", "mentions"].map((name) => {
+    const button = dom("gview-" + name);
+    button.dataset.gview = name;
+    return button;
+  });
+  context.document.querySelectorAll = (s) => s === ".gview-btn" ? views : select(s);
+  // Run the real Hive renderer. The pane is still hidden during opener ingestion.
+  dom("hive").firstElementChild = dom("hive-root");
+  Object.defineProperty(dom(".hv"), "clientWidth", {
+    get: () => (dom("board").classList.contains("hidden") || dom("hive").hidden ? 0 : win.innerWidth),
+  });
+  dom(".hv-zoom").querySelectorAll = () => ["out", "in", "fit"].map(dom);
+  win.matchMedia = () => ({ matches: true });
+  return api;
+}
+
+test("Graph follows an empty run through new posts and status-only deltas in both views", async () => {
+  const { createPane, projectSnapshot, dom, warnings, timers } = graphFixture();
+  const { snapshot, post } = fixture(models);
+  const { members } = snapshot.members_state;
+  const done = { ...post(8, "@coordinator [done] Tested", "qa"), mentions: ["coordinator"] };
+  const updates = [
+    snapshot,
+    { ...snapshot, etag: "v2", is_delta: true, messages_offset: 3, head_seq: 8, total_messages: 4, messages: [done] },
+    {
+      ...snapshot, etag: "v3", is_delta: true, messages_offset: 4, head_seq: 8, total_messages: 4, messages: [],
+      members_state: { members: members.map((m) => ({ ...m, status: m.name === "qa" ? "waiting" : m.status })) },
+    },
+  ];
+  const pane = createPane(
+    { snapshot: async () => projectSnapshot(updates.shift()) },
+    { reset() {}, update() {}, tick() {} },
+  );
+  const tick = () => [...timers.values()].findLast((t) => t.ms === 1500).fn();
+  pane.start({}, projectSnapshot({
+    ...snapshot, initial_tab: "graph", etag: "v0", head_seq: 0, total_messages: 0, messages: [],
+    members_state: { members: [members[0]] }, plan: null, frames: [],
+  }));
+  assert.equal(dom("replay-slider").value, "0");
+  await tick();
+  assert.equal(dom("replay-slider").value, "3");
+  assert.match(dom(".hv-svg").innerHTML, /Test · 0\/1 done · @qa/);
+  dom("gview-mentions").listeners.click();
+  assert.match(dom("graph").innerHTML, /coordinator → dev: 1 direct/);
+  await tick();
+  assert.match(dom("graph").innerHTML, /qa → coordinator: 1 direct/);
+  dom("gview-hive").listeners.click();
+  assert.match(dom(".hv-svg").innerHTML, /Test · 0\/1 done · @qa/);
+  await tick();
+  assert.match(dom(".hv-svg").innerHTML, /Test · 1\/1 done · @qa/);
+  assert.equal(dom("replay-slider").value, "4");
+  assert.equal(dom("replay-live").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(warnings, []);
+});
+
+test("Graph hydrates live Hive on first display without waiting for a replay seek", async () => {
+  const { createPane, projectSnapshot, dom, warnings } = graphFixture();
+  const { snapshot, post } = fixture(models);
+  // The transport budget can omit even pinned posts from the opener. Only
+  // the first post tells Hive this worker finished before the visible tail.
+  const earlier = { ...post(1, "@coordinator [done] Built"), mentions: ["coordinator"] };
+  const tail = projectSnapshot({
+    ...snapshot,
+    messages: [post(7, "Checking", "qa")],
+    messages_offset: 1,
+    total_messages: 2,
+    non_control_count: 2,
+  });
+  const requests = [];
+  const pane = createPane(
+    {
+      history: async (q) => {
+        requests.push(q.before_seq);
+        return { before: 1, offset: 0, roster_key: "key", messages: [earlier] };
+      },
+    },
+    { reset() {}, update() {}, tick() {} },
+  );
+  for (const tab of ["graph", "overview", "board", "members"]) {
+    requests.length = 0;
+    pane.start({ tab }, tail);
+    if (tab !== "graph") {
+      assert.deepEqual(requests, [], tab);
+      dom("tabbtn-graph").listeners.click();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(warnings, []);
+    assert.match(dom(".hv-svg").innerHTML, /Build · 1\/1 done · @dev/, tab);
+    assert.deepEqual(requests, [7], tab);
+    assert.equal(dom("replay-live").getAttribute("aria-pressed"), "true");
+    assert.equal(dom("replay-slider").value, "2");
+  }
+});
+
 test("Graph transcript leaves playback paused and keeps the selected tab and old scroll offsets", async () => {
   const { createPane, projectSnapshot, dom, warnings, timers, win, context, Hive } = renderModules();
   const { snapshot, post } = fixture(models);
